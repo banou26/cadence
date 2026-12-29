@@ -859,3 +859,125 @@ it('refreshes high parts, remainders and every offset in a reused pair of upload
     expect(stale).toEqual([])
   } finally { al.destroy(); map.destroy(); a.destroy(); b.destroy() }
 })
+
+it.for([false, true])('shares consecutive first samples only with an identical whole group, opt in %s', async (shareSamples) => {
+  const r = recorder({ timestamps: true, rate: () => 50 })
+  const seen = watch(r, 0)
+  selectedPoints(r, 67000)
+  const al = await alignOn(r.g, undefined, always(false))
+  // The recorder runs copies but leaves writes to the test. Returning the starts
+  // from distinct slots exposes a failure to restore the caller's order.
+  const write = r.device.queue.writeBuffer
+  r.device.queue.writeBuffer = (buffer, at, data, offset, size) => {
+    if (buffer === al.states && data instanceof Float32Array) new Float32Array(al.states.getMappedRange(), at).set(data)
+    write(buffer, at, data, offset, size)
+  }
+  const [a, b, c, x, y] = Array.from({ length: 5 }, () => storage(r.g.device, 1024 * 4))
+  const pair = (m: number, map: GPUBuffer, source = a!, target = b!) => ({
+    a: source, b: target, m: [1, 0, m, 0, 1, -m, 0, 0, 1], map, width: 16, factor: 1, cells: 256,
+  })
+  const batches = [
+    [pair(1, x!), pair(2, y!)],
+    [pair(3, y!), pair(4, x!)],
+    [pair(5, x!, a!, c!), pair(6, y!)],
+    [pair(7, x!), pair(8, y!, c!)],
+    [pair(9, x!), pair(10, x!, c!)],
+    [pair(11, x!), { ...pair(12, x!, c!), at: 16 }],
+    [pair(13, x!), { ...pair(14, x!, c!), at: 16, cells: 288 }],
+    [pair(15, x!), { ...pair(16, x!, c!), at: 16, cells: 288, width: 17 }],
+    [pair(17, x!), { ...pair(18, x!, c!), at: 16, cells: 288, width: 17, factor: 2 }],
+    [pair(19, x!)],
+  ]
+  try {
+    const got = await al.alignMany({ w: 16, h: 16, shareSamples }, batches, 'translation', 0.02, 2)
+    expect(got).toEqual(batches.map((jobs) => jobs.map((j) => j.m)))
+    const counts = seen().map((s) => s.label)
+    for (const stage of ['unite', 'rowCounts', 'scan', 'listRows']) {
+      expect(counts.filter((s) => s === 'measure ' + stage)).toHaveLength(batches.length - Number(shareSamples))
+    }
+    expect(al.stats.steps).toBe(2 * batches.length)
+  } finally {
+    al.destroy()
+    for (const buffer of [a, b, c, x, y]) buffer!.destroy()
+  }
+  expect(r.stale).toEqual([])
+  expect(r.made.every((b) => b.destroyed)).toBe(true)
+})
+
+it('gathers again at each group boundary and leaves prepared pictures in order', async () => {
+  const r = recorder({ timestamps: true, rate: () => 20 })
+  selectedPoints(r, 131071)
+  const seen = watch(r, 0), times = always(false, alignmentTimes(12))
+  times.levels.set(16, { prep: 0.01, step: 0.01, quarter: 0.01 })
+  for (let i = 0; i < 3; i++) times.packer.seen(1, 0.1, true)
+  const al = await alignOn(r.g, undefined, times)
+  const map = storage(r.g.device, 16 * 16 * 4)
+  const level = { w: 16, h: 16, shareSamples: true }
+  const job = { m: IDENTITY_MATRIX, map, width: 16, factor: 1, cells: 256, a: map, b: map }
+  const count = () => seen().filter((s) => s.label === 'measure listRows').length
+  try {
+    await al.alignMany(level, Array.from({ length: 65 }, () => [job]), 'translation', 0.02, 1)
+    expect(count()).toBe(2)
+    const prepared: number[] = []
+    const items = [0, 1, 2].map((i) => [{ ...job, prepare: () => { prepared.push(i) } }])
+    await al.alignMany(level, items, 'translation', 0.02, 1)
+    expect(prepared).toEqual([0, 1, 2])
+    expect(count()).toBe(5)
+    const scratch = { ...job, map: al.weights }
+    await al.alignMany(level, [[scratch], [scratch]], 'translation', 0.02, 1)
+    expect(count()).toBe(7)
+  } finally {
+    al.destroy()
+    map.destroy()
+  }
+  expect(r.stale).toEqual([])
+  expect(r.made.every((b) => b.destroyed)).toBe(true)
+})
+
+it('keeps eight jobs, ten steps and all 64 alignment slots distinct through a readback boundary', async () => {
+  const r = recorder({ timestamps: true, rate: () => 10 })
+  selectedPoints(r, 131071)
+  const starts = watch(r, 14), times = always(false, alignmentTimes(12))
+  // Preparation and 30 quarters cost 11.99 ms, so part 30 starts a new submission.
+  times.levels.set(16, { prep: 0.08, step: 0.07, quarter: 0.397 })
+  for (let i = 0; i < 3; i++) times.packer.seen(1, 0.1, true)
+  times.packer.seen(60, 6, false, 6)
+  const al = await alignOn(r.g, undefined, times)
+  const map = storage(r.g.device, 16 * 16 * 4)
+  const jobs = Array.from({ length: 65 }, (_, index) => Array.from({ length: 8 }, (_, q) => ({
+    m: [1, 0, index, 0, 1, q, 0, 0, 1], map, width: 16, factor: 1, cells: 256,
+  })))
+  const slots = new Set<number>()
+  const bind = r.device.createBindGroup
+  r.device.createBindGroup = (d) => {
+    const state = [...d.entries].find((e) => e.binding === 11)?.resource as GPUBufferBinding | undefined
+    if (state?.buffer === al.states) slots.add(state.offset! / 1024)
+    return bind(d)
+  }
+  // Return the starting state of each job from its own slot.
+  const write = r.device.queue.writeBuffer
+  r.device.queue.writeBuffer = (buffer, at, data, offset, size) => {
+    if (buffer === al.states && data instanceof Float32Array) new Float32Array(al.states.getMappedRange(), at).set(data)
+    write(buffer, at, data, offset, size)
+  }
+  try {
+    const out = await al.alignMany({ w: 16, h: 16, a: map, b: map }, jobs, 'translation', 0.02, 10)
+    expect(out).toEqual(jobs.map((group) => group.map((item) => item.m)))
+    expect([...slots]).toEqual(Array.from({ length: 64 }, (_, i) => i))
+    const totals = Array<number>(8).fill(0)
+    for (const { words, across, down } of starts()) {
+      for (let j = words[0]!; j < words[0]! + down; j++) {
+        expect(words[1]).toBe(totals[j]! % 128)
+        totals[j]! += across
+      }
+    }
+    expect(totals).toEqual(Array<number>(8).fill(65 * 10 * 128))
+    expect(al.stats).toMatchObject({ reads: 2, steps: 650 })
+    expect(al.stats.longestEstimate).toBeLessThanOrEqual(12)
+  } finally {
+    al.destroy()
+    map.destroy()
+  }
+  expect(r.stale).toEqual([])
+  expect(r.made.every((b) => b.destroyed)).toBe(true)
+})

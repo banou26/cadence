@@ -16233,3 +16233,35 @@ The control with identical workers varied 0.51%. The median saving
 was 14.79 ms for the traversal. No GPU time was included. Nine longer
 comparisons agreed on 2353008 dispatches, the 85442560 uniform bytes
 and which of the 3222 bindings every command used.
+
+## Sharing the first sample list of an alignment, 30 December 2026
+
+Across 122 recorded full-resolution calls (20224 fits), 840 of
+5101 gathers could reuse the first pictures and weight maps already
+on the device. This avoids 3360 grid copies totalling 435456000 bytes
+of requested device-to-device traffic against alpha.28 (535d53e8).
+Keep all sums, solves, initial matrices and second pictures distinct.
+Return results in the caller's order. A group that starts after a read
+gathers again. Only the full-resolution fits with their own pictures
+use this order. Diagnostics and the half-size inputs keep the old order.
+
+In a separate comparison against 8ed3ba22 (the private build after
+alpha.28 with region and frame-check reuse), M6 Chromium 159 performed
+34785 copies during tracking instead of 37514. Tracking took 12.19
+instead of 12.34 seconds across 24 alternating pairs. The Radeon 890M
+in Chrome 158 performed 27529 instead of 28941 copies in 16 pairs.
+Shared load made timing noisy. Both matched all output readings.
+A variant that combined submissions across chunks cut submissions
+on M6 but did not improve time to a decision. Keep chunk boundaries.
+
+Plan preparation, quarter and solve operations directly in a flat
+integer array. All 1082880 decoded operations matched across 11520
+configurations. In four independent process pairs the gathered plan
+on a Ryzen AI 9 HX 370 used 7.80% fewer CPU instructions than alpha.28,
+with a 0.13% difference for an identical copy. Wall times varied more
+than the change on identical inputs.
+
+A translation-only three-vector reduction also matched the reference
+and the two fault controls detected a dropped value and a stale word.
+Against 8ed3ba22 it failed to reduce measured alignment time on both
+M6 and Radeon. Keep the common five-vector reduction.

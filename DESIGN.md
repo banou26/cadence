@@ -2068,8 +2068,13 @@ raster order and stride. Store the stride beside the row ranks, leaving
 room for four source pictures in the eight storage bindings. Every
 iteration reads those samples by rank and projects the second picture
 at its current fit.
-Only the sample storage can be reused by another chunk. Collect its
-values again from the new inputs.
+For independent fits at full resolution, group the original chunks by
+their first weight map. Reuse prepared weights, ranks and luma only
+when the preceding chunk in this group has the same first pictures,
+weight maps and grid layouts in every position. Start each readback
+group with a fresh gather. Each fit still uses its own second pictures
+and initial matrices. Return results in the caller's order. Keep the
+original gathers and order for diagnostics or converted inputs.
 For each projected coordinate, division by exactly one may return
 the numerator directly above an absolute value of 1e-20. Keep the
 full division close to zero and for every other denominator.
@@ -2095,6 +2100,11 @@ and eliminate below it using the previous matrix throughout.
 Complete every read before writing any result. Back substitute
 in order, then compute the nine entries of the updated matrix
 independently, retaining both words of each entry.
+
+The host represents each alignment operation in one integer. Reserve
+six bits each for the chunk, the iteration plus one and the part plus
+two. This covers 64 chunks, ten iterations and 32 quarters. Iteration
+minus one means preparation and part minus two means the solve.
 
 Track alignment measures a quarter of a job at a time until the device can group them.
 Within one submission and iteration, independent quarters can share a dispatch. Each job

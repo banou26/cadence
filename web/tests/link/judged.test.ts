@@ -339,3 +339,24 @@ it('drops refinements cancelled while waiting for playback', async () => {
     end()
   }
 })
+
+it.for([false, true])('reuses first pictures across measured spans only in playback, recording %s', async (recording) => {
+  const { r, tr, region, other, end } = await quick()
+  const block = (span: number, id: number) => Array.from({ length: 4 }, (_, q) => ({
+    q, span, region: id, init: translation(span + 5 * q, id),
+  }))
+  const jobs = [...block(1, region), ...block(2, other), ...block(4, region)]
+  const { askTap, tapStop } = await import('../../src/stages.ts')
+  if (recording) askTap({ type: 'diagnostic-stages', on: true }, () => {})
+  try {
+    const got = await tr.ops.measure(jobs, 'translation')
+    expect(got).toHaveLength(jobs.length)
+    const copies = r.calls.filter((c) => c.startsWith('copyBufferToBuffer ') && c.endsWith(' 129600'))
+    expect(copies).toHaveLength(recording ? 12 : 8)
+    expect(tr.align.stats.steps).toBe(18)
+  } finally {
+    if (recording) tapStop()
+    end()
+  }
+  expect(r.stale).toEqual([])
+})

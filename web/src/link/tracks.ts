@@ -245,7 +245,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       stats.measures += chunks.length
       const [one] = jobs
       if (jobs.length === 1 && told?.q === one!.q && one!.span === 1 && told.region === one!.region && told.model === model && same(matrixWords(one!.init), told.start)) return [told.measured]
-      return (await al.alignMany({ w: 1920, h: 1080 }, chunks, model, tau, 6, card.take())).flat()
+      return (await al.alignMany({ w: 1920, h: 1080, shareSamples: !tapOn() }, chunks, model, tau, 6, card.take())).flat()
     },
     search: async (q, start, region, others, model, interiorOnly) => {
       stats.searches++

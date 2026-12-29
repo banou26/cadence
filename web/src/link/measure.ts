@@ -26,10 +26,34 @@ type Pictures = {
   prepare?: (pass: GPUComputePassEncoder) => void
 }
 /** A level of the alignment: its size and its two maps (float32, w x h) on the card. */
-export type Level = Pictures & { w: number, h: number }
+export type Level = Pictures & {
+  w: number, h: number,
+  /** Independent fits may share fixed first pictures and weight maps within this call. */
+  shareSamples?: boolean,
+}
 /** A job: its start (double), its weight map on the card (`map` floats from `at`, `width` wide, a value covering
  * `factor` x `factor` points of the level). Up to four jobs may bind their own picture pairs within one chunk. */
 export type AlignJob = Pictures & { m: Matrix, map: GPUBuffer, at?: number, width: number, factor: number, cells: number }
+
+// Keep each original group of up to four jobs intact. A change in any
+// one of its grids can change the sampling stride for all four pictures.
+const gatherOrder = (chunks: AlignJob[][], scratch: GPUBuffer) => {
+  const sets = new Map<GPUBuffer, number[]>()
+  for (const [i, jobs] of chunks.entries()) {
+    if (!jobs.length || jobs.some((job) => !job.a || !job.b || job.prepare || job.map === scratch)) return
+    const key = jobs[0]!.map
+    const indices = sets.get(key)
+    if (indices) indices.push(i)
+    else sets.set(key, [i])
+  }
+  if (sets.size < chunks.length) return [...sets.values()].flat()
+}
+
+const sameSamples = (a: AlignJob[], b: AlignJob[]) => a.length === b.length && a.every((job, i) => {
+  const other = b[i]!
+  return job.a === other.a && job.map === other.map && job.at === other.at && job.cells === other.cells &&
+    job.width === other.width && job.factor === other.factor
+})
 
 const MOST = 8
 const PAIRS = 4
@@ -175,10 +199,14 @@ export const flightOf = (most = 4 * SERIES_MS) => {
   }
 }
 
-// A chunk's prep (iteration -1), a quarter of a job's sums (4 j + b) or the step's solve (-2).
-type Unit = readonly [chunk: number, iteration: number, part: number]
+// Six bits apiece for the chunk, iteration + 1 and part + 2. Preparation
+// has iteration -1. Parts are the solve (-2) or quarters 0 to 31.
+type Unit = number
+const chunkAt = (u: Unit) => u >>> 12
+const iterationAt = (u: Unit) => ((u >>> 6) & 63) - 1
+const partAt = (u: Unit) => (u & 63) - 2
 type Kind = 'prep' | 'step' | 'sums'
-const kind = (x: Unit): Kind => (x[1] === -1 ? 'prep' : x[2] === -2 ? 'step' : 'sums')
+const kind = (u: Unit): Kind => iterationAt(u) < 0 ? 'prep' : partAt(u) < 0 ? 'step' : 'sums'
 /** What one submit takes: `n` units estimated at `sum` ms, and any empty quarters behind the last of them. */
 type Part = { units: Unit[], n: number, sum: number }
 
@@ -228,7 +256,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
   // and waits on its last copy, without changing any command buffer.
   const timedSubmit = async (commands: GPUCommandEncoder[], stateBytes: number, series: Part[], before: GPUCommandBuffer[] = []) => {
     const first = series[0]!.units[0]!
-    const probe = query && series.length === 1 && series[0]!.units.length === 1 && first[1] === 0 && first[2] === 0
+    const probe = query && series.length === 1 && series[0]!.units.length === 1 && iterationAt(first) === 0 && partAt(first) === 0
     let s0 = 0
     for (const [index, e] of commands.entries()) {
       if (stateBytes && index === commands.length - 1) e.copyBufferToBuffer(stateBuf, 0, staging, 0, stateBytes)
@@ -268,7 +296,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
       ms = Math.max(...each)
       stats.timed += commands.length
       stats.longestGpu = Math.max(stats.longestGpu, ms)
-      if (first[1] === -1) stats.longestFirst = Math.max(stats.longestFirst, ms)
+      if (iterationAt(first) === -1) stats.longestFirst = Math.max(stats.longestFirst, ms)
     } else stats.gpuMs += wall
     if (bytes) staging.unmap()
     stats.readBytes += bytes
@@ -379,19 +407,21 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
     for (let i = 1; i < grid[1]; i++) if (jobs[job + i]!.b !== jobs[job]!.b) return [grid[0], i] as const
     return grid
   }
-  const unitsOf = (ci: number, jobs: number, iters: number) => {
-    const out: Unit[] = [[ci, -1, 0]]
+  const append = (out: Unit[], ci: number, jobs: number, iters: number, reuse = false) => {
+    const chunk = ci << 12
+    if (!reuse) out.push(chunk + 2)
     for (let it = 0; it < iters; it++) {
-      for (let b = 0; b < 4 * jobs; b++) out.push([ci, it, b])
-      out.push([ci, it, -2])
+      const step = chunk + ((it + 1) << 6)
+      for (let b = 0; b < 4 * jobs; b++) out.push(step + 2 + b)
+      out.push(step)
     }
-    return out
+    return out.length
   }
   /** Encode units of one chunk that follow each other. `filled` of a job's 128 workgroups hold points. */
   const write = (pass: GPUComputePassEncoder, { level, consts, nexts }: Call, c: Chunk, these: Unit[], pieces: boolean, filled = 128) => {
     const piece = pieceOf(level.w)
     for (let i = 0; i < these.length; i++) {
-      const [, it, j] = these[i]!
+      const it = iterationAt(these[i]!), j = partAt(these[i]!)
       if (it === -1) {
         c.maps.prepare?.(pass)
         run(pass, pipes.unite, [c.u, undefined, undefined, undefined, c.slot, c.weights, undefined, undefined, marks], Math.ceil(level.w / (16 * c.cell)), Math.ceil(level.h / (16 * c.cell)))
@@ -426,8 +456,9 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
   const runChunks = async (level: Level, chunks: AlignJob[][], model: string, scale: number, iters: number, carried: { before?: Carried }): Promise<Matrix[][]> => {
     const call = callOf(level, model, scale, iters)
     const out: Matrix[][] = []
+    const order = level.shareSamples && chunks.length > 1 ? gatherOrder(chunks, wmaps) : undefined
     for (let g0 = 0; g0 < chunks.length; g0 += CHUNKS) {
-      const group = chunks.slice(g0, g0 + CHUNKS)
+      const group = order ? order.slice(g0, g0 + CHUNKS).map((i) => chunks[i]!) : chunks.slice(g0, g0 + CHUNKS)
       // each chunk's words are written before the group's first submit
       const prepared = group.map((jobs, ci) => {
         if (jobs.length > MOST) throw new Error(`${jobs.length} jobs of one alignment: over ${MOST}`)
@@ -442,9 +473,12 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
       const piece = pieceOf(level.w)
       if (!ways.has(level.w)) ways.set(level.w, fasterOf(!!query && piece < 128))
       const wayOf = ways.get(level.w)!
-      const ends = prepared.map((c, ci) => units.push(...unitsOf(ci, c.jobs.length, iters)))
+      const ends = prepared.map((c, ci) => {
+        const reuse = !!order && ci > 0 && sameSamples(group[ci - 1]!, c.jobs)
+        return append(units, ci, c.jobs.length, iters, reuse)
+      })
       const encode = (e: GPUCommandEncoder, these: Unit[], pieces: boolean) => {
-        const [ci, first] = these[0]!
+        const ci = chunkAt(these[0]!), first = iterationAt(these[0]!)
         const c = prepared[ci]!
         if (first === -1) {
           if (c.weights === wmaps) c.jobs.forEach((j, i) => {
@@ -466,7 +500,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
       const loadOf = (part: Unit[]) => {
         let all = 0, largest = 0
         for (let i = 0; i < part.length; i++) {
-          const [ci, it, j] = part[i]!
+          const ci = chunkAt(part[i]!), it = iterationAt(part[i]!), j = partAt(part[i]!)
           if (it < 0 || j < 0) continue
           const [width, height] = gridOf(prepared[ci]!, j, part.length - i)
           const groups = height * Math.max(0, Math.min(32 * width, filledOf(ci) - 32 * (j % 4)))
@@ -477,7 +511,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         return { all, largest }
       }
       const cost = (k: Kind, chunk: number) => k === 'sums' ? (chunk === here.chunk ? here.quarter : undefined) ?? est.quarter ?? Infinity : est[k]
-      const costAt = (u: number) => cost(kind(units[u]!), units[u]![0])
+      const costAt = (u: number) => cost(kind(units[u]!), chunkAt(units[u]!))
       const learn = (k: Kind, chunk: number, ms: number) => {
         if (k !== 'sums') est[k] = ms
         else if (chunk === here.chunk) here.quarter = Math.max(here.quarter ?? 0, ms)
@@ -487,7 +521,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
       // the copy of the group's states for the read-back: two awaited submits fewer a group, the same work in order
       while (u0 < units.length) {
         // Metal rejected a submit spanning the reload of the shared maps even at 64 passes. End at the chunk.
-        const [ci, it, part] = units[u0]!
+        const ci = chunkAt(units[u0]!), it = iterationAt(units[u0]!), part = partAt(units[u0]!)
         if (ci !== here.chunk) here = { chunk: ci }
         // Time the rest of a split first job before extrapolating to later jobs, even without timestamps.
         const probing = it === 0 && part > 0 && part < 4
@@ -496,7 +530,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         const { n, sum } = packOf(costAt, u0, stop, room)
         // Empty quarters still write zero sums. Finish them in the same dispatch as the last active one.
         const upTo = (end: number) => {
-          const last = units[end - 1]!, col = last[2] % 4
+          const last = units[end - 1]!, col = partAt(last) % 4
           return end + (kind(last) === 'sums' && here.occupied !== undefined && col + 1 >= here.occupied ? 3 - col : 0)
         }
         // A series of single units starts after the first job's probe, takes units whose
@@ -507,7 +541,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
           let queued = 0
           for (let at = u0; at < ends[ci]! && series.length < SERIES;) {
             // The jobs of a chunk can cost very differently. Measure each one before a series crosses them.
-            const [, step, piece] = units[at]!
+            const step = iterationAt(units[at]!), piece = partAt(units[at]!)
             if (series.length && step === 0 && (piece < 0 || piece % 4 === 0)) break
             queued += costAt(at)
             if (queued > SERIES_MS) break
@@ -519,7 +553,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         if (series.length < 2) series.splice(0, 1, { units: units.slice(u0, upTo(u0 + n)), n, sum })
         // Packs follow each other, across the chunks too, once the rest of a split first job is timed.
         if (query && n > 1 && !probing) for (let at = u0 + series[0]!.units.length; at < units.length;) {
-          const next = packOf(costAt, at, ends[units[at]![0]]!, room)
+          const next = packOf(costAt, at, ends[chunkAt(units[at]!)]!, room)
           if (!flight.fits(series, next)) break
           series.push({ units: units.slice(at, at += next.n), ...next })
         }
@@ -552,7 +586,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
           // Up to one piece, both ways do the same work at once.
           const { all, largest } = loadOf(units)
           if (largest > piece && tried[i]!.took(each[i]! / all)) est.quarter = undefined
-          const chunk = units[0]![0]
+          const chunk = chunkAt(units[0]!)
           if (n === 1) return learn(kind(units[0]!), chunk, Math.max(STEP, each[i]!))
           packer.seen(n, each[i]!, false, sum)
           if (each[i]! <= sum) return
@@ -560,7 +594,10 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
           stats.corrected++
         })
         stats.packs = packer.packs()
-        if (states) prepared.forEach((c, ci) => out.push(c.jobs.map((_, i) => Array.from({ length: 9 }, (_, k) => states[256 * ci + 20 * i + k]! + states[256 * ci + 20 * i + 9 + k]!))))
+        if (states) prepared.forEach((c, ci) => {
+          out[order?.[g0 + ci] ?? g0 + ci] = c.jobs.map((_, i) =>
+            Array.from({ length: 9 }, (_, k) => states[256 * ci + 20 * i + k]! + states[256 * ci + 20 * i + 9 + k]!))
+        })
       }
     }
     return out
@@ -582,7 +619,9 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
    * Nothing else may be aligned until that pass has run. */
   const queue = (pass: GPUComputePassEncoder, ci: number, level: Level, job: AlignJob, model: string, scale: number, iters: number) => {
     const call = callOf(level, model, scale, iters)
-    write(pass, call, chunkOf(call, [job], ci, job.a ? job : level), unitsOf(ci, 1, iters), ways.get(level.w)?.().pieces ?? false)
+    const units: Unit[] = []
+    append(units, ci, 1, iters)
+    write(pass, call, chunkOf(call, [job], ci, job.a ? job : level), units, ways.get(level.w)?.().pieces ?? false)
   }
   /** Whole alignments of one job queued together: whether the card is known to take them within SERIES_MS, and what they took. */
   const whole = (levels: [w: number, iters: number][]) => {

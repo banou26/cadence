@@ -172,6 +172,16 @@ it.for([[1920, 1080, 8], [1920, 1080, 10], [854, 478, 8]] as const)(
     expect(r.calls.filter(c => c.startsWith('createComputePipelineAsync ') && c.includes('I420 cuts and luma'))).toHaveLength(1)
   })
 
+it.for(['native', 'simd', 'portable'])('uses Wasm for the arithmetic check only when allowed (%s)', async (reader) => {
+  const r = slowCard()
+  const source = { track: { config: { codec: 'avc1.640028' } }, planes: reader === 'portable' ? () => {} : undefined }
+  const scan = await done(r, measureOn(r.g, source as never, {
+    active: () => true, yield: () => undefined, decision: () => {}, head: () => { throw new Error('no clock') }, simd: reader === 'simd',
+  }))
+  await scan.destroy()
+  expect(vi.mocked(exactOf).mock.calls.at(-1)?.[2]).toBe(reader !== 'native')
+})
+
 it.for([false, true])('keeps the arithmetic verdict when compilation also fails, arithmetic error %s', async (failed) => {
   const r = slowCard()
   r.failing.add('bound')

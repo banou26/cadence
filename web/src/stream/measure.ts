@@ -105,7 +105,7 @@ type Hooks = {
 export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const size = sourceSize(stream.track.config)
   // Finish the arithmetic check's error scopes before returning a setup failure.
-  const [checked, programs] = await Promise.allSettled([exactOf(g), compileScan(g.device, size, stream.track.depth)])
+  const [checked, programs] = await Promise.allSettled([exactOf(g, false, hooks.simd || !!stream.planes), compileScan(g.device, size, stream.track.depth)])
   if (checked.status === 'rejected') throw checked.reason
   if (!checked.value.exact) throw new Error(checked.value.why ?? 'The motion arithmetic check failed.')
   if (programs.status === 'rejected') throw programs.reason

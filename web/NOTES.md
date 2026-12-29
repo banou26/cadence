@@ -16112,3 +16112,31 @@ with B pictures this removed the map and its pairs. Against alpha.28
 paired Ryzen AI 9 HX 370 runs. The same implementation against itself
 differed by 0.03%. The time difference was about 24 microseconds for
 the group. This measures the host index alone.
+
+## Checking the device's arithmetic at startup, 30 December 2026
+
+Compare an embedded 333-byte Wasm loop and the JavaScript fallback
+with alpha.28 (535d53e8). The loop reads every triple once and writes
+only indices where position rounding or the inside flag differed. The
+JavaScript check at these indices still allows either neighbour only
+within the existing midpoint tolerance. The fallback reads the matrix
+once and skips division by an exact one. An offline rebuild with
+wasm-as matched the embedded bytes. Removing those bytes from the
+built worker failed the installed-package check.
+
+Each timed pair started two fresh workers with the same 1080p AVC
+clip and a decoder URL, alternating order across four clips. Both used
+WebCodecs. With the inline check enabled all 96 pairs on M6 Chromium
+159 and 48 on Radeon 890M Chrome 158 agreed with the original. Median
+CPU check times were 1.5 to 0.6 ms and 5.1 to 2.0 ms respectively.
+Every pair took less time in this step. The time from starting the
+worker to ready was mixed (55 of 96 faster and 24 of 48 faster).
+The startup check runs alongside compilation.
+
+Across 24 complete M6 scene pairs including the packet ordering above,
+all 8952 output readings matched. Total times were 86.80 and 89.12 s
+with 12 pairs faster. The full check work on the GPU varied more than
+the startup saving. In a separate CPU-only test of the JavaScript
+fallback in the minified worker, a repeated check used 34.98% fewer
+instructions in the median of 60 pairs on Ryzen AI 9 HX 370. Its first
+call tied the original. Neither test predicts an earlier cut by itself.

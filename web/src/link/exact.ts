@@ -17,6 +17,7 @@ import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
 import { finer, inverse } from './chains.ts'
 import { matrixWords } from './card.ts'
+import checkPlaces from './places.wasm?url&inline'
 
 const CELLS = 32400
 
@@ -51,9 +52,42 @@ const nextUp = (f: number) => {
   return bits.getFloat32(0)
 }
 
+// Check every cell with the ordinary rounding. Only disagreements need
+// the slower tie rule. Keep the same check on all cells without Wasm.
+const differentPlaces = (places: Float32Array, m: Matrix) => {
+  if (places.length !== CELLS * 3 || m[6] !== 0 || m[7] !== 0 || m[8] !== 1) return
+  if (new Uint8Array(Uint16Array.of(1).buffer)[0] !== 1) return
+  try {
+    const code = Uint8Array.from(atob(checkPlaces.split(',')[1]!), (c) => c.charCodeAt(0))
+    const { memory, different } = new WebAssembly.Instance(new WebAssembly.Module(code)).exports as {
+      memory: WebAssembly.Memory, different: (...args: number[]) => number,
+    }
+    new Float32Array(memory.buffer).set(places)
+    return new Uint32Array(memory.buffer, 0, different(m[0]!, m[1]!, m[2]!, m[3]!, m[4]!, m[5]!))
+  } catch {
+    return
+  }
+}
+
+const w = 240, h = 135
+
+// For a float32 coordinate g, the smallest positive g + 1 is 2^-24.
+// Halving the rounded sum is exact, so scale by half the extent.
+const place = (g: number, last: number) => Math.min(Math.max(f32(f32(g + 1) * (last / 2)), 0), last)
+
+// Within the double-float error of a midpoint, either neighbour may
+// be correct. Check the other only when the nearer one disagrees.
+const ok = (got: number, g: number, last: number) => {
+  const f = f32(g)
+  if (got === place(f, last)) return true
+  const other = g > f ? nextUp(f) : -nextUp(-f)
+  return Math.abs(g - (f + other) / 2) <= 2 ** -44 * Math.abs(g) && got === place(other, last)
+}
+
 /** Where the card's answers are not the exact ones: the first few, as plain words; empty when exact. `words` are the
- * arith entry's eight numbers a pair, `places` the places entry's three a cell. */
-export const offOf = (pairs: Float32Array, words: Float32Array, places: Float32Array, m: Matrix = MATRIX) => {
+ * arith entry's eight numbers a pair, `places` the places entry's three a cell. With Wasm enabled,
+ * check the same affine places there first and examine any differences here. */
+export const offOf = (pairs: Float32Array, words: Float32Array, places: Float32Array, m: Matrix = MATRIX, wasm = false) => {
   const off: string[] = []
   const n = pairs.length / 3
   for (let i = 0; i < n; i++) {
@@ -65,26 +99,21 @@ export const offOf = (pairs: Float32Array, words: Float32Array, places: Float32A
     if (!Number.isFinite(quotient) || Math.abs(quotient - a / b) > 2 ** -44 * Math.abs(a / b)) off.push(`a quotient (${a} / ${b})`)
     if (words[j + 6] !== a * b - p) off.push(`a fused multiply-add (${a} x ${b})`)
   }
-  // tracks._sample's places, exact doubles rounded as torch rounds (out/agents/link1/browser.md "Places")
-  const w = 240, h = 135
-  const place = (g: number, size: number) => Math.min(Math.max(f32(f32(f32(g + 1) / 2) * (size - 1)), 0), size - 1)
-  // a grid value within a double-float's rounding (2^-44 relative) of the middle of two f32 values may round either
-  // way on an exact card (link1's near tie, shot 42's carry 15 cell 7256): there the place of either is taken, and no
-  // other (link3: any value was)
-  const other = (g: number, f: number) => (g > f ? nextUp(f) : -nextUp(-f))
-  const tie = (g: number, f: number) => Math.abs(g - (f + other(g, f)) / 2) <= 2 ** -44 * Math.abs(g)
-  const ok = (got: number, g: number, size: number) => {
-    const f = f32(g)
-    return got === place(f, size) || (tie(g, f) && got === place(other(g, f), size))
-  }
+  const differences = wasm ? differentPlaces(places, m) : undefined
+  const count = differences ? differences.length : CELLS
+  if (count === 0) return off
+  const xx = m[0]!, xy = m[1]!, tx = m[2]!, yx = m[3]!, yy = m[4]!, ty = m[5]!
+  const ax = m[6]!, ay = m[7]!, d0 = m[8]!
   let cells = 0
-  for (let c = 0; c < CELLS; c++) {
+  for (let i = 0; i < count; i++) {
+    const c = differences ? differences[i]! : i
     const x = c % w, y = Math.floor(c / w)
-    const d = ((m[6]! * x) + (m[7]! * y)) + m[8]!
-    const sx = (((m[0]! * x) + (m[1]! * y)) + m[2]!) / d, sy = (((m[3]! * x) + (m[4]! * y)) + m[5]!) / d
+    const d = ((ax * x) + (ay * y)) + d0
+    const u = (xx * x + xy * y) + tx, v = (yx * x + yy * y) + ty
+    const sx = d === 1 ? u : u / d, sy = d === 1 ? v : v / d
     const inside = sx >= 0 && sx <= w - 1 && sy >= 0 && sy <= h - 1 ? 1 : 0
     const gxd = ((sx * 2) / (w - 1)) - 1, gyd = ((sy * 2) / (h - 1)) - 1
-    if (places[3 * c + 2] !== inside || !ok(places[3 * c]!, gxd, w) || !ok(places[3 * c + 1]!, gyd, h)) cells++
+    if (places[3 * c + 2] !== inside || !ok(places[3 * c]!, gxd, w - 1) || !ok(places[3 * c + 1]!, gyd, h - 1)) cells++
   }
   if (cells) off.push(`${cells} places of ${CELLS}`)
   return off
@@ -93,7 +122,7 @@ export const offOf = (pairs: Float32Array, words: Float32Array, places: Float32A
 /** The check on the card: one submit, one read-back. `plain` (a test's question) takes the XOR barrier out of the
  * double-float, as the shader was before link1 found the drivers simplifying through it. Whatever it made on the device
  * is released whether it ends or throws. */
-export const exactOf = async (g: Gpu, plain: boolean | 'fault' = false) => {
+export const exactOf = async (g: Gpu, plain: boolean | 'fault' = false, wasm = false) => {
   const t0 = performance.now()
   const { device } = g
   let code = arithmetic + '\n' + voteWgsl
@@ -148,6 +177,6 @@ export const exactOf = async (g: Gpu, plain: boolean | 'fault' = false) => {
   g.uncaptured.push(...scoped)
   if (errors.length) return { exact: false, ran: false, why: `a card error: ${errors[0]!.split('\n')[0]}`, off: [] as string[], ms: performance.now() - t0 }
   if (thrown !== undefined) throw thrown
-  const off = offOf(pairs, new Float32Array(data, 0, n * 8), new Float32Array(data, n * 32, CELLS * 3))
+  const off = offOf(pairs, new Float32Array(data, 0, n * 8), new Float32Array(data, n * 32, CELLS * 3), MATRIX, wasm)
   return { exact: off.length === 0, ran: true, why: off.length ? `the card's arithmetic is not exact (${off.slice(0, 3).join('; ')}${off.length > 3 ? `; ${off.length - 3} more` : ''})` : undefined, off, ms: performance.now() - t0 }
 }

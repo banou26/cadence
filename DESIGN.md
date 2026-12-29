@@ -1138,6 +1138,14 @@ programs for the first scan. Keep the per-device limit of four compiles.
 Allocate the scan window only after the arithmetic and programs are ready.
 Leave the stillness, search and later checks until requested.
 
+When the host permits WebAssembly, the startup arithmetic check can
+compare the 32400 affine grid cells in a small embedded module. Check
+both positions and the inside flag for every cell. Return disagreement
+indices in the already consumed part of the private comparison buffer.
+Recheck each with the original near-tie rule. If the module is unavailable
+or the transform has perspective, check all cells in JavaScript. Always
+verify the separate arithmetic words.
+
 If the initial scan finds no graphics adapter, make one more request
 while the session is active and visible. The video can start while the
 browser restores graphics service. A second absence, a rejected request,

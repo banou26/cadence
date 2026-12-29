@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { f32 } from '../../src/host.ts'
 import { finer, inverse } from '../../src/link/chains.ts'
@@ -66,7 +66,53 @@ describe('the card\'s arithmetic check', () => {
     p[3 * 5000] = f32(p[3 * 5000]! + 2 ** -16)
     expect(offOf(pairs, exactWords(pairs), p, M)).toEqual(['1 places of 32400'])
   })
-  it('a place on a near tie (cell 7256 of this matrix: its grid row 2.98e-8 from both f32 neighbours) may round either way', () => {
+  it('reads the projection coefficients once in the JavaScript fallback', () => {
+    let loads = 0
+    const matrix = new Proxy(M, { get(target, key) { loads++; return Reflect.get(target, key) } })
+    expect(offOf(pairs, exactWords(pairs), exactPlaces(), matrix)).toEqual([])
+    expect(loads).toBe(9)
+  })
+
+  it('uses the optional module for every place and preserves failures and their counts', () => {
+    const made = vi.fn()
+    const wrap = new Proxy(WebAssembly.Instance, {
+      construct(target, args) {
+        const instance = Reflect.construct(target, args)
+        made(instance.exports)
+        return instance
+      },
+    })
+    const words = exactWords(pairs), places = exactPlaces()
+    vi.stubGlobal('WebAssembly', { Module: WebAssembly.Module, Instance: wrap })
+    try {
+      expect(offOf(pairs, words, places)).toEqual([])
+      expect(made).not.toHaveBeenCalled()
+      expect(offOf(pairs, words, places, M, true)).toEqual([])
+      expect(made).toHaveBeenCalledOnce()
+      const current = made.mock.calls[0]![0]
+      expect(current.memory.buffer.byteLength).toBe(6 * 65536)
+      for (const i of [0, 5, 6, 239, 240, 32399]) places[3 * i + i % 3] = NaN
+      words[1] = NaN
+      expect(offOf(pairs, words, places, M, true)).toEqual(offOf(pairs, words, places))
+      places.fill(NaN)
+      expect(offOf(pairs, exactWords(pairs), places, M, true)).toEqual(['32400 places of 32400'])
+      expect(places.every(Number.isNaN)).toBe(true)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('keeps the full place check when WebAssembly is unavailable', () => {
+    const blocked = vi.fn(function () { throw new Error('No Wasm') })
+    const places = exactPlaces(), words = exactWords(pairs)
+    vi.stubGlobal('WebAssembly', { Module: blocked })
+    try {
+      expect(offOf(pairs, words, places, M, true)).toEqual([])
+      places[3 * 32399 + 1] = Infinity
+      expect(offOf(pairs, words, places, M, true)).toEqual(['1 places of 32400'])
+      expect(blocked).toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it.for([false, true])('a place on a near tie (cell 7256 of this matrix: its grid row 2.98e-8 from both f32 neighbours) may round either way (Wasm %s)', (wasm) => {
     const p = exactPlaces()
     // the grid row of cell 7256 in doubles, and the f32 on the far side of it: what an exact card may give
     const x = 7256 % 240, y = Math.floor(7256 / 240)
@@ -77,7 +123,7 @@ describe('the card\'s arithmetic check', () => {
     expect(Math.abs(Math.abs(gyd - near) - Math.abs(gyd - far))).toBeLessThan(1e-14)
     p[3 * 7256 + 1] = Math.min(Math.max(f32(f32(f32(far + 1) / 2) * 134), 0), 134)
     expect(p[3 * 7256 + 1]).not.toBe(exactPlaces()[3 * 7256 + 1])
-    expect(offOf(pairs, exactWords(pairs), p, M)).toEqual([])
+    expect(offOf(pairs, exactWords(pairs), p, M, wasm)).toEqual([])
     // (link3) and no third value there: the f32 one ulp beyond either neighbour's place is caught, and the one between
     // the two places (they lie 2 ulps apart; the reviews of b9ab7d3 and b4865c5: looser rules passed)
     const both = [p[3 * 7256 + 1]!, exactPlaces()[3 * 7256 + 1]!].sort((a, b) => a - b)
@@ -86,7 +132,7 @@ describe('the card\'s arithmetic check', () => {
     expect(ulps(both[0]!, 2)).toBe(both[1])
     for (const beyond of [ulps(both[1]!, 1), ulps(both[0]!, -1), ulps(both[0]!, 1)]) {
       p[3 * 7256 + 1] = beyond
-      expect(offOf(pairs, exactWords(pairs), p, M)).toEqual(['1 places of 32400'])
+      expect(offOf(pairs, exactWords(pairs), p, M, wasm)).toEqual(['1 places of 32400'])
     }
   })
   it('has not run where the device reports an error of its own meanwhile', async () => {

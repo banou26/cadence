@@ -14987,3 +14987,19 @@ time instead of 1.039 ms. With 240 matching packets it took
 1.705 ms instead of 4.192 ms. Seven packets saved about 0.09 ms.
 The comparison agreed on 124560 pairs of views and 384 changed
 packets. These times exclude video decoding.
+
+## Rechecking free frame slots during decoder preroll, 29 December 2026
+
+Display can finish returning buffers while the decoder is working
+forward from the preceding key picture. Check available space again
+as each missing picture arrives. The entire missing prefix must
+still fit. A failed range still publishes nothing.
+
+In a controlled three-pass read with 13 frames released during
+preroll, the AVC packet count fell from 86 to 43 and HEVC from
+90 to 45. Elapsed time fell 47.76% and 49.67% at the paired median
+of six comparisons each, with the same 369 pictures delivered in
+each run. If the frames returned later, eight packet reads were
+saved instead. The counts were unchanged with an earlier release,
+no release or 32 slots still on loan. This measures a particular
+overlap of display and analysis. Its frequency in playback is unknown.

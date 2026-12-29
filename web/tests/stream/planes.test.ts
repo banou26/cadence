@@ -721,6 +721,33 @@ for (const exclusive of [true, false]) {
   })
 }
 
+it.for([2, 3])('reuses prefix pictures when display frees space during decoding at frame %i', async (when) => {
+  const cache = planeWindow(4, 4 * 6)
+  const put = (n: number) => cache.put(n, new Uint8Array(4).fill(n))
+  put(0)
+  put(1)
+  const display = cache.take(0, 1)!
+  for (let n = 2; n <= 7; n++) put(n)
+  const calls: number[] = []
+  const input = withDecoder(async (first, last, take) => {
+    const picture = new Uint8Array(4)
+    for (let n = first; n <= last; n++) {
+      if (n === when) display.release()
+      calls.push(n)
+      await take(n, picture.fill(n), [0, 0, 0], native)
+      picture.fill(255)
+    }
+    return successfulRead()
+  })
+  const source = cache.source(input, 0, 2, 6)
+  const reader = source.planes!(source, {})
+  const read = async (n: number, bytes: Uint8Array) => { expect(bytes[0]).toBe(n) }
+  for (let i = 0; i < 3; i++) await reader.range(2, 6, read)
+  expect(calls).toEqual(when === 2 ? [2, 3] : [2, 3, 2])
+  expect(cache.source(feed, 0, 2, 7)).not.toBe(feed)
+  reader.close()
+})
+
 it('keeps a partial or interrupted prefix private until a successful read', async () => {
   const frames = planeWindow(4, 4 * 6)
   frames.put(12, new Uint8Array(4).fill(12))

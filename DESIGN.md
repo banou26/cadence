@@ -2920,8 +2920,9 @@ claims. A portable scan still has two 120-picture shares, each limited
 to 640 MiB. All limits use actual decoded bytes.
 The scan reuses recent verified planes while checking a shot. When only the end of the shot
 fits, both decoders can reread the missing prefix and use the verified pictures for the rest.
-If display uploads free enough slots for the entire prefix, keep the verified pictures from
-each successful read for later passes. Never evict the suffix or the next scan batch to make
+When each prefix picture arrives, check whether display uploads have freed enough
+slots for the entire prefix. Once they have, keep that picture and the following ones
+for later passes after a successful read. Never evict the suffix or the next scan batch to make
 room. A refused or interrupted read contributes no pictures. A finished shot returns its
 storage for reuse.
 A second search between scans can borrow free slots alongside the scan,

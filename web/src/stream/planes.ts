@@ -181,9 +181,11 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
       const range: FrameReader['range'] = async (first, last, read, stages) => {
         if (first + base >= split) return suffix.range(first, last, read, stages)
         const boundary = split - base
-        refill ||= room(split - a)
         const pending = new Map<number, Uint8Array<ArrayBuffer>>()
-        const got = await prefix.range(first, Math.min(last, boundary - 1), !refill ? read : async (n, bytes, row, kind, owner) => {
+        const got = await prefix.range(first, Math.min(last, boundary - 1), async (n, bytes, row, kind, owner) => {
+          // Display can finish uploads while the decoder works from the preceding key.
+          refill ||= room(split - a)
+          if (!refill) return read(n, bytes, row, kind, owner)
           await read(n, bytes, row, kind)
           const i = n + base
           if (i >= a && i < split && !get(i) && room(pending.size + 1)) {

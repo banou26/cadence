@@ -190,6 +190,53 @@ it.for([true, false])('retires the uniform if its first write fails, timestamps 
   expect(r.made.every((b) => b.destroyed)).toBe(true)
 })
 
+it.for([true, false])('releases noise buffers on failed setup, timestamps %s', async (timestamps) => {
+  for (const fail of [1, 2, 3, 4, 'plan', 'frame']) {
+    const r = recorder({ timestamps })
+    const frame = r.g.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE })
+    const card = await orderOn(r.g, table)
+    const stop = new Error('lost')
+    const write = r.device.queue.writeBuffer
+    const start = r.made.length
+    let rounds = 0
+    r.device.queue.writeBuffer = (b, ...args) => {
+      if ((b as GPUBuffer).usage & GPUBufferUsage.UNIFORM ? ++rounds === fail : fail === 'plan') throw stop
+      write(b, ...args)
+    }
+    try {
+      await expect(card.noise(() => {
+        if (fail === 'frame') throw stop
+        return frame
+      }, [0], [fail === 'frame' ? [1, 0.1, 0, 0, 1, 0, 0, 0, 1] : t(1.25, -2.5)])).rejects.toBe(stop)
+      expect(r.made.slice(start).filter((b) => !b.destroyed), String(fail)).toEqual([])
+    } finally {
+      frame.destroy()
+      card.destroy()
+    }
+  }
+})
+
+it('keeps truncated and sparse transforms out of the shared motion records', async () => {
+  const r = recorder({ timestamps: true }), stop = new Error('stop')
+  const frame = r.g.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE })
+  const card = await orderOn(r.g, table, { pace: () => { throw stop } })
+  const uploads = planWords(r.device)
+  const valid = t(2.125, 4.25), sparse = valid.slice()
+  Reflect.deleteProperty(sparse, '2')
+  const front = [valid, valid.slice(0, 8), sparse, [...valid]]
+  try {
+    await expect(card.fronts(() => frame, front.map((m, n) => ({ n: n + 1, moving: true, step: () => m })), () => valid, 0.02)).rejects.toBe(stop)
+    const p = uploads[0]!
+    const at = (i: number) => p[i * MOTION_WORDS + 29]!
+    expect(at(1)).toBe(at(0))
+    expect(at(13)).toBe(at(0))
+    expect(new Set([at(0), at(5), at(7), at(9), at(11)]).size).toBe(5)
+  } finally {
+    frame.destroy()
+    card.destroy()
+  }
+})
+
 describe('the exact RGB noise selection', () => {
   it('the integer shader rank agrees at every possible sample count', () => {
     for (let n = 1; n <= Math.ceil(1920 * 1080 / 7); n++) {

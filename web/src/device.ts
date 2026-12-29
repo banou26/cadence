@@ -227,14 +227,24 @@ export const bind = (device: GPUDevice, pipe: GPUComputePipeline, resources: (GP
   return device.createBindGroup({ layout, entries })
 }
 
+// The caller cannot retire a new buffer until its initial write has returned.
+const initialise = (device: GPUDevice, buffer: GPUBuffer, data: ArrayBufferView) => {
+  try {
+    device.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength)
+    return buffer
+  } catch (error) {
+    buffer.destroy()
+    throw error
+  }
+}
+
 export const storage = (device: GPUDevice, data: ArrayBufferView | number, usage = 0) => {
   const bytes = typeof data === 'number' ? data : data.byteLength
   const buffer = device.createBuffer({
     size: Math.max(16, Math.ceil(bytes / 4) * 4),
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | usage,
   })
-  if (typeof data !== 'number') device.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength)
-  return buffer
+  return typeof data === 'number' ? buffer : initialise(device, buffer, data)
 }
 
 export const uniform = (device: GPUDevice, data: ArrayBufferView) => {
@@ -242,8 +252,7 @@ export const uniform = (device: GPUDevice, data: ArrayBufferView) => {
     size: Math.max(16, Math.ceil(data.byteLength / 16) * 16),
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   })
-  device.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength)
-  return buffer
+  return initialise(device, buffer, data)
 }
 
 /** Copies `size` bytes of a buffer to the host and waits for them: one read-back the host waits for. */

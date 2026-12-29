@@ -15750,3 +15750,19 @@ worker was faster in eight of twelve on the M6, median 0.7%, and
 nine of twelve on Radeon 890M, median 1.72%. These are small
 differences on shared machines. The number of transfers in tracking
 fell by a paired median 10.58% and 5.44% respectively.
+
+## Incomplete transforms and interrupted uploads, 30 December 2026
+
+A short matrix or one missing an entry could share another matrix's
+position block because a JavaScript array comparison skipped the
+missing entries. Check all nine indexed positions before sharing.
+Live measures supply all nine. On the recorder, a fractional translation
+and four incomplete copies used one block before the check and five
+afterwards. A complete copy still shares the original.
+
+A failing first uniform write during noise setup left five buffers
+without explicit destruction. Retire a failed upload at its allocation
+site and track all successful allocations from the start of the check.
+Injected failures on the first upload, the lookup of a frame and
+each rank parameter now leave no buffers from that call in either
+timestamp mode.

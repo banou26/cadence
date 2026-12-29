@@ -133,13 +133,19 @@ export const writeRecord = (f: Float32Array, u: Uint32Array, at: number, block: 
   return block + POSITION_WORDS
 }
 
+const completeMatrix = (m: Matrix) => {
+  if (m.length !== 9) return false
+  for (let i = 0; i < 9; i++) if (!Number.isFinite(m[i])) return false
+  return true
+}
+
 /** The moves of a call laid out in one buffer: records first, then the position blocks. */
 const planOf = (moves: Matrix[], kind?: 'fronts' | 'graphic', direct?: ReturnType<typeof noiseRect>[]) => {
   let block = MOTION_WORDS * moves.length
   // At most 32 transforms. Only equal doubles, including the signs of zeros, share a position block.
   const source = kind === 'fronts' ? moves.map((m, k) => {
-    if (!m.every(Number.isFinite)) return k
-    for (let i = 0; i < k; i++) if (m.every((x, j) => Object.is(x, moves[i]![j]))) return i
+    if (!completeMatrix(m)) return k
+    for (let i = 0; i < k; i++) if (moves[i]!.length === 9 && m.every((x, j) => Object.is(x, moves[i]![j]))) return i
     return k
   }) : undefined
   const blocks = moves.filter((m, k) => !direct?.[k] && (!source || source[k] === k) && separable(m)).length
@@ -176,7 +182,7 @@ const noiseSpan = (size: number, scale: number, shift: number, z: number) => {
 
 const noiseRect = (m: Matrix) => {
   const z = m[8]!
-  if (!separable(m) || m.length !== 9 || !m[0] || !m[4] || !z || !m.every(Number.isFinite)) return
+  if (!separable(m) || !m[0] || !m[4] || !z || !completeMatrix(m)) return
   if (!m.every((v) => Number.isFinite(Math.fround(v / z)))) return
   const [x0, width] = noiseSpan(W, m[0]!, m[2]!, z)
   const [y0, height] = noiseSpan(H, m[4]!, m[5]!, z)
@@ -447,12 +453,23 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
    * of the track of most support) */
   const noise = async (frame: (q: number) => GPUBuffer, pairs: number[], steps: Matrix[]) => {
     if (!pairs.length || pairs.length > 16 || steps.length !== pairs.length) throw NO_NOISE
-    const t0 = performance.now()
     const made: GPUBuffer[] = []
+    try {
+      return await measureNoise(frame, pairs, steps, made)
+    } finally {
+      for (const b of made) b.destroy()
+    }
+  }
+
+  const measureNoise = async (frame: (q: number) => GPUBuffer, pairs: number[], steps: Matrix[], made: GPUBuffer[]) => {
+    const t0 = performance.now()
+    const keep = (buffer: GPUBuffer) => {
+      made.push(buffer)
+      return buffer
+    }
     const rects = opt.hostNoise ? undefined : steps.map(noiseRect)
-    const plan = storage(device, planOf(steps, undefined, rects))
-    const list = storage(device, pairs.length * LIST * 4)
-    made.push(plan, list)
+    const plan = keep(storage(device, planOf(steps, undefined, rects)))
+    const list = keep(storage(device, pairs.length * LIST * 4))
     const units: Unit[] = []
     pairs.forEach((n, k) => {
       const o = MOTION_WORDS * k
@@ -482,10 +499,9 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     let lows
     if (!opt.hostNoise) {
       const { noiseRanks: ranks, histogram, choose } = pipes
-      const state = storage(device, pairs.length * 16)
-      const hist = storage(device, pairs.length * 257 * 4)
-      const rounds = [24, 16, 8, 0].map((shift) => uniform(device, new Uint32Array([LIST, 0, shift, 2])))
-      made.push(state, hist, ...rounds)
+      const state = keep(storage(device, pairs.length * 16))
+      const hist = keep(storage(device, pairs.length * 257 * 4))
+      const rounds = [24, 16, 8, 0].map((shift) => keep(uniform(device, new Uint32Array([LIST, 0, shift, 2]))))
       units.push({ kind: 'noiseSelect', rows: 1, encode: (p) => {
         p.setPipeline(ranks)
         p.setBindGroup(0, bind(device, ranks, [...Array<undefined>(11), state, undefined, rows]))
@@ -499,9 +515,9 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
           p.dispatchWorkgroups(pairs.length)
         }
       } })
-      lows = selected(await execute(units, made, [[state, pairs.length * 16]]), pairs.length)
+      lows = selected(await runUnits(units, [[state, pairs.length * 16]]), pairs.length)
     } else {
-      const data = await execute(units, made, [[rows, rows.size], [list, list.size]])
+      const data = await runUnits(units, [[rows, rows.size], [list, list.size]])
       const head = new Uint32Array(data, 0, rows.size / 4)
       const values = new Float32Array(data, rows.size)
       lows = pairs.map((_, i) => {

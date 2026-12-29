@@ -25,7 +25,7 @@ const mock = vi.hoisted(() => ({
   size: {} as { codedWidth?: number, codedHeight?: number },
   packet: undefined as Uint8Array | undefined,
   pause: vi.fn(), trimSpare: vi.fn(), release: vi.fn(), scan: vi.fn(), open: vi.fn(), begin: vi.fn(), close: vi.fn(), paint: vi.fn(),
-  display: vi.fn(), destroyed: vi.fn(), draw: vi.fn(), device: vi.fn(), native: vi.fn(), prime: vi.fn(), resume: vi.fn(),
+  cells: vi.fn(), display: vi.fn(), destroyed: vi.fn(), draw: vi.fn(), device: vi.fn(), native: vi.fn(), prime: vi.fn(), resume: vi.fn(),
   recheck: vi.fn(), exact: vi.fn(), completion: vi.fn(), portable: vi.fn(), lead: vi.fn(), openKeys: [] as number[],
 }))
 
@@ -41,6 +41,7 @@ vi.mock('../../src/stream/mp4.ts', () => ({
 }))
 vi.mock('../../src/stream/measure.ts', () => ({ measureOn: mock.open, recheck: mock.recheck }))
 vi.mock('../../src/link/exact.ts', () => ({ exactOf: mock.exact }))
+vi.mock('../../src/source/i420.ts', () => ({ compileCells: mock.cells }))
 vi.mock('../../src/stream/paint.ts', () => ({ paintOn: mock.paint }))
 
 const start: Input = { type: 'start', pts: -10, from: 0, init: new ArrayBuffer(0) }
@@ -88,6 +89,7 @@ beforeEach(() => {
       })
     },
   }))
+  mock.cells.mockResolvedValue(undefined)
   mock.paint.mockImplementation(async () => ({ begin: mock.begin, destroy: mock.display }))
   mock.begin.mockImplementation(async () => ({ close: mock.close, draw: mock.draw, prime: mock.prime, resume: mock.resume, follow: () => false }))
   mock.draw.mockImplementation(async (k: number) => ({
@@ -1583,6 +1585,18 @@ it('prepares the source before a shot and withholds the pictures until their dis
   handle(clock(1, 0.70))
   await vi.waitFor(() => expect(mock.draw).toHaveBeenCalled())
   expect(mock.prime).toHaveBeenCalledOnce()
+})
+
+it('starts the display input alongside the renderer and lets the reader retry a failed preparation', async () => {
+  mock.size = { codedWidth: 7680, codedHeight: 4320 }
+  mock.cells.mockRejectedValueOnce(new Error('Try on demand'))
+  const { handle } = setup(-6)
+  handle({ ...clock(1, 0, false), paused: true })
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledOnce())
+  expect(mock.cells).toHaveBeenCalledExactlyOnceWith(mock.paint.mock.calls[0]![0].device,
+    { width: 7680, height: 4320 }, { width: 3840, height: 2160 }, undefined)
+  expect(mock.cells.mock.invocationCallOrder[0]).toBeLessThan(mock.paint.mock.invocationCallOrder[0]!)
 })
 
 it.for([true, false])('honours the host WASM policy for native display reads at 8K (%s)', async (enabled) => {

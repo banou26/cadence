@@ -53,13 +53,17 @@ export const resizeTable = (source: Size, target: Size, foreground = false) => {
   return Uint32Array.from(table)
 }
 
+/** Compile the exact resize for the two raster sizes and native input depth. */
+export const resizePipe = (device: GPUDevice, source: Size, target: Size, depth: 8 | 10) =>
+  pipeline(device, 'scale I420', resize, {
+    SW: source.width, SH: source.height, DW: target.width, DH: target.height, TEN: depth === 10 ? 1 : 0,
+  })
+
 /** Filter a complete packed source into 10-bit planes for analysis or the given display.
  * The caller owns both buffers and must queue their use before the next frame. */
 export const resizeOn = async (device: GPUDevice, source: Size, target: Size, depth: 8 | 10, raw: GPUBuffer, dest: GPUBuffer) => {
   const output = i420Layout(target, 10)
-  const kernel = await pipeline(device, 'scale I420', resize, {
-    SW: source.width, SH: source.height, DW: target.width, DH: target.height, TEN: depth === 10 ? 1 : 0,
-  })
+  const kernel = await resizePipe(device, source, target, depth)
   const taps = storage(device, resizeTable(source, target))
   const group = bind(device, kernel, [raw, taps, dest])
   const filter = (pass: GPUComputePassEncoder, bindings: GPUBindGroup) => {

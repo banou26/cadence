@@ -8,7 +8,7 @@ import type { Repair } from '../source/host.ts'
 
 import { compute, eachOf, moduleOf, oncePerDevice } from '../device.ts'
 import { cellSize, largePicture, REFERENCE, type Size } from '../source/size.ts'
-import { repairMatrix, scale16Of, UNIT } from '../source/host.ts'
+import { repairMatrix, scale16Of, UNIT, units16 } from '../source/host.ts'
 import { DISPLAY, FAR, GAIN, NEAR32, positionsOf, sidesOf } from './host.ts'
 import { CANDIDATES, drawShader, liveShader, READINGS, renderShader } from './shaders.ts'
 import { ZOOM_WORDS, zoomWeights } from './weights.ts'
@@ -63,6 +63,7 @@ export const writeMove = (u: Uint32Array, f: Float32Array, i: Int32Array, at: nu
 
 export type Source = 'reference' | 'tab'
 type Store = Source | 'i420'
+type Mode = Store | 'display'
 
 /** The bytes `engine(g, source, table, slots)` allocates (its `bytes`), from the sizes alone, before anything is made:
  * the store's texture and every buffer it owns. */
@@ -79,14 +80,15 @@ export const engineBytes = (source: Store, slots = SLOTS, size: Size = REFERENCE
 
 const STORAGE = 0x80, COPY_DST = 0x08, COPY_SRC = 0x04, UNIFORM = 0x40
 
-const PASSES = ['prepare', 'rows', 'columns', 'zoom', 'clearTally', 'clearRefused', 'need', 'judge', 'fill', 'borderA', 'borderB', 'compare', 'label', 'keep', 'codes', 'repeated', 'u16s', 'u16s:repeat'] as const
+const DISPLAY_PASSES = ['prepare', 'rows', 'columns', 'zoom', 'clearTally', 'clearRefused', 'need', 'judge', 'fill', 'borderA', 'borderB', 'compare', 'label', 'keep'] as const
+const PASSES = [...DISPLAY_PASSES, 'codes', 'repeated', 'u16s', 'u16s:repeat'] as const
 
 /** What `engine` runs, and their one bind group layout: an engine made per attempt costs its buffers only. A caller can
  * ask for it ahead of the first attempt. Not device.ts's `pipeline`: its pipelines have layout 'auto'. */
-export const enginePipes = oncePerDevice(async (device, source: Store, size: Size) => {
+export const enginePipes = oncePerDevice(async (device, source: Mode, size: Size) => {
   const reference = source !== 'tab'
   const raster: Record<string, number> = size.width === REFERENCE.width && size.height === REFERENCE.height ? {} : { W: size.width, H: size.height }
-  if (source === 'i420') raster.PACKED_420 = 1
+  if (source === 'i420' || source === 'display') raster.PACKED_420 = 1
   const layout = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: 4, texture: { sampleType: 'uint', viewDimension: '2d-array' } },
@@ -98,7 +100,7 @@ export const enginePipes = oncePerDevice(async (device, source: Store, size: Siz
   })
   const module = await moduleOf(device, 'render.wgsl', renderShader)
   const common = device.createPipelineLayout({ bindGroupLayouts: [layout] })
-  const pipes = await eachOf(PASSES, (label) => {
+  const pipes = await eachOf(source === 'display' ? DISPLAY_PASSES : PASSES, (label) => {
     const [entryPoint, repeat] = label.split(':')
     return compute(device, {
       label, layout: common,
@@ -115,7 +117,17 @@ export const enginePipes = oncePerDevice(async (device, source: Store, size: Siz
  * before their submit (a job written past them is refused when it is encoded, never run on another job's plan).
  * `destroy` frees every buffer and the texture it made (`bytes` of them), but not the buffers `buffer` gives: those are
  * the caller's. After it, every call that would touch the card throws. */
-export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots = SLOTS, size: Size = REFERENCE) => {
+export const engine = (g: Gpu, source: Store, table?: Float32Array, slots = SLOTS, size: Size = REFERENCE) =>
+  makeEngine(g, source, table, slots, size)
+
+/** Direct canvas playback uses the compact store and never writes an output buffer. */
+export const displayEngine = async (g: Gpu, size: Size) => {
+  const { inStore, forget, putCells, prepare, outputDirect, destroy } = await makeEngine(g, 'display', units16(), 2, size)
+  return { inStore, forget, putCells, prepare, outputDirect, destroy }
+}
+
+const makeEngine = async (g: Gpu, mode: Mode, table: Float32Array | undefined, slots: number, size: Size) => {
+  const source = mode === 'display' ? 'i420' : mode
   const { device } = g
   const { width: W, height: H } = size
   const { POSITIONS, POSITION_WORDS } = layoutOf(size)
@@ -126,7 +138,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
   const values = reference ? table! : UNIT
   // (slice 6, step 8a) before anything is made: a throw after the store was made would leave it allocated
   if (values?.length !== (reference ? 65536 : 256)) throw new Error('render: the table of values has the wrong length')
-  const { layout, pipes } = await enginePipes(device, source, size)
+  const { layout, pipes } = await enginePipes(device, mode, size)
 
   const per = reference ? 8 : 4
   const layers = layersOf(size)

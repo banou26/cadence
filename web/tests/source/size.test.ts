@@ -1,5 +1,5 @@
 import { expect, it } from 'vite-plus/test'
-import { cellsOn } from '../../src/source/i420.ts'
+import { cellsOn, compileCells } from '../../src/source/i420.ts'
 import { displaySize, i420Layout, rgbaPitch, smallPicture } from '../../src/source/size.ts'
 import { resizeTable } from '../../src/source/resize.ts'
 import { recorder } from '../render/recorder.ts'
@@ -17,6 +17,26 @@ it.for([
     input.pack(new Uint8Array(i420Layout(source).bytes), {} as GPUTextureView)
     expect(calls.filter((c) => c.includes('dispatchWorkgroups'))).toHaveLength(passes)
   } finally { input.destroy() }
+  expect(made.every((item) => item.destroyed)).toBe(true)
+})
+
+it.for([
+  [1920, 1080, 1920, 1080, 8, 1],
+  [854, 478, 854, 478, 10, 1],
+  [7680, 4320, 3840, 2160, 8, 1],
+  [68, 36, 34, 18, 10, 1],
+  [68, 38, 34, 19, 8, 2],
+  [720, 480, 720, 540, 10, 2],
+] as const)('prepares precisely the display input programs without allocating pictures, %j', async ([w, h, width, height, depth, count]) => {
+  const { g, calls, made } = recorder()
+  const source = { width: w, height: h }, target = { width, height }
+  const compiles = () => calls.filter(c => c.startsWith('createComputePipelineAsync '))
+  await compileCells(g.device, source, target, depth)
+  expect(compiles()).toHaveLength(count)
+  expect(made).toEqual([])
+  const input = await cellsOn(g, depth, source, target)
+  input.destroy()
+  expect(compiles()).toHaveLength(count)
   expect(made.every((item) => item.destroyed)).toBe(true)
 })
 

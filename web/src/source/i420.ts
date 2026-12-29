@@ -6,7 +6,7 @@ import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import i420 from '../wgsl/i420.wgsl?raw'
 import yuv from '../wgsl/yuv.wgsl?raw'
 import { BT709, lumaParams } from './host.ts'
-import { resizeOn } from './resize.ts'
+import { resizeOn, resizePipe } from './resize.ts'
 import { cellSize, i420Layout, REFERENCE, rgbaPitch, type Size } from './size.ts'
 import { planeInput } from './upload.ts'
 
@@ -21,16 +21,30 @@ export const cutInputPipe = (device: GPUDevice, source: Size, depth: 8 | 10 = 8)
   return pipeline(device, 'I420 cuts and luma', code, { TEN: ten ? 1 : 0 }, 'cutScan')
 }
 
+const rasterOf = (source: Size, { width, height }: Size, depth: 8 | 10, compact: boolean) => {
+  const halve = compact && source.width === 2 * width && source.height === 2 * height && width % 2 === 0 && height % 2 === 0
+  const scaled = !halve && (source.width !== width || source.height !== height)
+  const constants = { TEN: depth === 10 || scaled ? 1 : 0, ...(width !== W || height !== H ? { W: width, H: height } : {}) }
+  return { scaled, constants, halve }
+}
+
+const cellPipe = (device: GPUDevice, constants: Record<string, number>, halve: boolean) =>
+  pipeline(device, 'I420 cells', code, constants, halve ? 'halfCells' : 'pack420')
+
+/** Compile the display input alongside the renderer without borrowing any pictures. */
+export const compileCells = async (device: GPUDevice, source: Size, target: Size, depth: 8 | 10 = 8) => {
+  const { scaled, constants, halve } = rasterOf(source, target, depth, true)
+  await Promise.all([cellPipe(device, constants, halve), scaled && resizePipe(device, source, target, depth)])
+}
+
 const inputOn = async (device: GPUDevice, depth: 8 | 10, source: Size, targetSize: Size, output: 'cells' | 'scan' | 'cuts' | 'rgb' | 'link') => {
   const { width, height } = targetSize
   const compact = output === 'cells'
-  const halve = compact && source.width === 2 * width && source.height === 2 * height && width % 2 === 0 && height % 2 === 0
-  const scaled = !halve && (source.width !== width || source.height !== height)
   const { bytes } = i420Layout(source, depth)
-  const constants = { TEN: depth === 10 || scaled ? 1 : 0, ...(width !== W || height !== H ? { W: width, H: height } : {}) }
+  const { scaled, constants, halve } = rasterOf(source, targetSize, depth, compact)
   const link = () => pipeline(device, 'I420 to float32 luma', code, constants, 'linkLuma')
   const [pipe, fused, linked] = await Promise.all([
-    compact ? pipeline(device, 'I420 cells', code, constants, halve ? 'halfCells' : 'pack420')
+    compact ? cellPipe(device, constants, halve)
       : output === 'cuts' ? cutInputPipe(device, source, depth)
       : pipeline(device, 'I420 to RGB', code, constants),
     output === 'scan' ? pipeline(device, 'I420 to RGB and luma', code, constants, 'scan') : undefined,

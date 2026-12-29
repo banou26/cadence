@@ -3,9 +3,9 @@ import type { Gpu } from '../../src/device.ts'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { FAR } from '../../src/render/host.ts'
-import { directDrawer, drawer, LAYERS } from '../../src/render/index.ts'
+import { directDrawer, drawer, engine, LAYERS } from '../../src/render/index.ts'
 import { I420_BYTES, readerLife } from '../../src/source/decode.ts'
-import { BT709 } from '../../src/source/host.ts'
+import { BT709, units16 } from '../../src/source/host.ts'
 import { i420Layout } from '../../src/source/size.ts'
 import { firstReusable, paintOn, requiredRange } from '../../src/stream/paint.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
@@ -415,6 +415,22 @@ describe('the frames for a checked output', () => {
       expect(packedLayers(calls).written).toEqual(Array.from({ length: FAR + 1 }, (_, n) => n))
     } finally { painter.destroy() }
     expect(made.every((x) => x.destroyed)).toBe(true)
+  })
+
+  it.for([true, false])('makes only the canvas passes for playback and keeps all diagnostic outputs, display first %s', async (first) => {
+    const { g, calls, made } = recordingDisplay()
+    const labels = () => calls.filter((c) => c.startsWith('createComputePipelineAsync ')).map((c) => c.split(' ')[2])
+    const common = ['prepare', 'rows', 'columns', 'zoom', 'clearTally', 'clearRefused', 'need', 'judge', 'fill', 'borderA', 'borderB', 'compare', 'label', 'keep']
+    const all = [...common, 'codes', 'repeated', 'u16s', 'u16s:repeat']
+    for (const display of [first, !first]) {
+      const before = labels().length
+      for (let i = 0; i < 2; i++) {
+        const e = display ? await paintOn(g) : await engine(g, 'i420', units16(), 2)
+        e.destroy()
+        expect(labels().slice(before)).toEqual(display ? common : all)
+      }
+    }
+    expect(made.every((b) => b.destroyed)).toBe(true)
   })
 
   describe('the unseen first draw of a display', () => {

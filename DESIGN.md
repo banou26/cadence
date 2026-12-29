@@ -1244,6 +1244,11 @@ Publish the frame number after the write has been submitted. A failed write
 leaves the slot empty. Keep the fixed preparation bindings per display plan
 slot. Each canvas needs new view settings only when its origin or display
 colour changes.
+Compile only the fourteen compute passes used by the canvas on the
+display device. Keep all eighteen passes for buffer outputs, including
+diagnostic comparisons on the same compact history. Request the input
+packing program and any required resize at the same time. Defer allocating
+their buffers until the display reader opens. It can retry a failed compile.
 No other stage of live playback draws from cells. Exercise the first draw of
 a display during preparation, without transferring it to the page.
 Prefer a fractional instant on that same drawing. A whole instant can skip

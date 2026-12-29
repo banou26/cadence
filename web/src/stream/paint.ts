@@ -9,8 +9,7 @@ import { onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
 import { largePicture, REFERENCE, type Size } from '../source/size.ts'
 import { nearest, timeOf } from '../record/timeline.ts'
 import { FAR, keptOf, planOf, shotOf, sourcePlan } from '../render/host.ts'
-import { directDrawer, engine } from '../render/index.ts'
-import { units16 } from '../source/host.ts'
+import { directDrawer, displayEngine } from '../render/index.ts'
 import { frameSource } from '../source/index.ts'
 import { displayReader } from './ahead.ts'
 import { UnverifiedPictures } from './unverified.ts'
@@ -38,7 +37,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
   const surfaces = Array.from({ length: large ? 2 : 1 }, () => new OffscreenCanvas(size.width, size.height))
   const [drawers, e] = await Promise.all([
     Promise.all(surfaces.map((surface) => directDrawer(g, surface, size))),
-    engine(g, 'i420', units16(), 2, size),
+    displayEngine(g, size),
   ])
   // No other stage of live playback draws from cells, so the first draw is also the first run of these pipelines.
   let cold = true

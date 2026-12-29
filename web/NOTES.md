@@ -15674,3 +15674,28 @@ those position blocks. The 27 recorded calls need 27648 bytes of motion
 headers in place of 8091648 bytes of headers and positions. Partial and
 reversed spans use the original matrix before normalization. Dividing
 both coefficients by the denominator in advance can change a boundary.
+
+## Preparing display and input together, 30 December 2026
+
+The compact canvas path needs fourteen render passes. Keep the four
+programs that write buffer outputs on the full engine only. Ask for the
+input packing pass and any resize as the renderer opens, within the
+same four-program compile limit. The display reader still owns the
+buffers and reports a failure if the program cannot be made on demand.
+
+Over 432 synthetic poses the two paths made the same 14638 recorded
+calls after removing the four unused compile requests and renumbering
+the resources. A separate warm-up trace of six real clips used Chromium
+159 on the M6, three paired runs each with 1.4 seconds before pressing
+play, alternating the order. Both builds opened the first checked
+display in 17 pairs. The new code finished preparing that display
+sooner in 16, by a paired median 5.1 ms. Time from choosing the shot
+to opening the reader improved by 7.1 ms. No source frames dropped.
+One additional shot was ready on the new build. The time before the
+decision varied too, so that single gain cannot be credited to drawing.
+
+In a separate host comparison of colour noise motion headers,
+the Ryzen AI 9 HX 370 took 0.305 ms instead of 7.538 ms of CPU time
+for the plans of 27 calls. With a recording device including the
+queue writes the calls took 5.126 ms instead of 12.170 ms, faster
+in six of six process orders. The unchanged control varied by 1.31%.

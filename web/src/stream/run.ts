@@ -13,6 +13,7 @@ import { checkCompletion } from '../completion.ts'
 import { exactOf } from '../link/exact.ts'
 import { tapOn, tapPower, tapStage } from '../stages.ts'
 import { nativeFeed } from '../source/decode.ts'
+import { compileCells } from '../source/i420.ts'
 import { displaySize, largePicture, sourceSize } from '../source/size.ts'
 import { decodeAhead } from './ahead.ts'
 import { decoderFrom, packetReaders } from './decoder.ts'
@@ -406,7 +407,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (!painter) {
         display = await device()
         if (closed) return
-        painter = await paintOn(display, displaySize(s.track.config), displayDecoder, !s.planes && !!decoderUrl)
+        const size = displaySize(s.track.config)
+        void compileCells(display.device, sourceSize(s.track.config), size, s.track.depth).catch(() => { /* The reader tries again on demand. */ })
+        painter = await paintOn(display, size, displayDecoder, !s.planes && !!decoderUrl)
         if (closed) { painter.destroy(); return }
       }
       if (clock.epoch !== epoch) return

@@ -138,6 +138,38 @@ it('begins display at a seek, advances across an open group and recycles skipped
   await expect(view.range(9, 9, take)).rejects.toMatchObject({ name: 'AbortError' })
 })
 
+it.for(['resume', 'close'])('checks display priority again when a worker picture arrives (%s)', async (finish) => {
+  const { s, sent, returned, ahead } = setup()
+  const { feed } = feedOf(s, 0, 5)!
+  const pause = Promise.withResolvers<void>()
+  let blocked = false
+  ahead.advance(0)
+  const reader = ahead.forGroup(s.groups[0]!)!(feed, { gate: () => blocked ? pause.promise : undefined })
+  const take = vi.fn(async () => {})
+  const pending = reader.range(0, 0, take)
+  blocked = true
+  try {
+    await vi.waitFor(() => expect(sent).toContain(0))
+    expect(take).not.toHaveBeenCalled()
+    expect(returned).not.toHaveBeenCalled()
+    if (finish === 'close') {
+      reader.close()
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+      expect(take).not.toHaveBeenCalled()
+    } else {
+      blocked = false
+      pause.resolve()
+      await pending
+      expect(take).toHaveBeenCalledOnce()
+      expect(returned).toHaveBeenCalledOnce()
+    }
+  } finally {
+    pause.resolve()
+    await pending.catch(() => {})
+    ahead.close()
+  }
+})
+
 it('closes a pending display read and uses the direct reader when worker creation is unavailable', async () => {
   const { s, workers, spawn, readers } = setup()
   const { feed, base, samples } = feedOf(s, 7, 15)!

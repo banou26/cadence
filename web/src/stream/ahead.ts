@@ -100,7 +100,12 @@ const jobFor = (decoder: Decoder, request: Extract<Command, { type: 'decode' }>,
       for (let i = next - base; i <= b; i++) {
         const pause = gate?.()
         if (pause) await untilClosed(pause)
-        if (!failed && !queue.length) await untilClosed(new Promise<void>((resolve) => { wake = resolve }))
+        if (!failed && !queue.length) {
+          await untilClosed(new Promise<void>((resolve) => { wake = resolve }))
+          signal.throwIfAborted()
+          const display = !failed && gate?.()
+          if (display) await untilClosed(display)
+        }
         signal.throwIfAborted()
         if (failed) throw failed
         const frame = queue.shift()!

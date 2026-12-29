@@ -1404,6 +1404,31 @@ it.for(['draw', 'hide', 'close'])('gives display priority through a change of vi
   await waiting
 })
 
+it('holds the scan through a foreground draw queued behind an earlier picture', async () => {
+  const { handle } = setup()
+  const before = Promise.withResolvers<void>(), after = Promise.withResolvers<void>()
+  mock.prime.mockReturnValueOnce(before.promise).mockReturnValueOnce(after.promise)
+  handle(clock(1, 0.2))
+  handle(fragment(0, 73))
+  await nextTurn()
+  expect(mock.prime).toHaveBeenCalledOnce()
+  const hooks = mock.open.mock.calls[0]![2]
+  const resumed = vi.fn()
+  handle({ ...clock(2, 0.2, false), background: true })
+  const waiting = hooks.yield().then(resumed)
+  handle(clock(3, 0.2))
+  before.resolve()
+  await nextTurn()
+  const count = mock.prime.mock.calls.length
+  const early = resumed.mock.calls.length
+  after.resolve()
+  await nextTurn()
+  expect(count).toBe(2)
+  expect(early).toBe(0)
+  expect(resumed).toHaveBeenCalledOnce()
+  await waiting
+})
+
 const pausedAt = (epoch: number, time: number): Clock => ({ ...clock(epoch, time, false), paused: true })
 
 it('gives back spare picture buffers once a pause finds the scan waiting for more video', async () => {

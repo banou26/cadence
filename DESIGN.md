@@ -2837,8 +2837,10 @@ in the remaining window.
 
 When the page is hidden or the video is in native picture-in-picture, the scanner accepts incoming
 compressed data but waits before further work. On return, give any draw started by that same
-clock update priority before continuing the scan. If the page has hidden again, keep waiting
-until another return or the end of the session. A visible pause lets it check buffered shots. Live motion
+clock update priority before continuing the scan, even if a previous draw is still in flight.
+After waiting for a background decoder, recheck display priority before taking its picture.
+If the page has hidden again, keep waiting until another return or the end of the session.
+A visible pause lets it check buffered shots. Live motion
 search consults the player before each submission. It can queue four before waiting for the first,
 or 32 when the startup probe detects delayed completion notifications. While an answer of the card is
 awaited, another question to its queue every few milliseconds makes the browser look for it, since Chrome

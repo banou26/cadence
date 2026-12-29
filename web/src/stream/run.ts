@@ -179,13 +179,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let painter: Painter | undefined
   let lastDisplay = 0
   let current: Current | undefined
-  let urgent: Promise<void> | undefined
+  let urgent: PromiseWithResolvers<void> | undefined
   let hidden: PromiseWithResolvers<void> | undefined
   const foreground = () => hidden?.promise
   // Returning to the foreground can start a draw in the very same clock update.
   const yieldToDisplay = (): Promise<void> | undefined => {
     if (closed || clock.ended) return
-    return (hidden?.promise ?? urgent)?.then(yieldToDisplay)
+    return (hidden ?? urgent)?.promise.then(yieldToDisplay)
   }
   const devices = new Set<Gpu>()
   const plans: Plan[] = []
@@ -246,6 +246,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     dropProbe()
     deliver(current, true)
     hidden?.resolve()
+    urgent?.resolve()
     ahead?.close()
     analyst?.pause()
     current?.source.close()
@@ -271,7 +272,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     if (g && devices.delete(g)) g.device.destroy()
   }
   // Coalesce ticks and appends while awaiting the GPU. The last wake always gets its own pass.
-  const task = (run: (s: Window) => Promise<void>) => {
+  const task = (run: (s: Window) => Promise<void>, idle?: () => void) => {
     let pending = false, busy = false
     const work = async () => {
       busy = true
@@ -284,6 +285,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         fail(error)
       } finally {
         busy = false
+        idle?.()
       }
     }
     return () => {
@@ -312,9 +314,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       render()
     }
   }
-  const priority = async (work: () => Promise<void>) => {
-    urgent = work()
-    try { await urgent } finally { urgent = undefined }
+  const priority = (work: () => Promise<void>) => {
+    urgent ??= Promise.withResolvers<void>()
+    return work()
   }
   const render = task(async (s) => {
     const { time, epoch, rate, mode, revision } = clock
@@ -497,6 +499,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         render()
       }
     })
+  }, () => {
+    // A foreground draw can be queued behind a picture from an older epoch.
+    // Release the scanner only after the render task drains pending clocks.
+    urgent?.resolve()
+    urgent = undefined
   })
   const finishScan = async () => {
     // Device and pipeline setup may have finished after the video ended.

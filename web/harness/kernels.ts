@@ -1147,10 +1147,11 @@ const decisiveEdge = (base: (table: Uint32Array) => M.PairInputs, bandsOf: [numb
 const pairsWords = async (g: Gpu, plant?: Plant) => {
   const { device } = g
   const m = (pairsModel ??= makePairsModel())
-  const code = moduleOf('pairs.wgsl', plant)
+  const code = [text('arithmetic.wgsl', plant), text('interval.wgsl', plant), text('pairs.wgsl', plant)].join('\n')
   const entry = (e: string, constants: Record<string, number> = {}) => pipeline(device, `kernel words pairs ${e} ${JSON.stringify(constants)}`, code, constants, e)
   const prepRangeP = await entry('prepRange'), prepAroundP = await entry('prepAround'), prepFullP = await entry('prepAround', { FULL_LUMA: 1 })
-  const energiesP = await entry('energies'), decisiveP = await entry('decisive'), rbestP = await entry('rbest')
+  const energiesP = await entry('energies'), directP = await entry('energies', { DIRECT_RANGE: 1 })
+  const decisiveP = await entry('decisive'), rbestP = await entry('rbest')
   const okKeysP = await entry('okKeys'), ranksP = await entry('ranks')
   const made: GPUBuffer[] = []
   const keep = <T extends GPUBuffer>(b: T) => { made.push(b); return b }
@@ -1172,7 +1173,7 @@ const pairsWords = async (g: Gpu, plant?: Plant) => {
     const energy = keep(storage(device, 5 * 32400 * 4)), table = keep(storage(device, 4 << 5))
     const mask = keep(storage(device, new Uint32Array(POINTS).fill(0xffffffff)))
     const span = Math.floor(256 / 5)
-    run(device, m.bandsOf.map((band): Dispatch => [energiesP, [keep(uniform(device, pairData(m.tau, 5, 0, false, band))), faB, undefined, xsB, candsB, ranges, energy, table, mask],
+    run(device, m.bandsOf.map((band): Dispatch => [energiesP, [keep(uniform(device, pairData(m.tau, 5, 0, false, band))), faB, fbB, xsB, candsB, ranges, energy, table, mask],
       Math.ceil((band[1] - band[0]) * 240 / span)]))
     compare(out, 'energies', await readAll(device, energy, 5 * 32400 * 4), m.energy)
     compare(out, 'energies table', await readAll(device, table, 4 << 5), m.table)
@@ -1189,10 +1190,30 @@ const pairsWords = async (g: Gpu, plant?: Plant) => {
     device.queue.writeBuffer(energy, 32400 * 4, new Float32Array(4 * 32400).fill(-1))
     device.queue.writeBuffer(mask, 0, m.proof.map((word) => (word & 1) | 0xf0000000))
     run(device, m.bandsOf.map((band): Dispatch => [energiesP, [keep(uniform(device, pairData(m.tau, 5, 0, false, band, true))),
-      faB, undefined, xsB, candsB, ranges, energy, nextTable, mask], Math.ceil((band[1] - band[0]) * 240 / span)]))
+      faB, fbB, xsB, candsB, ranges, energy, nextTable, mask], Math.ceil((band[1] - band[0]) * 240 / span)]))
     compare(out, 'energies after reuse', await readAll(device, energy, 5 * 32400 * 4), m.energy)
     compare(out, 'table after reuse', await readAll(device, nextTable, 4 << 5), m.table)
     compare(out, 'matches after reuse', await readAll(device, mask, POINTS * 4), m.proof)
+    // A single moving candidate left after pruning. Compare direct reads with the
+    // prepared pass, including the last partial workgroup and stale winner bits.
+    for (const other of [1, 3]) {
+      const two = keep(storage(device, candsBytes(m.cands, [], [0, other])))
+      const score = async (reuse: boolean) => {
+        const histogram = keep(storage(device, 16))
+        run(device, m.bandsOf.map((band): Dispatch => [reuse ? directP : energiesP, [keep(uniform(device, pairData(m.tau, 2, 0, false, band, reuse))),
+          faB, fbB, xsB, two, ranges, energy, histogram, mask], Math.ceil((band[1] - band[0]) * 240 / 128)]))
+        return [await readAll(device, energy, 2 * 32400 * 4), await readAll(device, histogram, 16), await readAll(device, mask, POINTS * 4)]
+      }
+      const prepared = await score(false)
+      device.queue.writeBuffer(energy, 32400 * 4, new Float32Array(32400).fill(-1))
+      device.queue.writeBuffer(mask, 0, m.proof.map((word) => (word & 1) | 0xfffffffe))
+      device.queue.writeBuffer(ranges, 0, new Uint32Array(W * H))
+      const direct = await score(true)
+      device.queue.writeBuffer(ranges, 0, m.ranges)
+      for (const [i, part] of ['energy', 'table', 'matches'].entries()) {
+        compare(out, `direct ${other} ${part}`, direct[i]!, new Uint32Array(prepared[i]!))
+      }
+    }
     // decisive on the made-up means whose cells' sums of squares lie on told (review K1)
     const e = m.edge
     const eXs = keep(storage(device, e.xs)), eCands = keep(storage(device, candsBytes(e.cands, e.kept, e.alive)))

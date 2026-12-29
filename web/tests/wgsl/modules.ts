@@ -53,7 +53,7 @@ export const MODULES: string[][] = [
   ['arithmetic.wgsl', 'select.wgsl'],
   ['arithmetic.wgsl', 'interval.wgsl', 'still.wgsl'],
   ['arithmetic.wgsl', 'interval.wgsl', 'identity.wgsl'],
-  ['arithmetic.wgsl', 'pairs.wgsl'],
+  ['arithmetic.wgsl', 'interval.wgsl', 'pairs.wgsl'],
   ['arithmetic.wgsl', 'fft.wgsl'],
   ['arithmetic.wgsl', 'maps.wgsl'],
   ['arithmetic.wgsl', 'peaks.wgsl'],

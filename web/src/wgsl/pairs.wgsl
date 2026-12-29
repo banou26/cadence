@@ -15,6 +15,8 @@
 // lumaP and halfP. The zero is `pair.zero` (binding 0, byte 40), written by the host as the bits of +0
 // (src/seeds/index.ts pairUniform); prepRange and prepAround read it too, so the host binds the pair's uniform to them.
 
+// Compile the direct read separately so a full candidate list keeps its smaller kernel.
+override DIRECT_RANGE: bool = false;
 const PW: u32 = 960u;
 const PH: u32 = 540u;
 const CW: u32 = 240u;
@@ -33,8 +35,8 @@ struct Cand { six0: vec4f, six1: vec4f }
 struct Cands { list: array<Cand, 13>, kept: array<u32, 16>, alive: array<u32, 16> }
 
 @group(0) @binding(0) var<uniform> pair: Pair;
-@group(0) @binding(1) var<storage, read> fa: array<u32>;
-@group(0) @binding(2) var<storage, read> fb: array<u32>;
+@group(0) @binding(1) var<storage, read> a: array<u32>;
+@group(0) @binding(2) var<storage, read> b: array<u32>;
 @group(0) @binding(3) var<storage, read> xs: array<f32>;             // the identity's positions, columns then rows
 @group(0) @binding(4) var<storage, read> cands: Cands;              // the pair's candidates, and those kept (decisive)
 @group(0) @binding(5) var<storage, read_write> aroundB: array<u32>; // packed f16 (lo, hi) or, for decisive only, f32 mean bits
@@ -43,19 +45,14 @@ struct Cands { list: array<Cand, 13>, kept: array<u32, 16>, alive: array<u32, 16
 @group(0) @binding(8) var<storage, read_write> mask: array<u32>;     // energies and decisive: packed matches and winner per point. rbest: the map
 @group(0) @binding(9) var<storage, read_write> cells: array<u32>;    // decisive: candidate, cell: points decisive (0 .. 16)
 
-fn lumaA(x: u32, y: u32, z: f32) -> f32 {
-  let i = y * W + x;
-  return lumaP(fa[wordAt(i)], i, z);
-}
-
 // Four adjacent centres share the six columns of their 3 x 3 neighbourhoods.
 // Luma is nonnegative. Its half bits have the same order as its values, including subnormals.
 fn wordB(x: u32, y: u32, z: f32) -> u32 {
   let i = y * (W / 2u) + x;
   if (FULL_LUMA) {
-    return halfP(bitcast<f32>(fb[2u * i]), z) | (halfP(bitcast<f32>(fb[2u * i + 1u]), z) << 16u);
+    return halfP(bitcast<f32>(b[2u * i]), z) | (halfP(bitcast<f32>(b[2u * i + 1u]), z) << 16u);
   }
-  return fb[i];
+  return b[i];
 }
 
 fn prepare(g: vec3u, mean: bool) {
@@ -125,7 +122,6 @@ fn prepRange(@builtin(global_invocation_id) g: vec3u) { prepare(g, false); }
 fn prepAround(@builtin(global_invocation_id) g: vec3u) { prepare(g, true); }
 
 struct Place { sx: f32, sy: f32, valid: bool }
-struct Reading { r: f32, valid: bool }
 
 fn placeOf(k: u32, x: u32, y: u32) -> Place {
   let c = cands.list[k];
@@ -160,9 +156,8 @@ fn placeOf(k: u32, x: u32, y: u32) -> Place {
   return Place(sx, sy, valid);
 }
 
-fn reading(k: u32, i: u32, j: u32, a: f32) -> Reading {
+fn preparedRange(pl: Place, a: f32) -> f32 {
   let z = pair.zero;
-  let pl = placeOf(k, 2u * j, 2u * i);
   let b = biP(pl.sx, pl.sy, z);
   let i00 = b.y0 * W + b.x0;
   let i10 = b.y0 * W + b.x1;
@@ -175,7 +170,7 @@ fn reading(k: u32, i: u32, j: u32, a: f32) -> Reading {
   let lo = mix4P(b, nw.x, ne.x, sw.x, se.x, z);
   let hi = mix4P(b, nw.y, ne.y, sw.y, se.y, z);
   // at most one of the two terms is not 0 (lo <= hi), so the sum is exact
-  return Reading(padd(max(padd(lo, -a, z), 0.0), max(padd(a, -hi, z), 0.0), z), pl.valid);
+  return padd(max(padd(lo, -a, z), 0.0), max(padd(a, -hi, z), 0.0), z);
 }
 
 // Each group takes as many whole cells as fit, one lane per candidate and cell.
@@ -213,10 +208,16 @@ fn energies(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
       for (var dx = 0u; dx < 4u; dx++) {
         let py = 4u * (cell / CW) + dy;
         let px = 4u * (cell % CW) + dx;
-        let rd = reading(k, py, px, lumaA(2u * px, 2u * py, z));
-        let r = rd.r;
-        if (r <= pair.t1 && rd.valid) { bits |= 1u << (4u * dy + dx); }
-        if (rd.valid) { valid |= 1u << (4u * dy + dx); }
+        let pl = placeOf(k, 2u * px, 2u * py);
+        let value = lumaA(2u * px, 2u * py, z);
+        var r: f32;
+        if (DIRECT_RANGE) {
+          r = outside(value, pl.sx, pl.sy, z);
+        } else {
+          r = preparedRange(pl, value);
+        }
+        if (r <= pair.t1 && pl.valid) { bits |= 1u << (4u * dy + dx); }
+        if (pl.valid) { valid |= 1u << (4u * dy + dx); }
         if (r > 0.0) {
           let q = pmul(r, pair.inv, z);
           s = padd(s, divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z), z);
@@ -412,8 +413,8 @@ fn rbestCell(gid: vec3u) {
     var fits = 0u;
     var mine: array<f32, 16>;
     for (var p = 0u; p < 16u; p++) {
-      let rd = reading(k, 4u * g.y + p / 4u, 4u * g.x + p % 4u, la[p]);
-      mine[p] = select(pair.one, rd.r, rd.valid);
+      let pl = placeOf(k, 2u * (4u * g.x + p % 4u), 2u * (4u * g.y + p / 4u));
+      mine[p] = select(pair.one, preparedRange(pl, la[p]), pl.valid);
       fits |= u32(mine[p] <= pair.four) << p;
       s = padd(s, mine[p], z);
     }

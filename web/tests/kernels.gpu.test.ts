@@ -142,6 +142,7 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'noise-gains': { kernel: 'pairs', file: 'pairs.wgsl', from: 'countOneBits(missed & fits)', to: 'countOneBits(fits)' },
   'pairs-quotient': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: '(pmul(r, r, z) / padd(1.0, pmul(q, q, z), z))' },
   'pairs-energy-fused': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: 'divCR(pmul(r, r, z), fma(q, q, 1.0), z)' },
+  'pairs-direct': { kernel: 'pairs', file: 'pairs.wgsl', from: 'outside(value, pl.sx, pl.sy, z)', to: 'outside(value, pl.sx, floor(pl.sy), z)' },
   'pairs-inside': { kernel: 'pairs', file: 'pairs.wgsl', from: 'proof >> (13u + slot)', to: 'proof >> (14u + slot)' },
   'pairs-interior-mean': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divOdd(s.x, 9u)', to: 'divOdd(s.x, 8u)' },
   'pairs-mean': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divOdd(s.x, h * select(3u, 2u, left))', to: '(s.x / f32(h * select(3u, 2u, left)))' },
@@ -234,6 +235,11 @@ onBoth('the pinned kernels\' words', (power) => {
       expect(r.stages['last similarity state']).toMatchObject({ words: 20, apart: 0 })
     }
     if (kernel === 'pairs') {
+      for (const other of [1, 3]) {
+        expect(r.stages[`direct ${other} energy`]).toMatchObject({ words: 2 * 32400, apart: 0 })
+        expect(r.stages[`direct ${other} table`]).toMatchObject({ words: 4, apart: 0 })
+        expect(r.stages[`direct ${other} matches`]).toMatchObject({ words: 960 * 540, apart: 0 })
+      }
       expect(r.stages['matches after reuse']).toMatchObject({ words: 960 * 540, apart: 0 })
       expect(r.stages['matches before pruning']).toMatchObject({ words: 960 * 540, apart: 0 })
       expect(r.stages.quantile).toMatchObject({ words: 10, apart: 0 })

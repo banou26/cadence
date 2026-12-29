@@ -10,7 +10,7 @@ import { h64, tapOn, tapRead, tapStage } from '../stages.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import identityWgsl from '../wgsl/identity.wgsl?raw'
 import intervalWgsl from '../wgsl/interval.wgsl?raw'
-import pairsWgsl from '../wgsl/pairs.wgsl?raw'
+import pairSource from '../wgsl/pairs.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
 import { alignOn, alignPipes, sixOfJob, SMALL } from './align.ts'
 import { best, cover, IDENTITY_MATRIX, matrixOf, moves, pairBytes, quantile, reachOf, SCALES, seedsOf, sixOf, weakest, zoomStart } from './host.ts'
@@ -28,6 +28,9 @@ export type Linked = { a: number, b: number, skipped: boolean, B: number, candid
 export type Noise = { tau: number, stepped: boolean, picks: number[], moves: boolean[], gains: (number | undefined)[], rounds: number[] }
 /** `searched`: the pairs of frames whose moves were searched, the search's whole cost. */
 export type Found = { noise: Noise, stride: number, pairs: Linked[], allows: number, searched: number, cells?: GPUBuffer[] }
+
+/** The pair passes share the direct interval read with the identity bound. */
+export const pairsWgsl = intervalWgsl + '\n' + pairSource
 
 const CELLS = 32400
 const SLOT_BYTES = 112 * 16
@@ -66,7 +69,9 @@ export const seedsOn = async (g: Gpu) => {
     align: alignPipes(device),
     pipes: allOf({
       prepRange: make(pairsWgsl, 'prepRange'), prepAround: make(pairsWgsl, 'prepAround'),
-      energies: make(pairsWgsl, 'energies'), decisive: make(pairsWgsl, 'decisive'),
+      energies: make(pairsWgsl, 'energies'),
+      direct: pipeline(device, 'direct energies', arithmetic + '\n' + pairsWgsl, { DIRECT_RANGE: 1 }, 'energies'),
+      decisive: make(pairsWgsl, 'decisive'),
       rbest: make(pairsWgsl, 'rbest'), okKeys: make(pairsWgsl, 'okKeys'), ranks: make(pairsWgsl, 'ranks'),
       histogram: make(selectWgsl, 'histogram'), choose: make(selectWgsl, 'choose'),
       reading: make(intervalWgsl + '\n' + identityWgsl, 'reading'), bound: make(intervalWgsl + '\n' + identityWgsl, 'bound'),
@@ -362,14 +367,17 @@ export const seedsOn = async (g: Gpu) => {
         const made: GPUBuffer[] = []
         const uni = pairUniforms(made)
         await sub.group('energies', live.flatMap((p) => bands(p.alive.length).map(({ band, weight }, bi): Weighted => {
-          const u = uni(tau, p.alive.length, 0, false, band, it > 0 && p.models[p.alive[0]!] === 'identity')
+          const reuse = it > 0 && p.models[p.alive[0]!] === 'identity'
+          const direct = reuse && p.alive.length === 2
+          const u = uni(tau, p.alive.length, 0, false, band, reuse)
           return [(pass) => {
-            if (bi === 0) prepareB(pass, u, frames[p.b]!, aroundB)
+            if (bi === 0 && !direct) prepareB(pass, u, frames[p.b]!, aroundB)
             // Each lane measures one candidate on a 4 by 4 cell of the half-resolution grid.
             // All candidates for the cell must fit in the same group to share the minimum.
             const span = Math.floor(256 / p.alive.length)
             const cells = (band[1] - band[0]) * (W / 8)
-            dispatch(pass, pipes.energies, [u, frames[p.a]!, undefined, xs, p.cands, aroundB, p.energy, p.table, p.mask], Math.ceil(cells / span))
+            dispatch(pass, direct ? pipes.direct : pipes.energies,
+              [u, frames[p.a]!, frames[p.b]!, xs, p.cands, aroundB, p.energy, p.table, p.mask], Math.ceil(cells / span))
           }, weight + (bi === 0 ? 1 : 0)]
         })), tally)
         const tables = await sub.readBack(tally, live.map((p): [GPUBuffer, number] => [p.table, 4 << p.alive.length]))

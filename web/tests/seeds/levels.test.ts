@@ -162,6 +162,7 @@ it.for(['zoom', 'chosen'])('reuses only the two current source levels in %s refi
 it('reuses only the identity energy within the same refinement', async () => {
   const r = recorder()
   const calls = watch(r, 0)
+  using bindings = vi.spyOn(r.device, 'createBindGroup')
   const engine = await seedsOn(r.g)
   const frames = [storage(r.g.device, 16), storage(r.g.device, 16)]
   const sub: Submitter = {
@@ -169,11 +170,21 @@ it('reuses only the identity energy within the same refinement', async () => {
     readBack: async (_t, entries) => new Uint32Array(entries.reduce((n, [, bytes]) => n + bytes / 4, 0)).fill(4096).buffer,
   }
   const moving: Seed = { model: 'translation', matrix: translation(2, 0) }
-  for (const first of [{ model: 'identity', matrix: IDENTITY_MATRIX } as Seed, moving, { model: 'identity', matrix: IDENTITY_MATRIX } as Seed]) {
-    const at = r.calls.length
-    await engine.pairsPasses(frames, [[first, moving]], [[0, 1]], 4 / 255, false, sub, tally())
-    const flags = calls(at).filter((x) => x.label === 'energies').map((x) => x.words[3])
-    expect(flags).toEqual(first.model === 'identity' ? [0, 1, 1] : [0, 0, 0])
+  const still: Seed = { model: 'identity', matrix: IDENTITY_MATRIX }
+  for (const [first, b] of [[still, 1], [moving, 1], [still, 0], [still, 1]] as const) {
+    const at = r.calls.length, start = bindings.mock.calls.length
+    await engine.pairsPasses(frames, [[first, moving]], [[0, b]], 4 / 255, false, sub, tally())
+    const sent = calls(at)
+    const direct = first === still
+    expect(sent.filter((x) => x.label === 'prepRange')).toHaveLength(direct ? 1 : 3)
+    const reads = bindings.mock.calls.slice(start).map(([d]) =>
+      new Map([...d.entries].map((e) => [e.binding, (e.resource as GPUBufferBinding).buffer])))
+    const scoring = reads.filter((m) => m.get(1) === frames[0] && m.has(8))
+    expect(scoring).toHaveLength(3)
+    for (const m of scoring) expect(m.get(2)).toBe(frames[b])
+    const flags = sent.filter((x) => x.label === 'energies' || x.label === 'direct energies').map((x) => [x.label, x.words[3]])
+    const later = direct ? ['direct energies', 1] : ['energies', 0]
+    expect(flags).toEqual([['energies', 0], later, later])
   }
   for (const frame of frames) frame.destroy()
   expect(r.stale).toEqual([])

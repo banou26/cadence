@@ -14375,3 +14375,19 @@ clip. Across 17 pairs on the Linux laptop, Chromium 151 took 48.17 to
 6.66 ms per replay, WebKit 26.5 took 49.62 to 12.44 ms and Firefox
 153 took 33.52 to 9.70 ms. All 990000 ranks and every rectangle answer
 agreed. These are host times under load, separate from GPU work.
+
+## A single remaining motion, 29 December 2026
+
+When refinement reuses the identity score and tests one motion, read
+each four by four patch of luma directly. Larger lists still reuse
+the prepared interval. Compiling a separate entry with an override
+keeps the original scoring code for those longer lists.
+
+Across ten two-candidate workloads with 31 pairs each, median scoring
+time fell by 47% on the M6, 44% on the Radeon 890M and 11% on the
+RTX 5090. A large synthetic rotation was 12% slower on the RTX.
+In a quieter RTX check, all 49 searches scored faster. Total measured
+GPU time was 0.61% lower and elapsed time was about level, 0.48%
+longer against 0.57% for two copies of the original. Making the
+pipelines on a new device added a paired median of 5.3 ms. All
+52876800 grid words agreed.

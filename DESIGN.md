@@ -1558,6 +1558,12 @@ and its unfiltered matches when it holds the identity. That slot is
 always in bounds. Apply the energy test against the new minimum each
 time. Never reuse a winner or the matches of a moving candidate.
 
+With that slot reused and one moving candidate left, read each four by
+four luma patch directly in a separate pipeline. Keep the original
+pipeline for longer lists. Use the same clipped neighbourhoods and
+bilinear weights as for a prepared range. Keep the prepared ranges
+when several candidates need them and the separate means for pruning.
+
 For planar 8-bit and 10-bit input the live scan writes RGBA16 and packed half-precision
 luma in one pass. Compute luma from the same clipped and rounded RGB codes as a separate read.
 The separate luma pass stays for RGBA frames, and for the comparison of both conversions.

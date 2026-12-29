@@ -3036,8 +3036,15 @@ for later passes after a successful read. Never evict the suffix or the next sca
 room. A refused or interrupted read contributes no pictures. A finished shot returns its
 storage for reuse.
 A second search between scans can borrow free slots alongside the scan,
-display and decoder loans. When a portable shot already passed the
-initial search and needs a closer look, retain the suffix that fits.
+display and decoder loans. A shot left for time or a closer search can
+still be intact in the spare buffers. Remember just the positions of
+a complete run of verified pictures released in order. Forget them
+before overwriting or lending any of those slots, clearing or trimming the
+window, or advancing to another shot. A new search of the same range
+can claim those slots once, within the usual limit. Check that the
+packets are still available and regenerate luma and diagnostics as
+for a fresh read. When a portable shot already passed the initial
+search and needs a closer look, retain the suffix that fits.
 For an ordinary missed shot, borrow only when the entire interval fits.
 Give later stages the retained planes only after verifying the full
 read. Decode a missing prefix from the original packets. Do not deliver

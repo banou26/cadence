@@ -319,6 +319,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   }
   const finishRange = async (range: NonNullable<Verdict['finished']>, part?: Piece) => {
     tapShot(range.frames, range.whole, part)
+    let again: number | undefined
     try {
       const wait = hooks.yield()
       if (wait) await wait
@@ -337,7 +338,10 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
         }
       }
       tapDecision(r)
-      if (hooks.active()) hooks.decision(r)
+      if (hooks.active()) {
+        hooks.decision(r)
+        if (!part && !paused && (r.late || r.closer)) again = r.first
+      }
     } finally {
       drop(part)
       const keep = part && long ? long.from : range.frames[1] + 1
@@ -345,7 +349,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
         for (const n of planeHashes.keys()) if (n < keep) planeHashes.delete(n)
         for (const n of verdicts.keys()) if (n < keep) verdicts.delete(n)
       }
-      saved.advance(keep)
+      saved.advance(keep, again)
     }
   }
 
@@ -508,8 +512,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   /** Whether a whole shot can be read and judged now. The scan can hold the pictures of a shot that has not ended yet.
    * Together they stay within what one long shot takes. */
   const ready = (a: number, b: number, closer?: Links) => hooks.active() && frames.length + b - a + 1 <= LONGEST && fits(a, b, undefined, closer)
-  /** Judge a shot after all that was left for lack of time, or look closer at one, from its packets. The scan's own
-   * pictures stay as they are, so it can go on from where it stopped. A synchronous receiver can claim verified
+  /** Retry a shot that ran out of time or needs a closer look. Reuse its verified pictures until overwritten.
+   * The open shot stays where it was. A synchronous receiver can claim verified
    * pictures before release. Undefined when time or the packets run out. */
   const again = async (a: number, b: number, closer?: Links, receive?: (d: Decision) => void): Promise<Decision | undefined> => {
     const source = ready(a, b, closer) ? feedOf(stream, a, b) : undefined
@@ -522,12 +526,14 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     const hashes = tapOn() ? new Map<number, Promise<string>>() : undefined
     const free = () => { for (const f of luma.splice(0)) f.destroy() }
     try {
-      const src = await frameSource(g, source.feed, {
+      const feed = revisit?.cached ? revisit.source(source.feed, source.base) : source.feed
+      const capture = revisit?.cached ? undefined : revisit
+      const src = await frameSource(g, feed, {
         native: true, ordered: true, simd: hooks.simd, gate: hooks.yield,
-        into: revisit || hashes ? (n, bytes, _row, _kind, slot) => {
+        into: capture || hashes ? (n, bytes, _row, _kind, slot) => {
           const index = n + source.base
           if (tapOn()) hashes?.set(index, tapSha(bytes))
-          revisit?.put(index, bytes, slot)
+          capture?.put(index, bytes, slot)
         } : undefined,
       })
       try {

@@ -16,6 +16,7 @@ import { instantsOf } from '../../src/record/timeline.ts'
 import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
 const state = vi.hoisted(() => ({
+  replay: undefined as ((feed: Feed) => Promise<void>) | undefined,
   inspect: undefined as ((feed: Feed) => Promise<void>) | undefined,
   buffers: vi.fn<(spare?: SectionBuffers) => void>(),
   reader: vi.fn(),
@@ -68,11 +69,12 @@ vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
   },
 }))
 vi.mock('../../src/source/index.ts', () => ({
-  frameSource: async (_g: unknown, _f: unknown, o: {
+  frameSource: async (_g: unknown, input: Feed, o: {
     ordered?: boolean,
     onCut?: (n: number, b: unknown, kind: unknown) => void, into?: (n: number, b: Uint8Array) => void,
   }) => {
     expect(o.ordered).toBe(true)
+    if (!o.onCut) await state.replay?.(input)
     state.sources++
     return {
       slide: (_feed: Feed, shift: number) => { state.shifts.push(shift) },
@@ -181,6 +183,7 @@ beforeEach(() => {
   state.read = undefined
   state.stop = undefined
   state.inspect = undefined
+  state.replay = undefined
   state.reader.mockReset()
   state.buffers.mockReset()
   state.compile.mockReset()
@@ -844,6 +847,103 @@ describe('a fresh analysis of the player’s stream', () => {
       expect(reader.ready(0, 200)).toBe(false)
       await reader.destroy()
     })
+  })
+
+  it.for([true, false])('starts a closer search from untouched verified scan planes, portable=%s', async (portable) => {
+    const { s, reader, decisions } = await setup(0, undefined, 1, false, portable)
+    const pairs: Links = []
+    state.playing = false
+    state.stop = 'none'
+    state.search = () => ({ searched: 30, searchMs: 1, stride: 2, pairs })
+    append(s, group(0, 60), true)
+    await reader.scan(s.groups[0]!)
+    expect(decisions[0]?.closer).toBe(pairs)
+    state.stop = undefined
+    state.search = undefined
+    let seen = 0
+    state.replay = async (feed) => {
+      expect(feed.holds).toBeDefined()
+      const checked = feed.planes!(feed, {})
+      try {
+        const result = await checked.range(0, 59, async (n, bytes) => {
+          expect(feed.holds?.(n, bytes)).toBe(true)
+          expect(bytes[0]).toBe(seen++)
+        })
+        expect(result.passes).toBe(0)
+      } finally { checked.close() }
+    }
+    expect(await reader.again(0, 59, pairs)).toMatchObject({ reason: 'moved' })
+    expect(seen).toBe(60)
+    state.replay = async (feed) => { expect(feed.holds).toBeUndefined() }
+    await reader.again(0, 59, pairs)
+    expect(state.live).toBe(0)
+    await reader.destroy()
+  })
+
+  it.for(['late', 'pause', 'cancel', 'evict'])('reclaims an intact late scan only while its packets and slots are valid (%s)', async (action) => {
+    const { s, reader, decisions } = await setup()
+    state.now = 10
+    append(s, group(0, 60), true)
+    await reader.scan(s.groups[0]!)
+    expect(decisions[0]?.late).toBe(true)
+    state.playing = false
+    state.now = 0
+    if (action === 'pause') reader.pause()
+    if (action === 'evict') s.groups.length = 0
+    const hits: boolean[] = []
+    state.replay = async (feed) => { hits.push(!!feed.holds) }
+    if (action === 'cancel') state.read = (a) => { if (a === 6) state.active = false }
+    const result = await reader.again(0, 59)
+    expect(!!result?.shot).toBe(action === 'late' || action === 'pause')
+    expect(hits).toEqual(action === 'evict' ? [] : [action !== 'pause'])
+    expect(state.live).toBe(0)
+    if (action === 'cancel') {
+      state.active = true
+      state.read = undefined
+      expect((await reader.again(0, 59))?.shot).toBeDefined()
+      expect(hits).toEqual([true, false])
+    }
+    expect(Array.from({ length: 6 }, () => reader.loans.lend({ loan: 0 }).length)).toEqual([32, 32, 32, 32, 32, 20])
+    await reader.destroy()
+  })
+
+  it('keeps an outstanding retry local when a new seek uses the same picture numbers', async () => {
+    const old = await setup()
+    state.now = 10
+    append(old.s, group(0, 60), true)
+    await old.reader.scan(old.s.groups[0]!)
+    expect(old.decisions[0]?.late).toBe(true)
+    const fresh = await setup(7.5)
+    append(fresh.s, group(0, 60).map((p) => ({ ...p, time: p.time + 7.5, data: Uint8Array.of(99) })), true)
+    state.now = 7.5
+    state.playing = false
+    const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>()
+    const sources: boolean[] = []
+    state.replay = async (feed) => {
+      sources.push(!!feed.holds)
+      if (sources.length === 1) {
+        started.resolve()
+        await finish.promise
+      } else expect(await feed.data(0)).toEqual(Uint8Array.of(99))
+    }
+    const publish = vi.fn()
+    const pending = old.reader.again(0, 59, undefined, publish)
+    try {
+      await started.promise
+      old.reader.pause()
+      expect((await fresh.reader.again(0, 59))?.shot).toBeDefined()
+      expect(sources).toEqual([true, false])
+      state.active = false
+      finish.resolve()
+      expect(await pending).toBeUndefined()
+      expect(publish).not.toHaveBeenCalled()
+      expect(state.live).toBe(0)
+    } finally {
+      finish.resolve()
+      await pending
+      await old.reader.destroy()
+      await fresh.reader.destroy()
+    }
   })
 
   describe('looks closer at a shot in which it found no camera move', () => {

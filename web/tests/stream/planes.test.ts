@@ -928,3 +928,148 @@ it('keeps the start of a shot that it reads again only in room that no decoder h
   expect(held()).toEqual([2, 3])
   reader.close()
 })
+
+it('borrows a complete untouched shot from the spare stack once, including its original byte views', async () => {
+  const cache = planeWindow(4, 4 * 8)
+  const owned = Array.from({ length: 6 }, (_, i) => new Uint8Array(4).fill(10 + i))
+  for (const [i, data] of owned.entries()) cache.put(10 + i, data, { data })
+  cache.advance(14, 10)
+  const retry = cache.revisit(10, 13)!
+  expect(retry.cached).toBe(true)
+  const prior = retry.source(feed, 8)
+  const reader = prior.planes!(prior, {})
+  const seen: number[] = []
+  await reader.range(2, 5, async (n, bytes) => {
+    expect(bytes).toBe(owned[n - 2])
+    expect(prior.holds?.(n, bytes)).toBe(true)
+    seen.push(bytes[0]!)
+  })
+  reader.close()
+  expect(seen).toEqual([10, 11, 12, 13])
+  const loan = { loan: 0 }
+  expect(cache.lend(loan)).toHaveLength(2)
+  const display = retry.take()!
+  retry.release()
+  expect(prior.holds?.(2, owned[0]!)).toBe(false)
+  const shown = display.pictures(10)(feed, {})
+  await shown.range(0, 3, async (n, bytes) => { expect(bytes).toBe(owned[n]) })
+  shown.close()
+  display.release()
+  cache.lost(loan)
+  const next = cache.source(feed, 10, 14, 15)
+  const current = next.planes!(next, {})
+  await current.range(4, 5, async (n, bytes) => { expect(bytes).toBe(owned[n]) })
+  current.close()
+  expect(cache.revisit(10, 13)!.cached).toBe(false)
+  expect(cache.lend({ loan: 0 })).toHaveLength(6)
+})
+
+it.for(['overwrite', 'lend', 'clear', 'trim', 'idle', 'repeat', 'different', 'unchecked', 'unordered', 'short'])(
+  'refuses stale or incomplete spare pictures after %s', (cause) => {
+    const cache = planeWindow(4, 4 * 8, cause === 'short' ? 3 : 8, 8)
+    const fill = (i: number) => cache.put(i, new Uint8Array(4).fill(i))
+    for (const i of (cause === 'unordered' ? [10, 12, 11, 13] : [10, 11, 12, 13])) fill(i)
+    cache.advance(14, cause === 'unchecked' ? undefined : 10)
+    if (cause === 'overwrite') {
+      fill(14)
+      cache.advance(15)
+    }
+    if (cause === 'lend') {
+      const loan = { loan: 0 }
+      cache.lend(loan).forEach((frame) => frame.fill(99))
+      cache.lost(loan)
+    }
+    if (cause === 'clear') cache.clear()
+    if (cause === 'trim') cache.trim()
+    if (cause === 'idle') cache.trimSpare()
+    if (cause === 'repeat') cache.revisit(10, 13)!.release()
+    const next = cache.revisit(cause === 'different' ? 9 : 10, 13)!
+    expect(!!next.cached).toBe(false)
+    expect(() => next.source(feed, 8)).toThrow(/Incomplete/)
+    next.release()
+    expect(cache.lend({ loan: 0 })).toHaveLength(8)
+  },
+)
+
+it.for([0, 1, 3, 4])('uses older spare slots first when %i more scan pictures arrive', async (count) => {
+  const cache = planeWindow(4, 4 * 10)
+  const fill = (n: number) => cache.put(n, new Uint8Array(4).fill(n))
+  for (let n = 0; n < 7; n++) fill(n)
+  cache.advance(7)
+  for (let n = 7; n < 11; n++) fill(n)
+  cache.advance(11, 7)
+  for (let n = 11; n < 11 + count; n++) fill(n)
+  const retry = cache.revisit(7, 10)!
+  expect(!!retry.cached).toBe(count <= 3)
+  if (retry.cached) {
+    const source = retry.source(feed, 7)
+    const reader = source.planes!(source, {})
+    const seen: number[] = []
+    await reader.range(0, 3, async (i, bytes) => { seen.push(bytes[0]!) })
+    reader.close()
+    expect(seen).toEqual([7, 8, 9, 10])
+  }
+  retry.release()
+  expect(cache.lend({ loan: 0 })).toHaveLength(10 - count)
+})
+
+it('never revives a spare picture overwritten and returned by a different search', () => {
+  const cache = planeWindow(4, 4 * 8)
+  const first = new Uint8Array(4).fill(40), last = new Uint8Array(4).fill(41)
+  cache.put(40, first, { data: first })
+  cache.put(41, last, { data: last })
+  cache.advance(42, 40)
+  const other = cache.revisit(80, 80)!
+  other.put(80, new Uint8Array(4).fill(80))
+  other.release()
+  expect(last[0]).toBe(80)
+  const original = cache.revisit(40, 41)!
+  expect(!!original.cached).toBe(false)
+  expect(() => original.source(feed, 40)).toThrow(/Incomplete/)
+  original.release()
+})
+
+it('protects a retry and an earlier display upload while both own their pictures', async () => {
+  const cache = planeWindow(4, 4 * 8)
+  for (let n = 0; n < 6; n++) cache.put(n, new Uint8Array(4).fill(n))
+  const previous = cache.take(0, 1)!
+  cache.advance(6, 2)
+  const retry = cache.revisit(2, 5)!
+  const source = retry.source(feed, 2)
+  const display = previous.pictures(0)(feed, {})
+  const reading = source.planes!(source, {})
+  const uploaded = Promise.withResolvers<void>(), checked = Promise.withResolvers<void>()
+  const upload = display.range(0, 0, async (_n, bytes) => {
+    await uploaded.promise
+    expect(bytes[0]).toBe(0)
+  })
+  const verify = reading.range(0, 3, async (n, bytes) => {
+    await checked.promise
+    expect(bytes[0]).toBe(2 + n)
+    expect(source.holds?.(n, bytes)).toBe(true)
+  })
+  const decoder = { loan: 0 }
+  const lend = () => cache.lend(decoder).map((x) => x.fill(99))
+  try {
+    expect(lend()).toHaveLength(2)
+    uploaded.resolve()
+    await upload
+    expect(lend()).toHaveLength(1)
+    cache.trim()
+    checked.resolve()
+    await verify
+    await display.range(1, 1, async (_n, bytes) => { expect(bytes[0]).toBe(1) })
+    expect(lend()).toHaveLength(1)
+    retry.release()
+    expect(lend()).toHaveLength(4)
+    await expect(reading.range(0, 0, async () => {})).rejects.toThrow(/expired/)
+  } finally {
+    uploaded.resolve()
+    checked.resolve()
+    display.close()
+    reading.close()
+    previous.release()
+    retry.release()
+    cache.lost(decoder)
+  }
+})

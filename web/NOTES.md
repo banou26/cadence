@@ -15393,3 +15393,31 @@ browser, all equal. A four-clip same-module control on Chromium gave
 0.26% apparent savings. In six 96-picture tests on Ryzen AI 9 HX 370
 the median cycles fell 2.35%, with one Main10 excerpt using 2.11%
 more. These measurements include the reader and exclude GPU analysis.
+
+## Reclaiming untouched scan pictures for a second look, 29 December 2026
+
+When a whole shot runs out of time or merits a finer search, its
+verified pictures may still be intact in the spare stack. Put a
+complete run of released pictures below the other spares. A pair of
+indices describes them until the next advance, trim, clear or first
+reuse of one of their slots. It reserves no storage. A matching
+second search must still find the compressed packets and fit the
+current budget. Charge the claimed pictures to that search. A missed
+claim takes the usual decoder path.
+
+On Ryzen AI 9 HX 370, six paired runs each on synthetic AVC, HEVC
+and Main10 inputs, with a final shot and a shot before 18 open
+pictures, removed all retry packet reads in 36 pairs. For a 60-frame
+final shot, the portable HEVC retry went from 540 to 1.8 ms and
+Main10 from 746 to 4.5 ms. These use the real portable decoder with
+fixed GPU answers. In Chromium 159 on M6 an actual WebCodecs retry
+of a 60-frame 854 by 480 AVC shot went from 108 packet reads to
+zero and saved about 38 ms. All requested pictures matched the scan.
+None of these measurements predicts how often a second search will
+find an intact shot during playback.
+
+The fallback controls include a slot overwritten and returned to its
+former place. Starting another stream with the same frame numbers
+while the original reader waits kept the two sets of pictures apart.
+Simultaneous display, decoder and second-search claims used distinct
+buffers at the same limit.

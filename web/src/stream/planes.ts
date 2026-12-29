@@ -57,6 +57,13 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
   const loan = Math.min(32, Math.floor(LOAN / frameBytes))
   const slots = new Map<number, Uint8Array<ArrayBuffer>>()
   const spare: Uint8Array<ArrayBuffer>[] = []
+  // A complete retry sits at the bottom of the spare stack. No slot
+  // is pinned. Invalidate before the first overwrite, even if refilled.
+  let recent: { first: number, end: number } | undefined
+  const reuse = () => {
+    if (recent && spare.length === recent.end - recent.first) recent = undefined
+    return spare.pop()
+  }
   // A second look ends before the next scan. Charge its pictures to the
   // window, but leave the display's two-batch reserve based on lasting claims.
   let retained = 0, lent = 0, temporary = 0
@@ -66,7 +73,7 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
    * each with a picture that takes no buffer in exchange. */
   const lend = (decoder: Borrower) => {
     const out: Uint8Array<ArrayBuffer>[] = []
-    for (; decoder.loan < loan && room(); decoder.loan++, lent++) out.push(spare.pop() ?? new Uint8Array(frameBytes))
+    for (; decoder.loan < loan && room(); decoder.loan++, lent++) out.push(reuse() ?? new Uint8Array(frameBytes))
     return out
   }
   /** This decoder is gone, and the buffers with it. */
@@ -92,7 +99,7 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
     if (owner && (owner.data !== bytes || bytes.buffer.byteLength !== frameBytes)) {
       throw new Error('Expected an exclusive frame buffer.')
     }
-    const free = recycled ?? spare.pop()
+    const free = recycled ?? reuse()
     const repaid = !free && !room() && owner?.decoder?.loan ? owner.decoder : undefined
     if (repaid) {
       repaid.loan--
@@ -127,8 +134,13 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
   const revisit = (a: number, b: number, partial = false) => {
     const first = Math.max(a, b + 1 - available())
     if (first > b || (!partial && first > a)) return
-    const frames: Uint8Array<ArrayBuffer>[] = []
-    let next = a
+    const cached = first === a && recent?.first === a && recent.end === b + 1
+    const frames = cached ? spare.splice(0, b - a + 1) : []
+    if (cached) {
+      recent = undefined
+      temporary += frames.length
+    }
+    let next = a + frames.length
     const put = (n: number, bytes: Uint8Array, owner?: WritableFrame) => {
       if (n !== next || n > b || !room()) throw new Error('Unexpected picture on a second look.')
       next++
@@ -156,7 +168,7 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
       frames.length = 0
       return display(from, b, pictures, a)
     }
-    return { put, source, release, take }
+    return { put, source, release, take, cached }
   }
   const complete = (a: number, b: number) => {
     if (b < a || b - a + 1 > count) return false
@@ -253,20 +265,30 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
     }
   }
   // Reuse finished pictures before allocating, as far as the limit goes. A retained picture stays outside this pool until display reads it.
-  const advance = (first: number) => {
+  const advance = (first: number, again?: number) => {
     if (offered?.end !== first) offered = undefined
     const keepFrom = offered?.first ?? first
+    const at = spare.length
+    let next = again
     for (const [n, bytes] of slots) if (n < keepFrom) {
       slots.delete(n)
-      if (spare.length < idle && room(spare.length + 1)) spare.push(bytes)
+      if (spare.length < idle && room(spare.length + 1)) {
+        next = next === n ? n + 1 : undefined
+        spare.push(bytes)
+      }
     }
+    recent = again !== undefined && again < first && next === first ? { first: again, end: first } : undefined
+    if (recent && at) spare.unshift(...spare.splice(at))
   }
   /** Give back finished buffers beyond one scan batch, leaving an offered pan in place. */
-  const trimSpare = () => { if (spare.length > scan) spare.length = scan }
+  const trimSpare = () => {
+    recent = undefined
+    if (spare.length > scan) spare.length = scan
+  }
   const trim = () => {
     discardOffer()
     trimSpare()
   }
-  const clear = () => { offered = undefined; slots.clear(); spare.length = 0 }
+  const clear = () => { offered = undefined; recent = undefined; slots.clear(); spare.length = 0 }
   return { put, source, take, offer, advance, trim, trimSpare, clear, lend, lost, revisit }
 }

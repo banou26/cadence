@@ -4,7 +4,7 @@ import type { Matrix, Model, Seed, Six, Slot } from './host.ts'
 import type { Frame } from './transform.ts'
 
 import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
-import { f32, H, LEAST, median, noisePicks, POINTS, positions, share, strideOf, W } from '../host.ts'
+import { H, LEAST, median, noisePicks, POINTS, positions, share, strideOf, W } from '../host.ts'
 import { fasterOf } from '../pace.ts'
 import { h64, tapOn, tapRead, tapStage } from '../stages.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
@@ -59,6 +59,34 @@ const candsData = (seeds: { model: Model, six: Six }[]) => {
 const IDENTITY_SIX: Six = [1, 0, 0, 0, 1, 0]
 const sixOfSeed = (s: Seed): Six => (s.model === 'identity' ? IDENTITY_SIX : sixOf(s.matrix))
 
+/** Read every pair once, with a single immutable table of parameters for the whole list.
+ * The caller owns the table until the jobs have been submitted. */
+export const identityJobs = (
+  device: GPUDevice, pipe: GPUComputePipeline, frames: GPUBuffer[], pairs: [number, number][],
+  tau: number, xs: GPUBuffer, made: GPUBuffer[], counts: GPUBuffer, failures?: GPUBuffer,
+): Job[] => {
+  if (!pairs.length) return []
+  const data = new DataView(new ArrayBuffer((pairs.length - 1) * JOB_STRIDE + 32))
+  // The reciprocal and square are rounded from the original double, before rounding tau.
+  for (let i = 0; i < pairs.length; i++) {
+    const at = i * JOB_STRIDE
+    data.setFloat32(at, tau, true)
+    data.setFloat32(at + 4, tau, true)
+    data.setFloat32(at + 8, tau * tau, true)
+    data.setFloat32(at + 12, 1 / tau, true)
+    data.setFloat32(at + 16, 0, true)
+    data.setUint32(at + 20, i, true)
+  }
+  const buffer = uniform(device, data)
+  made.push(buffer)
+  return pairs.map(([a, b], i) => (pass) => {
+    const params = { buffer, offset: i * JOB_STRIDE, size: 32 }
+    pass.setPipeline(pipe)
+    pass.setBindGroup(0, bind(device, pipe, [frames[a]!, frames[b]!, params, xs, counts, failures]))
+    pass.dispatchWorkgroups(960 / 64, 540 / 4)
+  })
+}
+
 /** The seeds and the reach on one adapter: pipelines and tables made once. */
 export const seedsOn = async (g: Gpu) => {
   const { device } = g
@@ -74,14 +102,13 @@ export const seedsOn = async (g: Gpu) => {
       decisive: make(pairsWgsl, 'decisive'),
       rbest: make(pairsWgsl, 'rbest'), okKeys: make(pairsWgsl, 'okKeys'), ranks: make(pairsWgsl, 'ranks'),
       histogram: make(selectWgsl, 'histogram'), choose: make(selectWgsl, 'choose'),
-      reading: make(intervalWgsl + '\n' + identityWgsl, 'reading'), bound: make(intervalWgsl + '\n' + identityWgsl, 'bound'),
+      bound: make(intervalWgsl + '\n' + identityWgsl, 'bound'),
     }),
   })
   const t = await transformOn(device)
   const al = await alignOn(device)
   const xs = storage(device, new Float32Array([...positions(W), ...positions(H)]))
   const dummy = storage(device, 16)
-  const r0 = storage(device, POINTS * 4)
   const keys = storage(device, POINTS * 4)
   const hist = storage(device, 2 * 256 * 4)
   const rounds = [24, 16, 8, 0].map((shift) => uniform(device, new Uint32Array([POINTS, 0, shift, 1])))
@@ -288,22 +315,7 @@ export const seedsOn = async (g: Gpu) => {
     const bs = storage(device, Math.max(16, 4 * linked.length))
     const fails = storage(device, Math.max(16, 4 * linked.length))
     const made: GPUBuffer[] = [bs, fails]
-    const params = (q: number) => {
-      const d = new DataView(new ArrayBuffer(32))
-      // the reading counts its points over its first number: tau
-      ;[f32(tau), f32(tau), f32(tau * tau), f32(1 / tau), 0].forEach((v, i) => d.setFloat32(4 * i, v, true))
-      d.setUint32(20, q, true)
-      const u = uniform(device, new Uint8Array(d.buffer))
-      made.push(u)
-      return u
-    }
-    await sub.group('bound', linked.map(([a, b], q): Weighted => {
-      const p = params(q)
-      return (pass) => {
-        dispatch(pass, pipes.reading, [frames[a]!, frames[b]!, p, xs, r0, fails], 960 / 16, Math.ceil(540 / 16))
-        dispatch(pass, pipes.bound, [undefined, undefined, p, undefined, r0, bs], 240 / 16, Math.ceil(135 / 16))
-      }
-    }), tally)
+    await sub.group('bound', identityJobs(device, pipes.bound, frames, linked, tau, xs, made, bs, fails), tally)
     const words = new Uint32Array(await sub.readBack(tally, [[bs, 4 * linked.length], [fails, 4 * linked.length]]))
     for (const b of made) b.destroy()
     return { bs: [...words.subarray(0, linked.length)], fails: [...words.subarray(linked.length)] }

@@ -1325,7 +1325,8 @@ const makeIdentityModel = () => {
   const tau = 3 / 255
   const pairs = [[m.fa, m.fb], [near.fa, near.fb]].map(([a, b]) => {
     const r = M.identityReading(a!, b!, W, H, m.xs, f32(tau))
-    return { a: a!, b: b!, r0: r.r0, over: r.over, bound: M.identityBound(r.r0, f32(tau), f32(tau * tau), f32(1 / tau)) }
+    const energies = new Float32Array(POINTS / 16)
+    return { a: a!, b: b!, r0: r.r0, over: r.over, energies, bound: M.identityBound(r.r0, f32(tau), f32(tau * tau), f32(1 / tau), energies) }
   })
   return { pairs, edge: edgeCells(tau) }
 }
@@ -1355,33 +1356,52 @@ const edgeCells = (tau: number) => {
     r0[(4 * gy) * 960 + 4 * gx] = r1
     r0[(4 * gy) * 960 + 4 * gx + 1] = best
   }
-  return { r0, hit, bound: M.identityBound(r0, t, tt, inv) }
+  const energies = new Float32Array(POINTS / 16)
+  return { r0, hit, energies, bound: M.identityBound(r0, t, tt, inv, energies) }
 }
 const identityWords = async (g: Gpu, plant?: Plant) => {
   const { device } = g
   const model = (identityModel ??= makeIdentityModel()), ms = model.pairs
   const code = [text('arithmetic.wgsl', plant), text('interval.wgsl', plant), text('identity.wgsl', plant)].join('\n')
-  const readingP = await pipeline(device, 'kernel words identity reading', code, {}, 'reading')
-  const boundP = await pipeline(device, 'kernel words identity bound', code, {}, 'bound')
-  const xs = storage(device, pairsModel!.xs), r0 = storage(device, POINTS * 4), fails = storage(device, 16), bs = storage(device, 16)
+  const residuals = await pipeline(device, 'kernel words identity residuals', code, {}, 'residuals')
+  const reading = await pipeline(device, 'kernel words identity reading', code, {}, 'reading')
+  const bound = await pipeline(device, 'kernel words identity bound', code, {}, 'bound')
+  const check = await pipeline(device, 'kernel words identity cells', code + `
+@group(0) @binding(7) var<storage, read_write> cells: array<f32>;
+@compute @workgroup_size(64, 4)
+fn check(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) li: u32, @builtin(workgroup_id) w: vec3u) {
+  let energy = countCells(r0[g.y * PW + g.x], li);
+  if (li < 16u) { cells[w.y * 240u + w.x * 16u + li] = energy; }
+}`, {}, 'check')
+  const xs = storage(device, pairsModel!.xs), r0 = storage(device, POINTS * 4)
+  const picks = storage(device, 16), fails = storage(device, 16), bs = storage(device, 16)
+  const energies = storage(device, POINTS / 4), extra = storage(device, 16)
   const out = tally()
   try {
     for (const [q, m] of ms.entries()) {
       const a = storage(device, m.a), b = storage(device, m.b), p = uniform(device, boundData(3 / 255, q))
-      run(device, [[readingP, [a, b, p, xs, r0, fails], 960 / 16, Math.ceil(540 / 16)], [boundP, [undefined, undefined, p, undefined, r0, bs], 240 / 16, Math.ceil(135 / 16)]])
+      run(device, [
+        [residuals, [a, b, p, xs, undefined, undefined, r0], 15, 135],
+        [reading, [a, b, p, xs, picks], 15, 135],
+        [bound, [a, b, p, xs, bs, fails], 15, 135],
+      ])
       compare(out, `reading ${q}`, await readAll(device, r0, POINTS * 4), m.r0)
       for (const x of [a, b, p]) x.destroy()
     }
-    // the bound alone on the made-up r0 whose cells' energies lie on the threshold (slot 2)
-    const edge = storage(device, model.edge.r0), p2 = uniform(device, boundData(3 / 255, 2))
-    run(device, [[boundP, [undefined, undefined, p2, undefined, edge, bs], 240 / 16, Math.ceil(135 / 16)]])
-    edge.destroy(); p2.destroy()
-    const counts = new Uint32Array(await readAll(device, fails, 8)), bounds = new Uint32Array(await readAll(device, bs, 12))
-    compare(out, 'reading counts', counts.buffer, Uint32Array.from(ms.map((m) => m.over)))
-    compare(out, 'bound counts', bounds.buffer, Uint32Array.from([...ms.map((m) => m.bound), model.edge.bound]))
+    for (const [q, m] of [...ms, model.edge].entries()) {
+      const input = storage(device, m.r0), p = uniform(device, boundData(3 / 255, q))
+      run(device, [[check, [undefined, undefined, p, undefined, extra, fails, input, energies], 15, 135]])
+      compare(out, `identity energy ${q}`, await readAll(device, energies, energies.size), m.energies)
+      input.destroy()
+      p.destroy()
+    }
+    compare(out, 'reading counts', await readAll(device, picks, 8), Uint32Array.from(ms.map((m) => m.over)))
+    compare(out, 'bound counts', await readAll(device, bs, 8), Uint32Array.from(ms.map((m) => m.bound)))
+    compare(out, 'failures', await readAll(device, fails, 8), Uint32Array.from(ms.map((m) => 2 * m.over)))
+    compare(out, 'cell counts', await readAll(device, extra, 12), Uint32Array.from([...ms, model.edge].map((m) => m.bound)))
     return result(g, 'identity', out, { over: ms.map((m) => m.over), bound: [...ms.map((m) => m.bound), model.edge.bound], edgeHit: model.edge.hit })
   } finally {
-    for (const x of [xs, r0, fails, bs]) x.destroy()
+    for (const x of [xs, r0, picks, fails, bs, energies, extra]) x.destroy()
   }
 }
 
@@ -1564,7 +1584,7 @@ export const kernelReads = async (power: Power) => {
       const code = [text('arithmetic.wgsl'), text('interval.wgsl'), text('identity.wgsl')].join('\n')
       const image = keep(storage(device, W * H * 2)), xs = keep(storage(device, new Float32Array([...positions(W), ...positions(H)])))
       const interval = await count(counting(code, [], 'lumaB'), 'reading',
-        [image, image, keep(uniform(device, boundData(3 / 255, 0))), xs, out, keep(storage(device, 16))], 256, 1, 1)
+        [image, image, keep(uniform(device, boundData(3 / 255, 0))), xs, keep(storage(device, 16))], 256, 1, 1)
       const cuts = counting(moduleOf('small.wgsl'), ['pairs', 'surface']), none = keep(uniform(device, new Uint8Array(128)))
       const drag = counting([moduleOf('fft.wgsl'), text('drag.wgsl')].join('\n'), ['fours'])
       const tops = await count(drag, 'dragTops', [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,

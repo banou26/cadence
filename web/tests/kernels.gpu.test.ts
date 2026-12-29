@@ -163,6 +163,7 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'mix4-split': { kernel: 'pairs', file: 'arithmetic.wgsl', from: 'acc = fmaP(ne, b.ne, acc, z);', to: 'acc = padd(pmul(ne, b.ne, z), acc, z);' },
   'mix4-split-identity': { kernel: 'identity', file: 'arithmetic.wgsl', from: 'acc = fmaP(ne, b.ne, acc, z);', to: 'acc = padd(pmul(ne, b.ne, z), acc, z);' },
   'interval-edge': { kernel: 'identity', file: 'interval.wgsl', from: 'let low = max(first, 1u) - 1u;', to: 'let low = first;' },
+  'identity-order': { kernel: 'identity', file: 'identity.wgsl', from: 'dy * 64u + li * CELL + dx', to: 'dy * 64u + li * CELL + (3u - dx)' },
   'identity-quotient': { kernel: 'identity', file: 'identity.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: '(pmul(r, r, z) / padd(1.0, pmul(q, q, z), z))' },
   'identity-fused': { kernel: 'identity', file: 'identity.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: 'divCR(pmul(r, r, z), fma(q, q, 1.0), z)' },
   // (pin1, step 5b) fmaP's fma as a plain product and sum (which a card may fuse back into its fma, or not), and as a
@@ -233,6 +234,10 @@ onBoth('the pinned kernels\' words', (power) => {
       expect(r.stages['projective similarity state']).toMatchObject({ words: 20, apart: 0 })
       expect(r.stages['full translation job']).toMatchObject({ words: 20, apart: 0 })
       expect(r.stages['last similarity state']).toMatchObject({ words: 20, apart: 0 })
+    }
+    if (kernel === 'identity') {
+      for (const i of [0, 1, 2]) expect(r.stages[`identity energy ${i}`]).toMatchObject({ words: 32400, apart: 0 })
+      expect(r.stages.failures).toMatchObject({ words: 2, apart: 0 })
     }
     if (kernel === 'pairs') {
       for (const other of [1, 3]) {

@@ -6,7 +6,7 @@ import type { Job } from '../submit.ts'
 import { allOf, bind, pipeline, scoped, storage, uniform } from '../device.ts'
 import { clip, ended, f32, H, IDENTITY, LONGEST, median, MOVES, noisePicks, PIXELS, POINTS, positions, share, STOP_SEEDED, strideOf, SUPPORT, W, linspaceLong } from '../host.ts'
 import { pacer } from '../pace.ts'
-import { seedsOn } from '../seeds/index.ts'
+import { identityJobs, seedsOn } from '../seeds/index.ts'
 import { tapOn, tapStage } from '../stages.ts'
 import { submitter, tally as newTally } from '../submit.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
@@ -89,7 +89,6 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit,
   const [still, identity] = await Promise.all([deferStill ? undefined : stillPipes(), scoutPipes(device)])
   const pipes = { still, ...identity }
   const xs = storage(device, new Float32Array([...positions(W), ...positions(H)]))
-  const r0 = storage(device, POINTS * 4)
   const stillTest = (programs: Awaited<ReturnType<typeof stillPipes>>) => ({
     ...programs,
     keys: storage(device, 8 * STILL_LEN * 4), hist: storage(device, 8 * 256 * 4), state: storage(device, 8 * 16),
@@ -152,11 +151,7 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit,
         await group('still select', selectJobs, tally)
         firstRead.push([still.state, 16 * stillPairs.length])
       }
-      const pickJobs: Job[] = picks.map((p, slot) => (pass) => {
-        pass.setPipeline(pipes.reading)
-        pass.setBindGroup(0, bind(device, pipes.reading, [frames[p]!, frames[p + 1]!, keep(params([FOUR, 0, 0, 0, zero], [slot])), xs, r0, m4s]))
-        pass.dispatchWorkgroups(960 / 16, Math.ceil(540 / 16))
-      })
+      const pickJobs = identityJobs(device, pipes.reading, frames, picks.map((p) => [p, p + 1]), FOUR, xs, made, m4s)
       await group('picks', pickJobs, tally)
       firstRead.push([m4s, 4 * picks.length])
       const first = await readBack(tally, firstRead)
@@ -184,22 +179,8 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit,
       if (bound) {
         const bs = keep(storage(device, Math.max(16, 4 * linked)))
         const fails = keep(storage(device, Math.max(16, 4 * linked)))
-        const tau = f32(bound.tau)
-        // torch divides by a Python number as a multiply by its reciprocal made in doubles (spec 2.4), not f32(1 / f32(tau));
-        // the reading counts its points over its first number, here tau
-        const u = (q: number) => keep(params([tau, tau, f32(bound.tau * bound.tau), f32(1 / bound.tau), zero], [q]))
-        const boundJobs: Job[] = Array.from({ length: linked }, (_, q): Job => {
-          const p = u(q)
-          return (pass) => {
-            pass.setPipeline(pipes.reading)
-            pass.setBindGroup(0, bind(device, pipes.reading, [frames[q * bound.stride]!, frames[(q + 1) * bound.stride]!, p, xs, r0, fails]))
-            pass.dispatchWorkgroups(960 / 16, Math.ceil(540 / 16))
-            pass.setPipeline(pipes.bound)
-            pass.setBindGroup(0, bind(device, pipes.bound, [undefined, undefined, p, undefined, r0, bs]))
-            pass.dispatchWorkgroups(240 / 16, Math.ceil(135 / 16))
-          }
-        })
-        await group('bound', boundJobs, tally)
+        const pairs = Array.from({ length: linked }, (_, q): [number, number] => [q * bound.stride, (q + 1) * bound.stride])
+        await group('bound', identityJobs(device, pipes.bound, frames, pairs, bound.tau, xs, made, bs, fails), tally)
         secondRead.push([bs, 4 * linked], [fails, 4 * linked])
       }
       const second = tested || linked ? new Uint32Array(await readBack(tally, secondRead)) : new Uint32Array()
@@ -247,23 +228,26 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit,
 
   /** The identity's residual r0 of a pair at every point, read back: for the golden checks. */
   const reading = async (a: GPUBuffer, b: GPUBuffer) => scoped(device, 'reading', async () => {
-    const counts = storage(device, 16)
+    const code = [arithmetic, intervalWgsl, identityWgsl].join('\n')
+    const pipe = await pipeline(device, 'residuals', code, {}, 'residuals')
     const data = new DataView(new ArrayBuffer(32))
-    data.setFloat32(0, FOUR, true)
-    // the zero interval.wgsl's pinned read takes (identity.wgsl's Params.zero): the bits of +0, written
     data.setFloat32(16, 0, true)
     const p = uniform(device, new Uint8Array(data.buffer))
-    const encoder = device.createCommandEncoder()
-    const pass = encoder.beginComputePass()
-    pass.setPipeline(pipes.reading)
-    pass.setBindGroup(0, bind(device, pipes.reading, [a, b, p, xs, r0, counts]))
-    pass.dispatchWorkgroups(960 / 16, Math.ceil(540 / 16))
-    pass.end()
-    const tally = newTally()
-    tally.submits.push(sub.submit([encoder.finish()]))
-    const out = new Float32Array(await readBack(tally, [[r0, POINTS * 4]]))
-    for (const x of [counts, p]) x.destroy()
-    return out
+    const r0 = storage(device, POINTS * 4)
+    try {
+      const encoder = device.createCommandEncoder()
+      const pass = encoder.beginComputePass()
+      pass.setPipeline(pipe)
+      pass.setBindGroup(0, bind(device, pipe, [a, b, p, xs, undefined, undefined, r0]))
+      pass.dispatchWorkgroups(960 / 64, 540 / 4)
+      pass.end()
+      const tally = newTally()
+      tally.submits.push(sub.submit([encoder.finish()]))
+      return new Float32Array(await readBack(tally, [[r0, POINTS * 4]]))
+    } finally {
+      r0.destroy()
+      p.destroy()
+    }
   })
 
   return { run, reading, identity: IDENTITY }

@@ -827,7 +827,7 @@ export const identityReading = (fa: Uint32Array, fb: Uint32Array, w: number, h: 
 
 /** identity.wgsl's bound: each cell's energy of r0 (raster order) plus tau^2; its 16 points when that is over 2 tau^2,
  * else those over tau */
-export const identityBound = (r0: Float32Array, tau: number, tau2: number, inv: number) => {
+export const identityBound = (r0: Float32Array, tau: number, tau2: number, inv: number, energies?: Float32Array) => {
   let found = 0
   for (let gy = 0; gy < PH / 4; gy++) {
     for (let gx = 0; gx < PW / 4; gx++) {
@@ -838,7 +838,9 @@ export const identityBound = (r0: Float32Array, tau: number, tau2: number, inv: 
         sum = padd(sum, P.divCR(pmul(r, r), padd(1, pmul(q, q))))
         if (!(r <= tau)) failed++
       }
-      found += padd(sum, tau2) > pmul(2, tau2) ? 16 : failed
+      const energy = padd(sum, tau2)
+      if (energies) energies[gy * (PW / 4) + gx] = energy
+      found += energy > pmul(2, tau2) ? 16 : failed
     }
   }
   return found

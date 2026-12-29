@@ -14391,3 +14391,28 @@ GPU time was 0.61% lower and elapsed time was about level, 0.48%
 longer against 0.57% for two copies of the original. Making the
 pipelines on a new device added a paired median of 5.3 ms. All
 52876800 grid words agreed.
+
+## Measuring the identity once, 29 December 2026
+
+The picks need only the count above four codes. The linked pairs need
+the count above the measured threshold and the bound on a moving
+candidate's support. Computing each term as soon as its residual is
+known saves a write and read of 2073600 bytes per linked pair. The
+scout and seed search each drop one buffer of that size. A six-frame
+test now needs ten dispatches and two writes of uniforms, down from
+fifteen and ten. A separate check binds all 359 slots of a long list.
+
+A stand-alone comparison timed seven patterns with the GPU clock.
+The median of the per-pattern ratios for 64 by 4 groups against the
+two passes was 0.556 on the RTX 5090 (203 of 203 pairs faster), 0.938
+on the M6 (157 of 196) and 0.889 on the Radeon 890M (47 of 77).
+The timings cover this pair of kernels alone. On Apple, rearranging
+the shared array to separate simultaneous reads gave no further gain.
+The plain layout also needs no partial tiles.
+
+The browser test compares 1036800 residuals, 97200 cell energies and
+nine counts with the model. Chromium, WebKit and Firefox on the M6
+agreed on every word. Changing the order of the four terms of each
+row changed 12814 energies in Chromium. The synthetic threshold
+case includes 32012 cells on the chosen float or its immediate
+successor.

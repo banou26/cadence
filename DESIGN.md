@@ -1590,6 +1590,13 @@ that request colour.
 The live scout defers its luma stillness pipelines and allocations.
 It uses the RGB check before conversion. Only a request for the separate
 luma test may require those additional resources.
+For the identity test, count the picks above four codes without
+storing a residual image. On a linked pair, measure 64 by 4 points
+together. Form one term per point and add the sixteen terms in each
+cell in raster order, applying the same rounded noise threshold.
+Report both the number of missed points and the support bound.
+Only a diagnostic reading needs a residual image. Each list shares
+one immutable uniform table with a 32-byte binding per pair.
 On one device the native cut detector and motion search use the same
 Fourier pipelines for matching lengths. Window means use the dimensions
 of the batch. The native cut detector needs neither RGBA input program

@@ -11,63 +11,85 @@
 struct Params { four: f32, tau: f32, tau2: f32, inv: f32, zero: f32, slot: u32, p0: u32, p1: u32 }
 
 const PW: u32 = 960u;
-const PH: u32 = 540u;
 const CELL: u32 = 4u;
 
 @group(0) @binding(0) var<storage, read> a: array<u32>;
 @group(0) @binding(1) var<storage, read> b: array<u32>;
 @group(0) @binding(2) var<uniform> params: Params;
 @group(0) @binding(3) var<storage, read> xs: array<f32>;            // the identity's positions, columns then rows
-@group(0) @binding(4) var<storage, read_write> r0: array<f32>;      // PH * PW
-@group(0) @binding(5) var<storage, read_write> counts: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read_write> counts: array<atomic<u32>>;
+@group(0) @binding(5) var<storage, read_write> failures: array<atomic<u32>>;
+@group(0) @binding(6) var<storage, read_write> r0: array<f32>;
 
 var<workgroup> found: atomic<u32>;
 
-// r0 at every point, and the count of points over 4 codes (m4) into counts[slot].
-@compute @workgroup_size(16, 16)
+fn residual(g: vec3u) -> f32 {
+  let x = 2u * g.x;
+  let y = 2u * g.y;
+  return outside(lumaA(x, y, params.zero), xs[x], xs[W + y], params.zero);
+}
+
+@compute @workgroup_size(64, 4)
+fn residuals(@builtin(global_invocation_id) g: vec3u) {
+  r0[g.y * PW + g.x] = residual(g);
+}
+
+@compute @workgroup_size(64, 4)
 fn reading(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) li: u32) {
   if (li == 0u) { atomicStore(&found, 0u); }
+  let r = residual(g);
   workgroupBarrier();
-  if (g.x < PW && g.y < PH) {
-    let x = 2u * g.x;
-    let y = 2u * g.y;
-    let r = outside(lumaA(x, y, params.zero), xs[x], xs[W + y], params.zero);
-    r0[g.y * PW + g.x] = r;
-    if (r > params.four) { atomicAdd(&found, 1u); }
-  }
+  if (r > params.four) { atomicAdd(&found, 1u); }
   workgroupBarrier();
   if (li == 0u) {
-    let c = atomicLoad(&found);
-    if (c > 0u) { atomicAdd(&counts[params.slot], c); }
+    let n = atomicLoad(&found);
+    if (n > 0u) { atomicAdd(&counts[params.slot], n); }
   }
 }
 
-// One invocation a cell of 4 x 4 points: tracks._energy of r0 over the cell (summed in raster order, as avg_pool2d
-// does), then the count of its points that the identity fails or whose cell energy is over twice the least.
-@compute @workgroup_size(16, 16)
-fn bound(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) li: u32) {
-  if (li == 0u) { atomicStore(&found, 0u); }
+// 64 by 4 points cover sixteen complete cells. Form each term in parallel,
+// then add the sixteen terms of each cell in the reference's raster order.
+var<workgroup> terms: array<f32, 256>;
+var<workgroup> misses: array<u32, 256>;
+var<workgroup> over: atomic<u32>;
+
+fn countCells(r: f32, li: u32) -> f32 {
+  if (li == 0u) {
+    atomicStore(&found, 0u);
+    atomicStore(&over, 0u);
+  }
+  let z = params.zero;
+  let q = pmul(r, params.inv, z);
+  terms[li] = divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z);
+  misses[li] = u32(r > params.tau);
   workgroupBarrier();
-  if (g.x < PW / CELL && g.y < PH / CELL) {
-    let z = params.zero;
+  var energy = z;
+  if (li < 16u) {
     var sum = z;
     var failed = 0u;
     for (var dy = 0u; dy < CELL; dy++) {
       for (var dx = 0u; dx < CELL; dx++) {
-        let r = r0[(CELL * g.y + dy) * PW + CELL * g.x + dx];
-        let q = pmul(r, params.inv, z);
-        let e = divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z);
-        sum = padd(sum, e, z);
-        if (!(r <= params.tau)) { failed++; }
+        let i = dy * 64u + li * CELL + dx;
+        sum = padd(sum, terms[i], z);
+        failed += misses[i];
       }
     }
-    let energy = padd(sum, params.tau2, z);
+    energy = padd(sum, params.tau2, z);
     let n = select(failed, CELL * CELL, energy > pmul(2.0, params.tau2, z));
     if (n > 0u) { atomicAdd(&found, n); }
+    if (failed > 0u) { atomicAdd(&over, failed); }
   }
   workgroupBarrier();
   if (li == 0u) {
-    let c = atomicLoad(&found);
-    if (c > 0u) { atomicAdd(&counts[params.slot], c); }
+    let n = atomicLoad(&found);
+    let failed = atomicLoad(&over);
+    if (n > 0u) { atomicAdd(&counts[params.slot], n); }
+    if (failed > 0u) { atomicAdd(&failures[params.slot], failed); }
   }
+  return energy;
+}
+
+@compute @workgroup_size(64, 4)
+fn bound(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) li: u32) {
+  countCells(residual(g), li);
 }

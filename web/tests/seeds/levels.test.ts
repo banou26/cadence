@@ -11,6 +11,37 @@ import { SHAPES } from '../../src/seeds/transform.ts'
 import { submitter, tally } from '../../src/submit.ts'
 import { recorder, watch } from '../render/recorder.ts'
 
+it('binds only the selected settings even beyond the uniform binding limit of 64 KiB', async () => {
+  const { g, calls, stale } = recorder()
+  const engine = await seedsOn(g)
+  const frames = Array.from({ length: 360 }, () => storage(g.device, 16))
+  const pairs = frames.slice(1).map((_, i): [number, number] => [i, i + 1])
+  const tau = 8 / 3 / 255
+  const binds = vi.spyOn(g.device, 'createBindGroup')
+  const writes = vi.spyOn(g.device.queue, 'writeBuffer')
+  const sub = submitter(g, pacer())
+  const timing = tally()
+  await engine.bounds(frames, pairs, tau, sub, timing)
+  await sub.settle(timing)
+  expect(writes).toHaveBeenCalledTimes(1)
+  const [buffer, , data] = writes.mock.calls[0]!
+  const view = new DataView(data as ArrayBuffer)
+  expect(view.byteLength).toBeGreaterThan(65536)
+  expect(binds).toHaveBeenCalledTimes(pairs.length)
+  for (const [i, [d]] of binds.mock.calls.entries()) {
+    const settings = [...d.entries].find((e) => e.binding === 2)!.resource as GPUBufferBinding
+    expect(settings.buffer).toBe(buffer)
+    expect(settings.size).toBe(32)
+    const at = settings.offset!
+    expect(at % 256).toBe(0)
+    expect(view.getFloat32(at + 8, true)).toBe(Math.fround(tau * tau))
+    expect(view.getFloat32(at + 12, true)).toBe(Math.fround(1 / tau))
+    expect(view.getUint32(at + 20, true)).toBe(i)
+  }
+  expect(calls.filter((c) => c === '  dispatchWorkgroups 15 135')).toHaveLength(pairs.length)
+  expect(stale).toEqual([])
+})
+
 it('groups fast transforms in playback without changing dispatch order or timing them individually', async () => {
   let now = 0
   using _clock = vi.spyOn(performance, 'now').mockImplementation(() => (now += 0.01))

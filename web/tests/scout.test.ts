@@ -6,6 +6,25 @@ import { scout } from '../src/scout/index.ts'
 import { prices } from '../src/stream/price.ts'
 import { recorder } from './render/recorder.ts'
 
+it('counts each linked pair in one pass and only stores a full identity reading on request', async () => {
+  const { g, calls, made, stale } = recorder()
+  const frames = Array.from({ length: 6 }, () => storage(g.device, 16))
+  const residuals = () => made.filter((m) => m.bytes === POINTS * 4)
+  const s = await scout(g, undefined, undefined, true)
+  const before = calls.length
+  const result = await s.run(frames, undefined, { deferStill: true })
+  expect(result.bound?.counts).toHaveLength(5)
+  const dispatches = calls.filter((c) => c.startsWith('  dispatchWorkgroups '))
+  expect(dispatches).toHaveLength(result.picks!.length + 5)
+  expect(dispatches.slice(-5)).toEqual(Array(5).fill('  dispatchWorkgroups 15 135'))
+  expect(calls.slice(before).filter((c) => c.startsWith('writeBuffer '))).toHaveLength(2)
+  expect(residuals()).toHaveLength(0)
+  expect(await s.reading(frames[0]!, frames[1]!)).toHaveLength(POINTS)
+  expect(residuals().length).toBeGreaterThan(0)
+  expect(residuals().every((m) => m.destroyed)).toBe(true)
+  expect(stale).toEqual([])
+})
+
 it('starts the live scout with only the identity pipelines and can still measure luma stillness on request', async () => {
   const { g, calls } = recorder()
   const compiled = () => calls.filter((line) => line.startsWith('createComputePipelineAsync ')).map((line) => line.split(' ')[2])

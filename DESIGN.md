@@ -2456,8 +2456,20 @@ within the lighting pass. A 16 by 16 group needs 23 vertical sums on each
 row. Share the 23 by 23 block of clamped samples, keeping the vertical then
 horizontal tap order and rounding each product and sum. Bypass filtering
 on each whole axis. Finish the horizontal sum only for a pixel assigned to
-the shifted neighbour. Price this pass separately. For diagnostics, keep the
-separate row pass. A general warp still finishes both axes before lighting.
+the shifted neighbour or needed for the comparison below. Price this pass
+separately. For diagnostics, keep the separate row pass. A general warp
+still finishes both axes before lighting.
+
+When both translated neighbours are being checked immediately before a
+full-frame motion comparison for the same drawing, save four flags per
+neighbour in the space of the upcoming follow words. These say whether
+the shifted colour differs from the unshifted one by over twice the noise
+level, whether the motion residual exceeds the noise level, whether the
+sample lies outside and whether the stationary residual exceeds that
+level. Measure the stationary residual even at a zero motion residual.
+Only the tiled translation comparison can read them. Each pixel consumes
+its own flags before replacing them. A selected comparison, a proof from
+an earlier output or a missing neighbour does not supply these flags.
 
 The lead's interval comparison can use the same clamped samples.
 Locate its four by four neighbourhood after rounding the sampling

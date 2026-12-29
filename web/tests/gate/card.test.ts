@@ -1451,6 +1451,53 @@ describe('the card on a made-up device', () => {
     words[MOST + MASK.ghost] = 17
     expect((await c.batch([kept]))[0]!.doubtMost).toBe(17)
   })
+  it.for([false, true])('uses only the adjacent lighting passes for the second track (prior proof %s)', async (prior) => {
+    const { c, e, g, words } = await card(32, 123, measured(), false, false, true)
+    const tracks = [[6.875, -2.125], [-7.5, 2.5]].map(([dx, dy]) => {
+      const t = SHOT.tracks[0]!
+      return { ...t, matrices: t.matrices!.map((v, i) => {
+        const n = Math.floor(i / 9)
+        return i % 9 === 2 ? n * dx! : i % 9 === 5 ? n * dy! : v
+      }) }
+    })
+    const shot = { ...SHOT, tracks, carry: AUTO_CARRY }
+    const moved = { ...shot, lead: 1, tau: 0.01, curves: tracks.map(curveOf) }
+    const job = (t: number) => ({ shot, plan: planOf(moved, t), tau: moved.tau })
+    const lights: number[] = [], leads: number[] = []
+    const upload = g.device.queue.writeBuffer.bind(g.device.queue)
+    using writes = vi.spyOn(g.device.queue, 'writeBuffer').mockImplementation((...args) => {
+      const [b, at, data, , size] = args
+      if (!at && b.size === 2 * PIECES * 256 && data instanceof Uint32Array) {
+        for (let i = 0; i < size!; i += 64) {
+          // The proof records share the two layer indices with the pair pass.
+          // Only the lighting pass has no list of competing moves.
+          if (data[i + 7]! >= 4 && data[i + 8]! > 0 && data[i + 9] === 0 && data[i + 12] === 0 &&
+              (data[i + 11] === (5 | (4 << 8)) || data[i + 11] === (5 | (6 << 8)))) lights.push(data[i + 14]!)
+          if (data[i + 5] === 2 && data[i + 6] === frameAt(0, 2)) leads.push(data[i + 11]!)
+        }
+      }
+      return upload(...args)
+    })
+    try {
+      if (prior) {
+        report(words, 0, true, false, false)
+        fillHold(words, 0)
+        await c.batch([job(5.1)])
+      }
+      report(words, 0, true, true, true)
+      if (!prior) fillHold(words, 0)
+      await c.batch([job(5.4)])
+      expect(writes.mock.calls.filter(([b, at]) => b === c.follow && at === frameAt(0, 2) * 4)).toHaveLength(1)
+      expect(lights.length).toBeGreaterThanOrEqual(2 * Math.ceil(H / 123))
+      expect(leads.length).toBeGreaterThanOrEqual(Math.ceil(H / 123))
+      expect([...new Set(lights)]).toEqual([prior ? 0 : 1])
+      expect([...new Set(leads)]).toEqual([prior ? 0xffffffff : 1])
+    } finally {
+      c.destroy()
+      e.destroy()
+    }
+  })
+
   it.for([false, true])('shares fractional translations across eight tracks only in live checks (live %s)', async (live) => {
     const { c, words, calls } = await card(32, 123, measured(), false, false, live)
     const names = new Map([...ids(calls)].map(([name, id]) => [`  setPipeline #${id}`, name]))

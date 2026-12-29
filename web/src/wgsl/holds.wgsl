@@ -60,12 +60,24 @@ fn light(g: vec3u, l: u32, w: vec3u, shifted: bool) {
     if (shifted) { corners = tileCorners(b, base); }
     let rb = roughRange(sampledRange(0u, b, u.zero, corners), a);
     // A nonnegative residual cannot improve on zero. The test for a tie favours the lead.
+    let save = shifted && u.p0 != 0u;
     var rf = 0.0;
-    if (rb > 0.0) { rf = rough(pf, a); }
+    if (save || rb > 0.0) { rf = rough(pf, a); }
     let i = y * W + g.x;
     let ok = min(rb, rf) < u.thr4 && pb.inside && pf.inside;
     var nearer = a;
-    if (ok) {
+    if (save) {
+      let still = texC(x, i32(y));
+      let motion = shiftColumn(l, word(u.back + 2u) == 1u, u.zero);
+      if (ok) { nearer = select(motion, still, rf < rb); }
+      // One nibble per neighbour, read by gateFollowsShift before it
+      // overwrites this pixel. Each side covers the whole drawing.
+      let changed = amax3(abs(motion - still)) > u.thr2;
+      let info = select(0u, 1u, changed) | select(0u, 2u, rb > u.thr)
+        | select(0u, 4u, !pb.inside) | select(0u, 8u, rf > u.thr);
+      if (u.side == 0u) { hold[i] = info; }
+      else { hold[i] |= info << 4u; }
+    } else if (ok) {
       if (rf < rb) { nearer = texC(x, i32(y)); }
       else if (shifted) { nearer = shiftColumn(l, word(u.back + 2u) == 1u, u.zero); }
       else if (kindOf(u.back) == 0u) { nearer = shiftedColumn(u.back, g.x, y); }

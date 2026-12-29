@@ -15508,3 +15508,34 @@ The synthetic test places two clipped stripes across a band boundary,
 one with a held neighbour on the same track and one on another.
 Chromium and WebKit agreed with the full mask. Counting a held
 neighbour on either track as evidence for both lost the first tear.
+
+## Sharing motion and stationary samples between checks, 30 December 2026
+
+A proof immediately followed by a motion comparison can report the
+lead and stationary residuals, coordinate validity and colour change.
+Their four flags per side fit in the first byte of the follow word
+before the motion comparison writes it. No extra buffer or submission
+is needed. Finish both comparisons even where the lead residual is
+zero. Use the saved values only in the tiled translation path and
+only for this drawing. A hold plane carried between outputs supplies
+no such values.
+
+Compared with 39025646 on cg05-36, yn584 and ve02-1307, M6 Chromium
+159 spent a median 20.6% less GPU time on lighting shifts and the
+motion comparison together, with seven wins in nine pairs. The
+motion comparison itself saved 31.0%, nine wins. All 2964 paired
+output readings agreed. With the earlier changes to search, selection
+and tear checks included, a broader test against alpha.25 gave a
+median 2.1% less time for the whole worker on M6, 24 wins in 36 pairs
+on twelve buffered clips. All 13428 paired readings agreed. On the
+busy Radeon 890M the same combination gave a median 9.7% less worker
+time, seven wins in eight pairs on four clips. All 2786 paired readings
+agreed. These were paused, instrumented comparisons.
+
+Chromium and WebKit checked individual track flags, held pixels, masks
+and both lighting fields on partial bands with the lead last. Changing
+the side, dropping the zero-residual comparison, ignoring edges,
+substituting the stationary residual or losing the colour change all
+failed the checks. A separate trial skipping zero steps in the same
+shader found only 12 of 1710 track sides eligible across three clips,
+and no timing benefit.

@@ -39,7 +39,8 @@
 // offset in `follow` of this frame's or this output's records; interior: 0 < n < count - 1; holds: the tag of the plane
 // this output's carried reads (NONE: the reference reads no proof here, carried is all false); carry: the offset of the
 // lead's CARRY integers (NONE: decided per pixel by carry2, CARRY ** 2, the lead not separable); detail: the offset
-// (floats) in the detail ring, NONE when the mask pass has no detail to write
+// (floats) in the detail ring, NONE when the mask pass has no detail to write.
+// gateFollowsShift uses carry for the lead's saved comparison index, or NONE.
 struct Gate {
   y0: u32, rows: u32, at: u32, layerA: u32, layerB: u32, moving: u32, records: u32, before: u32,
   after: u32, interior: u32, holds: u32, carry: u32, detail: u32, selective: u32, carry2: f32, strictOnly: u32,
@@ -333,33 +334,53 @@ fn gateFollowsShift(@builtin(global_invocation_id) g: vec3u, @builtin(local_invo
   var held = 0u;
   for (var j = 0u; j < 2u; j++) {
     let layer = select(gate.before, gate.after, j == 1u);
-    followTile(layer, origin, l);
-    let id = followResidual(layer, fl(IDENT + x), fl(IDENT + W + y), a, true, origin);
-    let unshifted = shiftTile[(l / 16u + 3u) * 23u + l % 16u + 3u];
-    workgroupBarrier();
+    var unshifted: vec3f;
+    var changed = false;
+    var info = 0u;
+    if (gate.carry == NONE) {
+      followTile(layer, origin, l);
+      changed = followResidual(layer, fl(IDENT + x), fl(IDENT + W + y), a, true, origin) > tau;
+      unshifted = shiftTile[(l / 16u + 3u) * 23u + l % 16u + 3u];
+      workgroupBarrier();
+    } else if (g.y < gate.rows) {
+      info = follow[y * W + x] >> (4u * j);
+      changed = (info & 8u) != 0u;
+      unshifted = texel(layer, i32(x), i32(y));
+    }
     for (var s = 0u; s < gate.moving; s++) {
-      let o = gate.records + (j * gate.moving + s) * frameRecord();
-      let m = moveAt(o + 4u);
-      let base = origin + vec2i(m.baseX, m.baseY);
-      followTile(layer, base, l);
-      let value = followPixel(m, l);
-      if (g.y < gate.rows && m.wholeX == 0u) {
-        let pos = follow[o + 2u];
-        let ix = fl(pos + x);
-        let iy = fl(pos + W + y);
-        let bit = 1u << (4u * s);
-        if (ix < 0.0 || iy < 0.0) {
-          if (id > tau) { leaves[j] |= bit; }
-        } else if (distinguishes(value, unshifted, tau)) {
-          let off = followResidual(layer, ix, iy, a, true, base);
-          if (id > tau && off <= tau) { sure[j] |= bit; }
-          else {
-            deny |= bit;
-            if (id <= tau && off > tau) { held |= bit; }
-          }
+      var outside = false;
+      var tells = false;
+      var misses = false;
+      if (s == gate.carry) {
+        outside = (info & 4u) != 0u;
+        tells = (info & 1u) != 0u;
+        misses = (info & 2u) != 0u;
+      } else {
+        let o = gate.records + (j * gate.moving + s) * frameRecord();
+        let m = moveAt(o + 4u);
+        let base = origin + vec2i(m.baseX, m.baseY);
+        followTile(layer, base, l);
+        let value = followPixel(m, l);
+        if (g.y < gate.rows && m.wholeX == 0u) {
+          let pos = follow[o + 2u];
+          let ix = fl(pos + x);
+          let iy = fl(pos + W + y);
+          outside = ix < 0.0 || iy < 0.0;
+          tells = distinguishes(value, unshifted, tau);
+          if (!outside && tells) { misses = followResidual(layer, ix, iy, a, true, base) > tau; }
+        }
+        workgroupBarrier();
+      }
+      let bit = 1u << (4u * s);
+      if (outside) {
+        if (changed) { leaves[j] |= bit; }
+      } else if (tells) {
+        if (changed && !misses) { sure[j] |= bit; }
+        else {
+          deny |= bit;
+          if (!changed && misses) { held |= bit; }
         }
       }
-      workgroupBarrier();
     }
   }
   if (g.x >= W || g.y >= gate.rows) { return; }

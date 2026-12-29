@@ -159,6 +159,7 @@ it.for(POWERS)('shares samples across translation tracks on partial bands on %s'
     expect(uncaptured).toEqual([])
     expect(full.tracks).toBeGreaterThan(0)
     if (kind === 'many') expect(full.tracks! >>> 28).toBeGreaterThan(0)
+    expect(live.lighting).toEqual(full.lighting)
     expect(live.flags).toBe(full.flags)
     expect(live.mask).toBe(full.mask)
     expect(live.row).toEqual(full.row)

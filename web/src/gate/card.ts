@@ -834,7 +834,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     }))
     // All adjustments of one drawing can share a full set of follow words.
     // A selection depends on the adjusted picture, so it lasts just one output.
-    const selectPixels = opt.readingsOnly && T === 1 && moving[0] === lead
+    const leadIndex = moving.indexOf(lead)
+    const selectPixels = opt.readingsOnly && T === 1 && leadIndex === 0
     // Lighting diagnostics also inspect the full per-track follow words.
     const isolate = opt.readingsOnly && !opt.lighting
     let followed: MotionChecks = was?.shot === shot && was.base === base && was.tau === tau ? was.followed : 'none'
@@ -865,7 +866,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           && o.tau >= 0 && (o.plan.n === a || o.plan.n === b)) passes = 'empty'
       last = n
       const detail = drags && (!opt.readingsOnly || passes === 'empty')
-      return { kind, a, b, prepare, follows, followed, selective, strictOnly, isolate, passes, holds: before[k], detail, drag: callAt[k] }
+      // The two lighting passes may borrow the follow words only when this
+      // output is about to replace them for the same drawing.
+      const reuse = opt.readingsOnly && follows && !selective && leadIndex >= 0 && before[k]![0]?.plain.every(Boolean)
+      return { kind, a, b, prepare, follows, followed, selective, strictOnly, isolate, reuse, passes, holds: before[k], detail, drag: callAt[k] }
     })
     const all = unitsOf(work, [plain, T - plain], opt.readingsOnly)
     const count = batchOf(all, costs, room)
@@ -960,8 +964,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         }
         case 'holdsShift':
         case 'holdsLight': {
-          const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ y0: p.y0, rows: p.rows, at: layers(), back: lead0, front: IDENTITY_AT, side: s, slot: stamp, p1: res }), holdTable(), undefined, undefined, pr!.plan, e.sides.moved, undefined, e.sides.n]
+          const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ y0: p.y0, rows: p.rows, at: layers(), back: lead0, front: IDENTITY_AT, side: s, slot: stamp, p0: work[u.output]!.reuse ? 1 : 0, p1: res }), holdTable(), undefined, undefined, pr!.plan, e.sides.moved, undefined, e.sides.n]
           r[16] = e.sides.store
+          r[14] = buffer
           r[17] = results
           go(u.kind, r, W / 16, rows16)
           return
@@ -1180,7 +1185,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           const detail = drags && opt.readingsOnly && u.kind === 'masks' ? slotOf(o.k!) * W * DETAIL_ROWS : NONE
           // In live checks, only a possible tear needs the held neighbourhood.
           const selective = u.selective || (isolate && u.kind === 'stuck')
-          words.set([p.y0, p.rows, u.output * RESULT_WORDS, m.a, m.b, T, records, m.before, m.after, m.interior ? 1 : 0, reading[u.output]!, m.carry, detail, selective ? 1 : 0], k * ENTRY / 4)
+          const carry = u.kind === 'follows' ? (m.shareColumns && work[u.output]!.reuse ? leadIndex : NONE) : m.carry
+          words.set([p.y0, p.rows, u.output * RESULT_WORDS, m.a, m.b, T, records, m.before, m.after, m.interior ? 1 : 0, reading[u.output]!, carry, detail, selective ? 1 : 0], k * ENTRY / 4)
           floats[k * ENTRY / 4 + 14] = floor * floor
           words[k * ENTRY / 4 + 15] = u.strictOnly ? 1 : 0
           const name = 'gate' + u.kind[0]!.toUpperCase() + u.kind.slice(1) as keyof typeof pipes

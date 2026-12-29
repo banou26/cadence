@@ -489,9 +489,10 @@ export const diagonalChecks = async (power: Power, extra?: 'many' | 'hold' | 'co
       tracks.push(other)
     }
   }
+  if (extra === 'many') tracks.reverse()
   const shot = { tracks, count: track.frames, carry: AUTO_CARRY }
   const tau = 0.02
-  const plan = planOf({ ...shot, lead: 0, curves: tracks.map(curveOf), tau }, 1.4)
+  const plan = planOf({ ...shot, lead: tracks.indexOf(track), curves: tracks.map(curveOf), tau }, 1.4)
   const digest = async (b: GPUBuffer) => hex(await crypto.subtle.digest('SHA-256', await read(device, b)))
   const size = e.sides.n.size
   const field = async (lighting: GPUBuffer, side: number) => {
@@ -537,7 +538,7 @@ export const diagonalChecks = async (power: Power, extra?: 'many' | 'hold' | 'co
         const x = i % W, y = Math.floor(i / W)
         const k = Math.imul((x - n * 7) >> 2, 1936293) ^ Math.imul((y + n * 2) >> 2, 83473)
         rgba.fill(x > 900 && x < 980 && y > 500 && y < 520 ? 65535 : k & 32767, 4 * i, 4 * i + 3)
-        if (colour) {
+        if (colour || extra === 'many') {
           rgba[4 * i + 1] = x % 23 === 22 ? 65535 : 0
           rgba[4 * i + 2] = y % 23 === 22 ? 1 : (k >>> 10) & 65535
         }

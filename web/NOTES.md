@@ -14972,3 +14972,18 @@ picture. A large stream normally prefers the portable decoder.
 The times above apply to ordinary reads and exclude codec work.
 Every byte change in the odd-size tests was rejected, including
 the tails with one, two and three bytes.
+
+## Comparing retained packet overlaps, 29 December 2026
+
+Check the existing length, time and access fields, then compare
+each packet within its own view, four bytes at a time. DataView
+accepts an unaligned packet start. The last zero to three bytes
+still count. This check runs when restoring a buffered ending
+after a seek and has no work on a disjoint suffix.
+
+In a Node replay using two worker transfers and FFmpeg fragments,
+restoring a range with 48 matching packets took 0.448 ms of CPU
+time instead of 1.039 ms. With 240 matching packets it took
+1.705 ms instead of 4.192 ms. Seven packets saved about 0.09 ms.
+The comparison agreed on 124560 pairs of views and 384 changed
+packets. These times exclude video decoding.

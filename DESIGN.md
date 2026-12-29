@@ -1082,7 +1082,9 @@ or sooner if new input needs the space. The host must confirm the exact endpoint
 append joins the ranges and the run stops at the buffered end. The first group must start
 at a closed random access point. Overlapping packets must agree byte for byte in decode
 order, including timing, and presentation order must be continuous before any packet
-enters the active window. A failed check leaves the existing run untouched.
+enters the active window. Compare whole four-byte words within each packet's
+own view, then its remaining bytes. Neither packet needs an aligned start.
+A failed check leaves the existing run untouched.
 
 Validate an append before copying its compressed video. Pack contiguous
 samples together only within one group and one append. Keep potentially

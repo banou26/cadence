@@ -128,8 +128,15 @@ export const bufferedEnd = (s: Window, range: BufferedEnd): Sample[] => {
 }
 
 const samePacket = (a: Sample, b: Sample) => {
-  if (a.time !== b.time || a.key !== b.key || !!a.open !== !!b.open || a.data.length !== b.data.length) return false
-  for (let i = 0; i < a.data.length; i++) if (a.data[i] !== b.data[i]) return false
+  const x = a.data, y = b.data, bytes = x.byteLength
+  if (a.time !== b.time || a.key !== b.key || !!a.open !== !!b.open || bytes !== y.byteLength) return false
+  if (!bytes) return true
+  // A packet can start on any byte of its group's buffer.
+  const left = new DataView(x.buffer, x.byteOffset, bytes)
+  const right = new DataView(y.buffer, y.byteOffset, bytes)
+  let i = 0
+  for (; i + 4 <= bytes; i += 4) if (left.getUint32(i) !== right.getUint32(i)) return false
+  for (; i < bytes; i++) if (x[i] !== y[i]) return false
   return true
 }
 

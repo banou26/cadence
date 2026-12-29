@@ -80,6 +80,23 @@ describe('a final buffered range retained by the same source', () => {
     expect(packets.map((p) => p.data[0])).toEqual(Array.from({ length: 96 }, (_, i) => i))
   })
 
+  it('checks every byte of an unaligned overlapping packet, including a partial final word', () => {
+    for (let length = 1; length <= 11; length++) {
+      const s = windowOf(track, 0)
+      const live = new Uint8Array(length + 2).fill(1).subarray(1, length + 1).fill(255)
+      const saved = new Uint8Array(length + 3).fill(2).subarray(3).fill(255)
+      append(s, [{ ...sample(0, true), data: live }])
+      const end = [{ ...sample(0, true), data: saved }]
+      for (let i = 0; i < length; i++) {
+        saved[i] = 254
+        expect(appendEnd(s, end)).toBe(false)
+        expect(s.pending[0]!.data).toBe(live)
+        saved[i] = 255
+      }
+      expect(appendEnd(s, end)).toBe(true)
+    }
+  })
+
   it('checks the entire overlapping sequence, including reordered pictures', () => {
     const saved = bufferedEnd(tail(), range)
     const prefix = [...group(0, 24), ...group(24, 24)]

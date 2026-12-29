@@ -3016,7 +3016,7 @@ it('reports the active limit separately from Auto, including shots without frame
   expect(sent.filter((m) => m.type === 'shot').map((m) => m.converted)).toEqual([false, false])
 })
 
-const skippedMotion = (complete = true, scanning?: Promise<void>, pts = start.pts) => {
+const skippedMotion = (complete = true, scanning?: Promise<void>, pts = start.pts, decoderUrl?: string) => {
   const span = { frames: [0, 23] as [number, number], first: 0, outputs: 59 }
   const reason = 'layers are switched off: 2.91% of the frame moves on a track of its own over one moving track'
   const share = 0.0291
@@ -3034,7 +3034,7 @@ const skippedMotion = (complete = true, scanning?: Promise<void>, pts = start.pt
   const checked = { ...span, verdict: 'repeat', autoRefusal: reason, independentShare: share,
     tried: { tracks: [], lead: 0, tau: 0.02, readings: { tau: 5, outputs, changes: [] } } }
   mock.recheck.mockResolvedValue(checked)
-  const { handle, sent } = setup(pts)
+  const { handle, sent } = setup(pts, decoderUrl)
   const latest = () => sent.filter((m) => m.type === 'plans').at(-1)
   handle(clock(1, 0.1, false))
   handle(fragment(0, complete ? 24 : 73))
@@ -3042,8 +3042,8 @@ const skippedMotion = (complete = true, scanning?: Promise<void>, pts = start.pt
   return { deferred, checked, handle, sent, latest, reason }
 }
 
-it('checks buffered motion on a paused switch to Keep after scanning ends, without repeating the scan', async () => {
-  const { deferred, handle, sent, latest, reason } = skippedMotion()
+it.for([undefined, '/decoder.wasm'])('checks buffered motion on a paused switch to Keep after scanning ends, decoder URL %s', async (url) => {
+  const { deferred, handle, sent, latest, reason } = skippedMotion(true, undefined, start.pts, url)
   await vi.waitFor(() => expect(mock.destroyed).toHaveBeenCalledOnce())
   expect(latest()?.decisions[0]).toMatchObject({ converted: false, reason })
   handle({ ...clock(2, 0.1, false), mode: { independentPercent: 2.9 } })
@@ -3053,6 +3053,7 @@ it('checks buffered motion on a paused switch to Keep after scanning ends, witho
   await vi.waitFor(() => expect(latest()?.plans).toHaveLength(1))
   expect(mock.recheck.mock.calls[0]![2]).toBe(deferred)
   expect(mock.exact).toHaveBeenCalledOnce()
+  expect(mock.exact).toHaveBeenCalledWith(expect.anything(), false, !!url)
   expect(mock.destroyed).toHaveBeenCalledTimes(2)
   expect(mock.open).toHaveBeenCalledOnce()
   expect(mock.begin).not.toHaveBeenCalled()

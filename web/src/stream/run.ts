@@ -717,7 +717,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     if (!pending.length) return
     const g = scanning ?? await device()
     try {
-      const exact = !!scanning || (await exactOf(g)).exact
+      const exact = !!scanning || (await exactOf(g, false, !!decoderUrl)).exact
       for (const p of pending) {
         if (!valid(p)) continue
         const current = () => valid(p) && p.end > clock.time && (!clock.playing || p.start > clock.time || p.end - clock.time >= 1)

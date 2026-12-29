@@ -1138,8 +1138,9 @@ programs for the first scan. Keep the per-device limit of four compiles.
 Allocate the scan window only after the arithmetic and programs are ready.
 Leave the stillness, search and later checks until requested.
 
-When the host permits WebAssembly, the startup arithmetic check can
-compare the 32400 affine grid cells in a small embedded module. Check
+When the host permits WebAssembly, the device check can compare the
+32400 affine grid cells in a small embedded module. This applies to
+both scan startup and a new device for a buffered recheck. Check
 both positions and the inside flag for every cell. Return disagreement
 indices in the already consumed part of the private comparison buffer.
 Recheck each with the original near-tie rule. If the module is unavailable

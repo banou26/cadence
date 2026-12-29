@@ -1822,6 +1822,14 @@ For each projected coordinate, division by exactly one may return
 the numerator directly above an absolute value of 1e-20. Keep the
 full division close to zero and for every other denominator.
 
+The initial motion search reads eight partial sums together and adds
+them in order. Scale the lower triangle of its damped matrix, first by
+row and then by column. Factor one column at a time. Every row updates
+its right side with the previous column's answer before the diagonal
+lane solves the new one. Finish the other entries of that column
+alongside it. In back substitution, subtract later terms in increasing
+index order.
+
 For the final track update, use the actual sampled point count to
 locate the empty trailing blocks. Add zero until both words of the
 sum remain unchanged. Use the common scale and equal diagonal entries

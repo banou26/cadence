@@ -14146,3 +14146,14 @@ improved in 186 of 186 paired trials on the Radeon 890M and 114 of 114
 on the M6, by 58% and 43% at the median. On the Radeon the complete
 alignment improved by 4.0% on the GPU and 1.3% in elapsed time across
 297 pairs. All 1425920 words from the 27 cases agreed.
+
+## Initial motion solve, 29 December 2026
+
+In the initial search the lower Cholesky triangle and the right side
+can advance together, keeping the same subtraction order in each row.
+Across six workloads this saved a median 57% of the solve on the M6
+(186 pairs) and 60% on the Radeon 890M (114 pairs). The complete search
+on the Radeon took 3.6% less time at the median, faster in 17 of 29
+trials. Including warm-ups, the candidate grids agreed in all 34927200
+words. The GPU tests cover the first eight-block read and a final
+partial read, both models and the two scaling orders.

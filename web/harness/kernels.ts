@@ -712,10 +712,10 @@ const alignWords = async (g: Gpu, plant?: Plant) => {
       run(device, list)
       compare(out, `brightness ${model}`, await readAll(device, jobsB, jobs.byteLength), jobs)
     }
-    // the solve alone: 512 jobs of made-up sums a model, 3 blocks; then 512 whose diagonals are 2^20 or more apart (K2)
-    for (const wide of [false, true]) {
+    // Three blocks with ordinary then widely separated diagonals. Exercise a full group of eight and a one-block tail.
+    for (const [blocks, count, wide] of [[3, 512, false], [3, 512, true], [8, 8, false], [9, 8, false]] as const) {
+      const shape = blocks === 3 ? (wide ? 'wide ' : '') : `${blocks} blocks `
       for (const model of ['translation', 'similarity'] as const) {
-        const count = 512, blocks = 3
         const c = callOf('H', model, 0, true, count, blocks)
         const partial = solveInputs(next, c.model, count, blocks, wide)
         const jobs = Float32Array.from(Array.from({ length: count }, (_, j) => jobNear(next, model === 'similarity', j % 12)).flat())
@@ -731,7 +731,7 @@ const alignWords = async (g: Gpu, plant?: Plant) => {
           for (let repeat = 0; repeat < repeats; repeat++) {
             if (repeat) device.queue.writeBuffer(jobsB, 0, jobs)
             run(device, [[solveP, [u, itB, undefined, undefined, undefined, undefined, jobsB, partialB], count]])
-            compare(out, `solve ${wide ? 'wide ' : ''}${model} ${it}`, await readAll(device, jobsB, jobs.byteLength), expected)
+            compare(out, `solve ${shape}${model} ${it}`, await readAll(device, jobsB, jobs.byteLength), expected)
           }
           jobs.set(expected)
         }

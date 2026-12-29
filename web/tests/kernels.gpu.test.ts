@@ -88,7 +88,7 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'align-fused': { kernel: 'align', file: 'align.wgsl', from: 'padd(pmul(padd(pmul(-0.75, x, z), 3.75, z), x, z), -6.0, z)', to: 'fma(padd(pmul(-0.75, x, z), 3.75, z), x, -6.0)' },
   'align-unpinned': { kernel: 'align', file: 'align.wgsl', from: 'padd(pmul(padd(pmul(-0.75, x, z), 3.75, z), x, z), -6.0, z)', to: '(padd(pmul(-0.75, x, z), 3.75, z) * x - 6.0)' },
   'align-quotient': { kernel: 'align', file: 'align.wgsl', from: 'divCR(select(0.0, 1.0, valid), pmul(g, g, z), z)', to: '(select(0.0, 1.0, valid) / pmul(g, g, z))' },
-  'align-root': { kernel: 'align', file: 'align.wgsl', from: 'd[a] = divCR(1.0, pinSqrt(hs[a][a], z), z);', to: 'd[a] = divCR(1.0, sqrt(hs[a][a]), z);' },
+  'align-root': { kernel: 'align', file: 'align.wgsl', from: 'divCR(1.0, pinSqrt(diag, z), z)', to: 'divCR(1.0, sqrt(diag), z)' },
   'align-raw-brightness': {
     kernel: 'align', file: 'align.wgsl',
     from: 'padd(job.six1.z, brightness, z)', to: 'padd(job.six1.z, select(brightness, step[4], iter.it == 1u), z)',
@@ -97,13 +97,16 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
     kernel: 'align', file: 'align.wgsl',
     from: 'padd(job.six1.z, third, z)', to: 'padd(job.six1.z, select(third, step[2], iter.it == 1u), z)',
   },
-  'align-solve-quotient': { kernel: 'align', file: 'align.wgsl', from: 'hs[a][c] = divCR(v, l, z);', to: 'hs[a][c] = v / l;' },
+  'align-solve-quotient': { kernel: 'align', file: 'align.wgsl', from: 'divCR(select(v, rhs[a], a == c), hs[c][c], z)', to: 'select(v, rhs[a], a == c) / hs[c][c]' },
   'align-mean': { kernel: 'align', file: 'align.wgsl', from: 'mean = divOdd(mean, m);', to: 'mean = mean / f32(m);' },
   // (pin1 step 5, step 4's review K2) a deterministic quotient that is not the exact one: seen only by the solves whose
   // diagonals are 2^20 or more apart (the damping 1e-6 of the mean is then of the small diagonal's size)
   'align-mean-divn': { kernel: 'align', file: 'align.wgsl', from: 'mean = divOdd(mean, m);', to: 'mean = divN(mean, wholeP(m, z), z);' },
   'align-order': { kernel: 'align', file: 'align.wgsl', from: 'return padd(padd(padd(q.x, q.y, z), q.z, z), q.w, z);', to: 'return padd(padd(q.x, q.y, z), padd(q.z, q.w, z), z);' },
-  'align-blocks': { kernel: 'align', file: 'align.wgsl', from: 's = padd(s, partial[(j * call.blocks + b) * 20u + li], z);', to: 's = padd(s, partial[(j * call.blocks + call.blocks - 1u - b) * 20u + li], z);' },
+  'align-blocks': { kernel: 'align', file: 'align.wgsl', from: 's = padd(s, partial[(j * call.blocks + b) * 20u + li], z);', to: 's = padd(s, partial[(j * call.blocks + call.blocks - 1u - b + call.blocks / 8u * 8u) * 20u + li], z);' },
+  'align-eight': { kernel: 'align', file: 'align.wgsl', from: 's = padd(s, value2, z);\n      s = padd(s, value3, z);', to: 's = padd(s, value3, z);\n      s = padd(s, value2, z);' },
+  'align-forward': { kernel: 'align', file: 'align.wgsl', from: 'hs[a][c - 1u], rhs[c - 1u]', to: 'hs[a][c - 1u], rhs[a]' },
+  'align-scale-order': { kernel: 'align', file: 'align.wgsl', from: 'pmul(pmul(value, scales[row], z), scales[col], z)', to: 'pmul(pmul(value, scales[col], z), scales[row], z)' },
   'normal-fused': { kernel: 'normal', file: 'normal.wgsl', from: '(*s)[4] = pin4((*s)[4] + pin4(vec4f(b, c, d, w) * vec4f(r), z), z);', to: '(*s)[4] = pin4(fma(vec4f(b, c, d, w), vec4f(r), (*s)[4]), z);' },
   'normal-order': {
     kernel: 'normal', file: 'normal.wgsl',
@@ -227,6 +230,7 @@ onBoth('the pinned kernels\' words', (power) => {
     }
     if (kernel === 'align') {
       for (const model of ['translation', 'similarity']) {
+        for (const blocks of [8, 9]) expect(r.stages[`solve ${blocks} blocks ${model} 5`]).toMatchObject({ words: 8 * 8, apart: 0 })
         expect(r.stages[`brightness ${model}`]).toMatchObject({ words: 8, apart: 0 })
         const repeats = r.info.vendor === 'apple' ? 512 : 1
         expect(r.stages[`solve wide ${model} 0`]?.words).toBe(512 * 8 * repeats)

@@ -167,85 +167,111 @@ fn sums(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   writeNormal(mine, li, (wg.y * call.blocks + wg.x + iter.first) * 20u, z);
 }
 
-// a workgroup a job: each of 20 invocations adds one sum over the blocks in order, then the first solves
+// Upper triangle packed by row. Each diagonal starts its own row.
+fn diagonalAt(i: u32, m: u32) -> u32 { return i * (2u * m - i + 1u) / 2u; }
+
 var<workgroup> totals: array<f32, 20>;
+var<workgroup> hs: array<array<f32, 5>, 5>;
+var<workgroup> scales: array<f32, 5>;
+var<workgroup> rhs: array<f32, 5>;
 
 @compute @workgroup_size(32)
 fn solve(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let j = wg.x;
   let z = call.zero;
+  // Read eight partials at once but sum in block order.
   if (li < 20u) {
     var s = z;
-    for (var b = 0u; b < call.blocks; b++) { s = padd(s, partial[(j * call.blocks + b) * 20u + li], z); }
+    var b = 0u;
+    while (b + 8u <= call.blocks) {
+      let at = (j * call.blocks + b) * 20u + li;
+      let value0 = partial[at];
+      let value1 = partial[at + 20u];
+      let value2 = partial[at + 40u];
+      let value3 = partial[at + 60u];
+      let value4 = partial[at + 80u];
+      let value5 = partial[at + 100u];
+      let value6 = partial[at + 120u];
+      let value7 = partial[at + 140u];
+      s = padd(s, value0, z);
+      s = padd(s, value1, z);
+      s = padd(s, value2, z);
+      s = padd(s, value3, z);
+      s = padd(s, value4, z);
+      s = padd(s, value5, z);
+      s = padd(s, value6, z);
+      s = padd(s, value7, z);
+      b += 8u;
+    }
+    for (; b < call.blocks; b++) { s = padd(s, partial[(j * call.blocks + b) * 20u + li], z); }
     totals[li] = s;
   }
   workgroupBarrier();
-  if (li != 0u) { return; }
   let m = select(3u, 5u, call.model == 1u);
-  var t: array<f32, 20>;
-  for (var k = 0u; k < 20u; k++) { t[k] = totals[k]; }
-  // the symmetric matrix from its upper triangle, row by row
-  var hs: array<array<f32, 5>, 5>;
-  var k = 0u;
-  for (var a = 0u; a < m; a++) {
-    for (var c = a; c < m; c++) {
-      hs[a][c] = t[k];
-      hs[c][a] = t[k];
-      k++;
+  if (li < m) {
+    var mean = z;
+    for (var a = 0u; a < m; a++) {
+      mean = padd(mean, totals[diagonalAt(a, m)], z);
     }
+    mean = divOdd(mean, m);
+    let add = padd(pmul(call.damp, mean, z), call.tiny, z);
+    let diag = padd(totals[diagonalAt(li, m)], add, z);
+    hs[li][li] = diag;
+    let scale = divCR(1.0, pinSqrt(diag, z), z);
+    scales[li] = scale;
+    rhs[li] = pmul(totals[15u + li], scale, z);
   }
-  var mean = z;
-  for (var a = 0u; a < m; a++) { mean = padd(mean, hs[a][a], z); }
-  mean = divOdd(mean, m);
-  let add = padd(pmul(call.damp, mean, z), call.tiny, z);
-  var d: array<f32, 5>;
-  var g: array<f32, 5>;
-  for (var a = 0u; a < m; a++) {
-    hs[a][a] = padd(hs[a][a], add, z);
-    d[a] = divCR(1.0, pinSqrt(hs[a][a], z), z);
-    g[a] = pmul(t[15u + a], d[a], z);
+  workgroupBarrier();
+  // Only the lower half is read. Preserve both multiplications in row then column order.
+  let row = li / 5u;
+  let col = li % 5u;
+  if (row < m && col <= row) {
+    let k = diagonalAt(col, m) + row - col;
+    var value = totals[k];
+    if (row == col) { value = hs[row][col]; }
+    hs[row][col] = pmul(pmul(value, scales[row], z), scales[col], z);
   }
-  for (var a = 0u; a < m; a++) {
-    for (var c = 0u; c < m; c++) { hs[a][c] = pmul(pmul(hs[a][c], d[a], z), d[c], z); }
-  }
-  // Cholesky: hs = L L^T, L in place in the lower triangle
+  workgroupBarrier();
+  // Factor one column. Each row also subtracts the last solved term of its right side.
+  // The pivot lane divides that side while the other rows divide the new column.
   for (var c = 0u; c < m; c++) {
-    var s = hs[c][c];
-    for (var e = 0u; e < c; e++) { s = padd(s, -pmul(hs[c][e], hs[c][e], z), z); }
-    let l = pinSqrt(max(s, 1e-30), z);
-    hs[c][c] = l;
-    for (var a = c + 1u; a < m; a++) {
-      var v = hs[a][c];
+    var v = z;
+    let a = li;
+    if (a >= c && a < m) {
+      if (c > 0u) { rhs[a] = padd(rhs[a], -pmul(hs[a][c - 1u], rhs[c - 1u], z), z); }
+      v = hs[a][c];
       for (var e = 0u; e < c; e++) { v = padd(v, -pmul(hs[a][e], hs[c][e], z), z); }
-      hs[a][c] = divCR(v, l, z);
+      if (a == c) { hs[c][c] = pinSqrt(max(v, 1e-30), z); }
     }
+    workgroupBarrier();
+    if (a >= c && a < m) {
+      let q = divCR(select(v, rhs[a], a == c), hs[c][c], z);
+      if (a == c) { rhs[c] = q; } else { hs[a][c] = q; }
+    }
+    workgroupBarrier();
   }
-  var y: array<f32, 5>;
-  for (var a = 0u; a < m; a++) {
-    var v = g[a];
-    for (var e = 0u; e < a; e++) { v = padd(v, -pmul(hs[a][e], y[e], z), z); }
-    y[a] = divCR(v, hs[a][a], z);
-  }
+  // Back substitution must subtract the later coefficients in ascending order.
+  if (li != 0u) { return; }
   var step: array<f32, 5>;
   // A variable trip count could leave the final x correction unwritten on Metal.
   for (var ai = 0u; ai < 5u; ai++) {
     let a = 4u - ai;
     if (a >= m) { continue; }
-    var v = y[a];
+    var v = rhs[a];
     for (var e = a + 1u; e < m; e++) { v = padd(v, -pmul(hs[e][a], step[e], z), z); }
     step[a] = divCR(v, hs[a][a], z);
   }
   // Keep the triangular solution intact. On Apple an in-place loop could
   // use the unscaled last coefficient as the brightness correction.
-  let dx = -pmul(step[0], d[0], z);
-  let dy = -pmul(step[1], d[1], z);
-  let third = -pmul(step[2], d[2], z);
+  let dx = -pmul(step[0], scales[0], z);
+  let dy = -pmul(step[1], scales[1], z);
+  let third = -pmul(step[2], scales[2], z);
   var job = current(j);
   let q0 = pmul(dx, call.invS, z);
   let q1 = pmul(dy, call.invS, z);
   if (call.model == 1u) {
-    let rotation = -pmul(step[3], d[3], z);
-    let brightness = -pmul(step[4], d[4], z);
+    let rotation = -pmul(step[3], scales[3], z);
+    let brightness = -pmul(step[4], scales[4], z);
     let e = padd(1.0, pmul(third, call.invS, z), z);
     let r = pmul(rotation, call.invS, z);
     let a = job.six0.x; let b = job.six0.y; let tx = job.six0.z; let c = job.six0.w; let dd = job.six1.x; let ty = job.six1.y;

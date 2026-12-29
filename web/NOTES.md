@@ -14361,3 +14361,17 @@ seconds with 17.017 through 58.559 retained. The 996 packets took
 the previous release as well. When either end used alpha.20 it took
 996 buffers. With each pairing, Chromium 159 and WebKit 26.5 showed
 149 of the 150 planned pictures with no dropped video frames.
+
+## Exact displacement ranks on the host, 29 December 2026
+
+For translations count runs of equal squares weighted by their lengths.
+For zooms merge the two sides of the smallest square. If the order
+breaks, sort again. Compare each rank using the original sum of squared
+displacements. A first visible pixel that reaches the bound suffices for
+a yes or no test. The remaining visible rectangle is still checked on a miss.
+
+Replay the 330 tables and 702 rectangle tests recorded for an 83-frame
+clip. Across 17 pairs on the Linux laptop, Chromium 151 took 48.17 to
+6.66 ms per replay, WebKit 26.5 took 49.62 to 12.44 ms and Firefox
+153 took 33.52 to 9.70 ms. All 990000 ranks and every rectangle answer
+agreed. These are host times under load, separate from GPU work.

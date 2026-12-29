@@ -42,6 +42,7 @@ export const farAt = (a: Matrix, x: number, y: number, bound = REACH * REACH) =>
 export const reaches = (a: Matrix, [x0, x1, y0, y1]: Rect, bound: number) => {
   if (!separable(a)) throw new Error('reaches needs a separable reading')
   if (x0 === x1 || y0 === y1) return false
+  if (farAt(a, x0, y0, bound)) return true
   let mostX = 0
   for (let x = x0; x < x1; x++) {
     const dx = sxOf(a, x) - x
@@ -98,6 +99,69 @@ const firstOf = (sorted: Float64Array, bound: number, extra = 0) => {
   return lo
 }
 
+// A translation often has long runs of exactly equal squares. Count each
+// run with its full length, including when a square recurs later.
+// Limit the pairwise comparisons before switching to sorted ranks.
+const rankRuns = (a: Matrix, cols: Uint32Array) => {
+  if (a[0] !== 1 || a[4] !== 1 || a[8] !== 1 || !Number.isFinite(a[2])) return
+  const starts: number[] = [], squares: number[] = []
+  let previous = Number.NaN
+  for (let x = 0; x < cols.length; x++) {
+    const d = sxOf(a, x) - x
+    const square = d * d
+    if (square === previous) continue
+    if (squares.length === 32) return
+    starts.push(x)
+    squares.push(square)
+    previous = square
+  }
+  starts.push(cols.length)
+  const below = (bound: number, extra: number) => {
+    let count = 0
+    for (let i = 0; i < squares.length; i++) {
+      if (!(squares[i]! + extra >= bound)) count += starts[i + 1]! - starts[i]!
+    }
+    return count
+  }
+  for (let i = 0; i < squares.length; i++) cols.fill(below(squares[i]!, 0), starts[i], starts[i + 1])
+  return below
+}
+
+// A zoom's squared displacements usually increase to both sides
+// of their minimum. Merge those sides and verify the order, since
+// rounding can introduce an extra turn.
+const mergeSides = (dx: Float64Array, centre: number, cols: Uint32Array) => {
+  const sorted = new Float64Array(dx.length)
+  let left = centre - 1, right = centre, rank = 0, previous = -1
+  for (let i = 0; i < dx.length; i++) {
+    const x = left < 0 || (right < dx.length && dx[right]! <= dx[left]!) ? right++ : left--
+    const value = dx[x]!
+    if (!(value >= previous)) return
+    if (value !== previous) rank = i
+    sorted[i] = value
+    previous = value
+    cols[x] = rank
+  }
+  return sorted
+}
+
+const rankSorted = (a: Matrix, cols: Uint32Array) => {
+  const w = cols.length
+  const dx = new Float64Array(w)
+  let centre = 0
+  for (let x = 0; x < w; x++) {
+    const d = sxOf(a, x) - x
+    dx[x] = d * d
+    if (dx[x]! < dx[centre]!) centre = x
+  }
+  let sorted = mergeSides(dx, centre, cols)
+  if (!sorted) {
+    sorted = dx.slice().sort()
+    for (let x = 0; x < w; x++) cols[x] = x > 0 && dx[x] === dx[x - 1] ? cols[x - 1]! : firstOf(sorted, dx[x]!)
+  }
+  return (bound: number, extra: number) => firstOf(sorted, bound, extra)
+}
+
 /** `farOf` of every pixel under a separable `a`, as integers the card compares: a column's square depends on the column
  * alone and a row's on the row, so `far` is the double sum of the two reaching `bound` (REACH ** 2; evaluate.carried's
  * CARRY ** 2). The card cannot add doubles, so `cols[x]` counts the columns whose square is under column x's and
@@ -106,19 +170,12 @@ const firstOf = (sorted: Float64Array, bound: number, extra = 0) => {
  * others not (`farAt` of each pixel, by the tests). */
 export const farOf = (a: Matrix, [h, w]: [number, number] = [H, W], bound = REACH * REACH) => {
   if (!separable(a)) throw new Error('far: the integers are for a separable move')
-  const dx = new Float64Array(w)
-  for (let x = 0; x < w; x++) {
-    const d = sxOf(a, x) - x
-    dx[x] = d * d
-  }
-  const sorted = dx.slice().sort()
   const cols = new Uint32Array(w), rows = new Uint32Array(h)
-  // Even a translation can round differently at adjacent pixels. Reuse only exact ties.
-  for (let x = 0; x < w; x++) cols[x] = x > 0 && dx[x] === dx[x - 1] ? cols[x - 1]! : firstOf(sorted, dx[x]!)
+  const below = rankRuns(a, cols) ?? rankSorted(a, cols)
   let previous = Number.NaN
   for (let y = 0; y < h; y++) {
     const d = syOf(a, y) - y
-    rows[y] = d === previous ? rows[y - 1]! : firstOf(sorted, bound, d * d)
+    rows[y] = d === previous ? rows[y - 1]! : below(bound, d * d)
     previous = d
   }
   return { cols, rows }

@@ -59,6 +59,10 @@ describe('the CARRY test (evaluate.carried\'s out.any(), ev:426-427)', () => {
       expect(answers).toEqual([true, false, true])
       expect(sort).not.toHaveBeenCalled()
       expect(carryWords(T(3, 0))).toHaveLength(W + H)
+      expect(carryWords(Z(1.002, -0.5, 0))).toHaveLength(W + H)
+      expect(sort).not.toHaveBeenCalled()
+      // A displacement this large rounds adjacent columns in opposite directions.
+      expect(carryWords(T(2 ** 53, 0))).toHaveLength(W + H)
       expect(sort).toHaveBeenCalledOnce()
     } finally {
       sort.mockRestore()

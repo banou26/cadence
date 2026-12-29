@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import type { Matrix, Track } from '../../src/record/track.ts'
 import type { Mask, StuckIn } from './follows-model.ts'
 
-import { belowReach, carryAt, farAt, farOf, FRAME_RECORD, frameAt, frameWords, HOLDS, IDENT, movingOf, OUTPUT_RECORD, outputAt, outputWords, REACH, RECORD, SLOTS, stepOf, TAG, wordsOf } from '../../src/gate/follows.ts'
+import { belowReach, carryAt, farAt, farOf, FRAME_RECORD, frameAt, frameWords, HOLDS, IDENT, movingOf, OUTPUT_RECORD, outputAt, outputWords, REACH, reaches, RECORD, SLOTS, stepOf, TAG, wordsOf } from '../../src/gate/follows.ts'
 import { f32, H, unnormalized, W } from '../../src/host.ts'
 import { NEAR32, planOf, rectOf } from '../../src/render/host.ts'
 import { curveOf, readingOf } from '../../src/record/track.ts'
@@ -35,6 +35,14 @@ describe('ruling out displacement before the pixel checks', () => {
     expect(farAt(inside, W - 1, 0)).toBe(false)
     expect(farAt(inside, 256, 0)).toBe(true)
     expect(belowReach(inside)).toBe(false)
+  })
+
+  it('can accept the first visible centre and still checks the interior when that centre misses', () => {
+    const zoom = S(1.5, -2, -2)
+    expect(reaches(zoom, [0, 5, 4, 5], 4)).toBe(true)
+    expect(reaches(zoom, [1, 5, 4, 5], 4)).toBe(false)
+    expect(reaches(zoom, [0, 0, 4, 5], 4)).toBe(false)
+    expect(reaches(T(Math.sqrt(3), 1), [0, W, 0, 1], 4)).toBe(true)
   })
 
   it('reserves a margin for nonseparable readings, including perspective and invalid inputs', () => {
@@ -125,6 +133,38 @@ describe('far (ev:381-382): REACH px or more, decided in doubles as the referenc
         const rows = Uint32Array.from({ length: h }, (_, y) => dx.filter((_, x) => !farAt(a, x, y, bound)).length)
         expect(farOf(a, size, bound)).toEqual({ cols, rows })
       }
+    }
+  })
+
+  it('weights repeated squares by the full run and keeps exact ranks when every other column rounds differently', () => {
+    const w = W
+    for (const dx of [Math.SQRT2, 2 - 1e-13, 2 ** 53]) {
+      const move = T(dx, 1)
+      const squares = Array.from({ length: w }, (_, x) => (x + dx - x) ** 2)
+      const bound = dx ** 2 + 1
+      const { cols, rows } = farOf(move, [3, w], bound)
+      const ranks = new Map<number, number>()
+      for (const square of new Set(squares)) ranks.set(square, squares.filter((v) => v < square).length)
+      expect(cols).toEqual(Uint32Array.from(squares, (v) => ranks.get(v)!))
+      expect([...rows]).toEqual(Array(3).fill(squares.filter((v) => v + 1 < bound).length))
+    }
+  })
+
+  it('adds the row square before comparing even when subtracting it would give a different count', () => {
+    const bound = 2 ** 54 + 4
+    const row = 2 ** 54
+    expect(1.5 ** 2 + row).toBe(bound)
+    expect(1.5 ** 2).toBeLessThan(bound - row)
+    expect(farOf(T(1.5, 2 ** 27), [1, 64], bound).rows[0]).toBe(0)
+  })
+
+  it('gives equal ranks to both sides of a zoom, including a tied minimum', () => {
+    for (const centre of [0, 15, 15.5, 31]) {
+      const move = S(1.5, -centre / 2, 0)
+      const values = Array.from({ length: 32 }, (_, x) => (x - centre) ** 2 / 4)
+      const { cols, rows } = farOf(move, [5, 32], 4)
+      expect([...cols]).toEqual(values.map((v) => values.filter((u) => u < v).length))
+      expect([...rows]).toEqual(Array.from({ length: 5 }, (_, y) => values.filter((u) => u + y * y / 4 < 4).length))
     }
   })
 

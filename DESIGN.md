@@ -2305,8 +2305,13 @@ coverage checks. Diagnostic requests for the comparison masks still run all pass
 
 For a separable transform, the visible columns and rows form a rectangle. Its greatest
 squared displacement equals the greatest squared column displacement plus the greatest
-squared row displacement. A yes/no carried-motion check may stop at the first row that
-reaches the bound with the greatest column. Per-pixel masks still use the full comparison.
+squared row displacement. A yes/no carried-motion check can stop at the first visible
+centre if it already reaches the bound. Otherwise compare each row with the greatest
+column. For a translation, count each run of identical squared column displacements
+with its full length. Keep the sum of the column and row squares in double precision.
+For a zoom or more than 32 runs, merge both sides of the smallest square
+in increasing order. Give equal values the same rank. If rounding breaks
+that order, sort the full list and replace all partial ranks.
 An unpacked gate validates all offered output indices and history but only plans the first.
 If only part of an offer fits, the same immutable shot and output plan can reuse
 the displacement tests when offered again. Which passes to run still depends on

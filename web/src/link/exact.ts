@@ -58,31 +58,33 @@ export const offOf = (pairs: Float32Array, words: Float32Array, places: Float32A
   const n = pairs.length / 3
   for (let i = 0; i < n; i++) {
     const a = pairs[3 * i]!, b = pairs[3 * i + 1]!, p = pairs[3 * i + 2]!
-    const [sh, sl, ph, pl, qh, ql, rem] = Array.from(words.subarray(8 * i, 8 * i + 7))
-    if (sh! + sl! !== a + b) off.push(`a sum (${a} + ${b})`)
-    if (ph! + pl! !== a * b) off.push(`a product (${a} x ${b})`)
-    const quotient = qh! + ql!
+    const j = 8 * i
+    if (words[j]! + words[j + 1]! !== a + b) off.push(`a sum (${a} + ${b})`)
+    if (words[j + 2]! + words[j + 3]! !== a * b) off.push(`a product (${a} x ${b})`)
+    const quotient = words[j + 4]! + words[j + 5]!
     if (!Number.isFinite(quotient) || Math.abs(quotient - a / b) > 2 ** -44 * Math.abs(a / b)) off.push(`a quotient (${a} / ${b})`)
-    if (rem !== a * b - p) off.push(`a fused multiply-add (${a} x ${b})`)
+    if (words[j + 6] !== a * b - p) off.push(`a fused multiply-add (${a} x ${b})`)
   }
   // tracks._sample's places, exact doubles rounded as torch rounds (out/agents/link1/browser.md "Places")
   const w = 240, h = 135
+  const place = (g: number, size: number) => Math.min(Math.max(f32(f32(f32(g + 1) / 2) * (size - 1)), 0), size - 1)
+  // a grid value within a double-float's rounding (2^-44 relative) of the middle of two f32 values may round either
+  // way on an exact card (link1's near tie, shot 42's carry 15 cell 7256): there the place of either is taken, and no
+  // other (link3: any value was)
+  const other = (g: number, f: number) => (g > f ? nextUp(f) : -nextUp(-f))
+  const tie = (g: number, f: number) => Math.abs(g - (f + other(g, f)) / 2) <= 2 ** -44 * Math.abs(g)
+  const ok = (got: number, g: number, size: number) => {
+    const f = f32(g)
+    return got === place(f, size) || (tie(g, f) && got === place(other(g, f), size))
+  }
   let cells = 0
   for (let c = 0; c < CELLS; c++) {
     const x = c % w, y = Math.floor(c / w)
     const d = ((m[6]! * x) + (m[7]! * y)) + m[8]!
     const sx = (((m[0]! * x) + (m[1]! * y)) + m[2]!) / d, sy = (((m[3]! * x) + (m[4]! * y)) + m[5]!) / d
-    const gx = f32(((sx * 2) / (w - 1)) - 1), gy = f32(((sy * 2) / (h - 1)) - 1)
-    const place = (g: number, size: number) => Math.min(Math.max(f32(f32(f32(g + 1) / 2) * (size - 1)), 0), size - 1)
     const inside = sx >= 0 && sx <= w - 1 && sy >= 0 && sy <= h - 1 ? 1 : 0
-    // a grid value within a double-float's rounding (2^-44 relative) of the middle of two f32 values may round either
-    // way on an exact card (link1's near tie, shot 42's carry 15 cell 7256): there the place of either is taken, and no
-    // other (link3: any value was)
-    const other = (g: number, f: number) => (g > f ? nextUp(f) : -nextUp(-f))
-    const tie = (g: number, f: number) => Math.abs(g - (f + other(g, f)) / 2) <= 2 ** -44 * Math.abs(g)
-    const ok = (got: number, g: number, f: number, size: number) => got === place(f, size) || (tie(g, f) && got === place(other(g, f), size))
     const gxd = ((sx * 2) / (w - 1)) - 1, gyd = ((sy * 2) / (h - 1)) - 1
-    if (places[3 * c + 2] !== inside || !ok(places[3 * c]!, gxd, gx, w) || !ok(places[3 * c + 1]!, gyd, gy, h)) cells++
+    if (places[3 * c + 2] !== inside || !ok(places[3 * c]!, gxd, w) || !ok(places[3 * c + 1]!, gyd, h)) cells++
   }
   if (cells) off.push(`${cells} places of ${CELLS}`)
   return off

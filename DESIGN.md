@@ -3459,6 +3459,9 @@ remain available in the input window for seeks, display and later checks.
 The background decoders prepare two key frame groups while the scan checks a shot. Each holds only a few finished
 pictures, 16 at 1080p in 10 bits, and groups are often longer. So the second decoder waits most of the time. For as long
 as the current shot leaves the window room, lend each decoder up to 32 more of its buffers, or 192 MiB of larger ones.
+Lend only enough beyond its own slots to hold the entire requested group.
+A preceding group needed for decoding contributes no output pictures. Count
+existing loans first, including any retained by a worker between jobs.
 As the room runs out, a decoder pays one back with each picture that the window keeps without a buffer in exchange.
 Another decoder's loan takes no picture from the shot being read: until that decoder is read in turn, the total can
 stand at most one loan over the window's limit. Nothing else may go beyond it, neither finished buffers kept for reuse

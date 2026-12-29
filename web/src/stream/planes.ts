@@ -71,9 +71,9 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
   const room = (pictures = 1) => pictures <= available()
   /** Give a decoder buffers that no shot needs, besides those of its own. It pays them back as the room here runs out,
    * each with a picture that takes no buffer in exchange. */
-  const lend = (decoder: Borrower) => {
+  const lend = (decoder: Borrower, need = loan) => {
     const out: Uint8Array<ArrayBuffer>[] = []
-    for (; decoder.loan < loan && room(); decoder.loan++, lent++) out.push(reuse() ?? new Uint8Array(frameBytes))
+    for (; decoder.loan < Math.min(loan, need) && room(); decoder.loan++, lent++) out.push(reuse() ?? new Uint8Array(frameBytes))
     return out
   }
   /** This decoder is gone, and the buffers with it. */

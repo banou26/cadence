@@ -4,7 +4,7 @@ import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { expect, it, vi } from 'vite-plus/test'
 import { planeWindow } from '../../src/stream/planes.ts'
-import { decodeAhead, decodeGroup, displayReader, packetJob } from '../../src/stream/ahead.ts'
+import { decodeAhead, decodeGroup, decoderSlots, displayReader, packetJob } from '../../src/stream/ahead.ts'
 import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
 const track: VideoTrack = {
@@ -74,7 +74,7 @@ const setup = () => {
     workers.push({ terminate, worker: w })
     return w
   }
-  const ahead = decodeAhead(s, spawn, 2)
+  const ahead = decodeAhead(s, spawn, 2, 2)
   const at = (i: number) => {
     const g = s.groups[i]!
     const { feed, base } = feedOf(s, g.first, g.last)!
@@ -292,19 +292,19 @@ it('decodes further ahead while the scan has buffers to lend, and keeps no more 
   const { s, ahead, at, sent, returned, workers } = setup()
   const frames = planeWindow(1, 8)
   ahead.advance(0, frames)
-  // Each decoder has two buffers of its own. The first of them has the whole loan.
-  await vi.waitFor(() => expect(sent).toHaveLength(8))
-  expect([...sent].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+  // Four slots per worker beyond its own two hold both groups.
+  await vi.waitFor(() => expect(sent).toHaveLength(12))
+  expect([...sent].sort((a, b) => a - b)).toEqual(Array.from({ length: 12 }, (_, i) => i))
   expect(returned).toHaveBeenCalledTimes(8)
   const { r, a, b } = at(0)
   await r.range(a, b, async (n, bytes, _row, _kind, owner) => { frames.put(n, bytes, owner) })
   r.close()
-  // Six pictures stay in the window in place of six lent buffers, so nothing more went back.
-  expect(returned).toHaveBeenCalledTimes(8)
+  // Four pictures paid off the first loan. Two got replacements.
+  expect(returned).toHaveBeenCalledTimes(10)
   frames.advance(6)
   ahead.advance(6, frames)
-  // The first decoder still has two of them and its own two, enough for the four pictures of the third group.
   await vi.waitFor(() => expect(sent).toHaveLength(16))
+  expect(returned).toHaveBeenCalledTimes(12)
   ahead.advance(16, frames)
   for (const w of workers) expect(w.terminate).toHaveBeenCalledOnce()
   // With the decoders gone, all the buffers can be lent again.
@@ -313,12 +313,50 @@ it('decodes further ahead while the scan has buffers to lend, and keeps no more 
   ahead.close()
 })
 
-it('lends to the decoder of the group after the one being read as well', async () => {
-  const { ahead, sent } = setup()
-  ahead.advance(0, planeWindow(1, 36))
-  // 32 go to the first decoder. The other four and its own two hold the whole second group.
+it('keeps the room a short group cannot use available for a second read', async () => {
+  const { ahead, sent, returned } = setup()
+  const frames = planeWindow(1, 36)
+  ahead.advance(0, frames)
+  ahead.advance(0, frames)
   await vi.waitFor(() => expect(sent).toHaveLength(12))
+  expect(returned).toHaveBeenCalledTimes(8)
+  expect(frames.lend({ loan: 0 })).toHaveLength(28)
   ahead.close()
+})
+
+it.for([
+  { width: 320, height: 240, ten: false, slots: 32 },
+  { width: 1920, height: 1080, ten: false, slots: 32 },
+  { width: 1920, height: 1080, ten: true, slots: 16 },
+  { width: 1921, height: 1080, ten: true, slots: 15 },
+  { width: 3840, height: 2160, ten: true, slots: 4 },
+  { width: 7680, height: 4320, ten: true, slots: 1 },
+])('lends only enough to finish a group at $width x $height, ten bit $ten', ({ width, height, ten, slots }) => {
+  const depth = ten ? 10 : 8
+  const s = windowOf({ ...track, depth, config: { ...track.config, codedWidth: width, codedHeight: height } }, 0)
+  expect(decoderSlots({ width, height }, depth)).toBe(slots)
+  const order = [slots, slots + 1, slots + 60]
+  let n = 0
+  for (const length of order) append(s, Array.from({ length }, (_, i) => sample(n++, !i)))
+  append(s, [], true)
+  const counts: number[] = []
+  const spawn = () => {
+    const i = counts.push(0) - 1
+    return {
+      terminate() {},
+      postMessage(m: Command) { if (m.type === 'return') counts[i]!++ },
+    } as unknown as Worker
+  }
+  const frames = planeWindow(4, 4 * 96)
+  const ahead = decodeAhead(s, spawn, 2)
+  try {
+    ahead.advance(0, frames)
+    expect(counts).toEqual([0, 1])
+    ahead.advance(slots, frames)
+    expect(counts).toEqual([0, 1, 32])
+    ahead.advance(n, frames)
+    expect(frames.lend({ loan: 0 })).toHaveLength(32)
+  } finally { ahead.close() }
 })
 
 it('closes the decoders without work, and starts others for the next group', async () => {

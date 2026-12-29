@@ -5,6 +5,7 @@ import type { Group, Window } from './window.ts'
 
 import { readerLife } from '../source/decode.ts'
 import { BT709 } from '../source/host.ts'
+import { i420Layout, REFERENCE, sourceSize, type Size } from '../source/size.ts'
 import { ready } from './window.ts'
 
 type Packet = { n: number, key: boolean, data: Uint8Array<ArrayBuffer> }
@@ -35,6 +36,12 @@ export const packetJob = ({ first, last, base }: Span, packets: Packet[]): Job =
   }
   index[words - 1] = at
   return { type: 'decode', first, last, base, index }
+}
+
+/** Number of pictures the worker can queue without a loan from the scan. */
+export const decoderSlots = (size: Size, depth: 8 | 10 = 8) => {
+  const count = Math.floor(32 * i420Layout(REFERENCE).bytes / i420Layout(size, depth).bytes)
+  return Math.max(1, Math.min(32, count))
 }
 
 /** The decoder side of a worker. A picture consumes one slot until the scan returns its buffer.
@@ -180,7 +187,8 @@ export const displayReader = (spawn: () => Worker, base: number, packets: Packet
  * keeps the window usable for seeks and rendering. A skipped group abandons its worker and every wait.
  * A key frame group is often longer than the pictures a worker may hold. So while the scan has buffers left, `loans`
  * lets the workers go on for longer. */
-export const decodeAhead = (s: Window, spawn: () => Worker, count: number) => {
+export const decodeAhead = (s: Window, spawn: () => Worker, count: number,
+  slots = decoderSlots(sourceSize(s.track.config), s.track.depth)) => {
   const pool: Decoder[] = []
   const jobs = new Map<Group, ReturnType<typeof jobFor>>()
   let disabled = false
@@ -215,8 +223,11 @@ export const decodeAhead = (s: Window, spawn: () => Worker, count: number) => {
         break
       }
     }
-    for (const { decoder } of jobs.values()) for (const data of loans?.lend(decoder) ?? []) {
-      decoder.worker.postMessage({ type: 'return', data } satisfies Command, [data.buffer])
+    for (const [group, { decoder }] of jobs) {
+      const need = group.last - group.first + 1 - slots
+      for (const data of loans?.lend(decoder, need) ?? []) {
+        decoder.worker.postMessage({ type: 'return', data } satisfies Command, [data.buffer])
+      }
     }
   }
   /** Close the workers that have nothing to do, and with them their buffers. */

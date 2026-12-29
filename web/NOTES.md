@@ -16347,3 +16347,25 @@ All decisions and readings matched on both machines.
 A wider 32 by 16 pan tile used 15.22% fewer source reads and retained
 identical taps. It was slightly slower than the 16 by 16 tile on M6
 and 4.94% slower on the desktop. Keep just the preparation change.
+
+## Lending the portable decoder only useful slots, 30 December 2026
+
+Count each worker's own slots from the actual plane size and depth.
+Only lend it the difference between that count and the number of
+pictures its current job can deliver. Count existing loans, including
+those carried across groups. A dependency from the preceding group
+still goes through the same decoder in the same order.
+
+On 60 synthetic 1080p Main10 pictures, two workers with 16 slots each
+needed 28 extra buffers instead of 64. The reference was 8ed3ba22,
+whose decoder and window code matches alpha.28. All 86 packet reads
+remained necessary and the pictures matched FFmpeg. The 36 avoided
+transfers represent 223948800 bytes of buffer ownership, which the
+runtime can transfer without a copy. Initial read timing was mixed.
+
+In a forced 640 by 360 Main10 retry over 234 pictures with short groups,
+the scan kept the needed pictures instead of reading 708 packets over
+three passes. This happened in all twelve pairs. With longer groups
+that can use all the extra buffers, the cap changes nothing. Splitting
+leading pictures between two decoders changed bytes on damaged input
+and is excluded.

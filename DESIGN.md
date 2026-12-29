@@ -2393,8 +2393,9 @@ their last readers. Without timestamps a wait can intervene between
 encoding and submission, so keep separate buffers as for diagnostics.
 Record ownership before the first write, even if it fails. A storage
 or uniform buffer whose initial upload throws is destroyed immediately.
-Release all buffers of a noise check even when the next allocation,
-a frame lookup or a rank parameter write fails before submission.
+Release the temporary buffers of a noise or front check even if the next
+allocation, frame lookup or rank parameter write fails before submission.
+Remove a failed parameter slot from the cache before a retry.
 
 For each colour noise pair, sample every seventh overlapping pixel in raster order.
 A finite separable move with nonzero axes and denominator can use the exact

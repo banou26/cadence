@@ -191,7 +191,7 @@ it.for([true, false])('retires the uniform if its first write fails, timestamps 
 })
 
 it.for([true, false])('releases noise buffers on failed setup, timestamps %s', async (timestamps) => {
-  for (const fail of [1, 2, 3, 4, 'plan', 'frame']) {
+  for (const fail of [1, 2, 3, 4, 5, 'plan', 'frame']) {
     const r = recorder({ timestamps })
     const frame = r.g.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE })
     const card = await orderOn(r.g, table)
@@ -209,10 +209,29 @@ it.for([true, false])('releases noise buffers on failed setup, timestamps %s', a
         return frame
       }, [0], [fail === 'frame' ? [1, 0.1, 0, 0, 1, 0, 0, 0, 1] : t(1.25, -2.5)])).rejects.toBe(stop)
       expect(r.made.slice(start).filter((b) => !b.destroyed), String(fail)).toEqual([])
+      if (fail === 5) {
+        r.device.queue.writeBuffer = write
+        await expect(card.noise(() => frame, [0], [t(1.25, 0)])).rejects.toBe(NO_NOISE)
+        expect(r.stale).toEqual([])
+      }
     } finally {
       frame.destroy()
       card.destroy()
     }
+  }
+})
+
+it.for([true, false])('releases front allocations when the first frame is unavailable, host grid %s', async (hostGrid) => {
+  const r = recorder({ timestamps: true })
+  const card = await orderOn(r.g, table, { hostGrid })
+  const stop = new Error('missing neighbour')
+  const start = r.made.length
+  try {
+    const step = () => t(2.5, 0)
+    await expect(card.fronts(() => { throw stop }, [{ n: 1, moving: true, step }], step, 0.02)).rejects.toBe(stop)
+    expect(r.made.slice(start).every((b) => b.destroyed)).toBe(true)
+  } finally {
+    card.destroy()
   }
 })
 

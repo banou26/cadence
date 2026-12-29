@@ -346,25 +346,31 @@ export const cardOn = async (
       reads,
       answers: (read: ArrayBuffer, at = 0): Answer[] => {
         const s = new Float32Array(read, at, slots * 8)
+        let p = start * 8
         if (keepParts) {
           const c = new Uint32Array(read, at + slots * 32, slots * 8)
-          let p = start * 8
-          last.groups = questions.map(({ asks }) => asks.map((a) => a.ms.map(() => {
-            const o = p
-            p += 8
-            return { sums: seven(s, o), counts: seven(c, o) }
-          })))
+          last.groups = questions.map(({ asks }) => asks.map(({ ms }) => {
+            const first = p
+            p += ms.length * 8
+            return ms.map((_, j) => {
+              const o = first + j * 8
+              return { sums: seven(s, o), counts: seven(c, o) }
+            })
+          }))
           last.parts = last.groups.at(-1)!
+          p = start * 8
         }
-        let p = start * 8
         return questions.map(({ asks }, i) => ({
           sum: totals ? s[8 * i + 7]! : 0,
-          answers: asks.map((a) => a.ms.map(() => {
-            const o = p
-            p += 8
-            const told = Math.max(s[o]!, 1e-9), either = s[o + 4]!
-            return [s[o + 1]! / told, s[o + 2]! / told, either ? s[o + 3]! / either : 1.0, s[o + 5]! / Math.max(s[o + 6]!, 1e-9)]
-          })),
+          answers: asks.map(({ ms }) => {
+            const first = p
+            p += ms.length * 8
+            return ms.map((_, j) => {
+              const o = first + j * 8
+              const told = Math.max(s[o]!, 1e-9), either = s[o + 4]!
+              return [s[o + 1]! / told, s[o + 2]! / told, either ? s[o + 3]! / either : 1.0, s[o + 5]! / Math.max(s[o + 6]!, 1e-9)]
+            })
+          }),
         }))
       },
     }

@@ -47,6 +47,33 @@ it.for([false, true])('reads live votes from sums alone with the same answers at
   expect(made.every((b) => b.destroyed)).toBe(true)
 })
 
+it.for([true, false])('keeps later vote slots aligned across gaps in a motion list, diagnostics %s', async (keepParts) => {
+  const { g } = recorder()
+  const frame = storage(g.device, 16)
+  const card = await cardOn(g, [frame, frame], 0.02, cells, undefined, undefined, false, 0, keepParts)
+  try {
+    const region = card.put(cells())
+    const sparse = [IDENTITY_MATRIX, IDENTITY_MATRIX]
+    Reflect.deleteProperty(sparse, 0)
+    const asks = [sparse, [IDENTITY_MATRIX]].map((ms) => ({ seen: region, base: null, ms }))
+    const { answers } = card.queue([{ q: 0, region, asks }], false)
+    const data = new ArrayBuffer(3 * 64)
+    for (let i = 0; i < 3; i++) {
+      new Float32Array(data).set([1, i + 1, 0, 0, 1, 0, 1], 8 * i)
+      new Uint32Array(data).fill(20 + i, 8 * (i + 3), 8 * (i + 4))
+    }
+    const result = answers(data)[0]!.answers
+    expect(0 in result[0]!).toBe(false)
+    expect(result[0]![1]![0]).toBe(2)
+    expect(result[1]![0]![0]).toBe(3)
+    if (keepParts) expect(card.last.parts[1]![0]!.counts[0]).toBe(22)
+    await card.flushQueued()
+  } finally {
+    card.destroy()
+    frame.destroy()
+  }
+})
+
 it('loans a live vote read to one mapping at a time and retires a failed mapping', async () => {
   const { g, device, made, stale } = recorder({ timestamps: true, rate: () => 1 })
   const frame = storage(g.device, 16)

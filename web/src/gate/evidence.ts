@@ -285,8 +285,16 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     const buffers = uniforms ?? made
     const i = uniforms ? entry++ : buffers.length
     const b = buffers[i] ??= device.createBuffer({ size: fields.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-    device.queue.writeBuffer(b, 0, fields)
-    return b
+    try {
+      device.queue.writeBuffer(b, 0, fields)
+      return b
+    } catch (error) {
+      if (uniforms) {
+        b.destroy()
+        uniforms.splice(i, 1)
+      }
+      throw error
+    }
   }
   const run = (pass: GPUComputePassEncoder, e: typeof PASSES[number], res: (GPUBuffer | undefined)[], x: number, y = 1) => {
     pass.setPipeline(pipes.passes[e])
@@ -449,24 +457,19 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     return [...new Uint32Array(await execute(units, made, [[counts, pairs.length * 4]]))]
   }
 
-  /** layers.noise of the shot: frame `pair` n and n + 1 (`frame(q)` their buffers) under `steps[k]` (M(n + 1) M(n)^-1
-   * of the track of most support) */
-  const noise = async (frame: (q: number) => GPUBuffer, pairs: number[], steps: Matrix[]) => {
-    if (!pairs.length || pairs.length > 16 || steps.length !== pairs.length) throw NO_NOISE
+  const withBuffers = async <T>(work: (made: GPUBuffer[], keep: (b: GPUBuffer) => GPUBuffer) => Promise<T>) => {
     const made: GPUBuffer[] = []
     try {
-      return await measureNoise(frame, pairs, steps, made)
+      return await work(made, (b) => { made.push(b); return b })
     } finally {
       for (const b of made) b.destroy()
     }
   }
 
-  const measureNoise = async (frame: (q: number) => GPUBuffer, pairs: number[], steps: Matrix[], made: GPUBuffer[]) => {
+  /** Estimate the shot noise from each pair's next frame moved by its measured step. */
+  const noise = (frame: (q: number) => GPUBuffer, pairs: number[], steps: Matrix[]) => withBuffers(async (made, keep) => {
+    if (!pairs.length || pairs.length > 16 || steps.length !== pairs.length) throw NO_NOISE
     const t0 = performance.now()
-    const keep = (buffer: GPUBuffer) => {
-      made.push(buffer)
-      return buffer
-    }
     const rects = opt.hostNoise ? undefined : steps.map(noiseRect)
     const plan = keep(storage(device, planOf(steps, undefined, rects)))
     const list = keep(storage(device, pairs.length * LIST * 4))
@@ -531,20 +534,20 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     }
     stats.wall += performance.now() - t0
     return { tau: noiseOf(lows.map((l) => l.low)), lows }
-  }
+  })
 
   let tag = 1
   /** Count both neighbours of each sample. Only the lead motion is common to all samples. */
-  const fronts = async (frame: (q: number) => GPUBuffer, picks: FrontSample[], back: (n: number, m: number) => Matrix, thr: number) => {
+  const fronts = (frame: (q: number) => GPUBuffer, picks: FrontSample[], back: (n: number, m: number) => Matrix, thr: number) => withBuffers(async (owned, keep) => {
     const t0 = performance.now()
     if (!picks.length) return []
     const grid = opt.hostGrid ? undefined : pipes.holdsGrid
     const slots = picks.flatMap(({ n, step }) => [n - 1, n + 1].map((m) => ({ n, m, step })))
     // the lighting's cells of every sampled frame and neighbour
-    let made: GPUBuffer[] = []
+    const made: GPUBuffer[] = grid ? owned : []
     const moves = slots.flatMap(({ n, m, step }) => [back(n, m), step(n, m)])
-    const plan = storage(device, planOf(moves, diagnostic ? undefined : 'fronts'))
-    const cells = storage(device, slots.length * GRID * 2 * 4)
+    const plan = keep(storage(device, planOf(moves, diagnostic ? undefined : 'fronts')))
+    const cells = keep(storage(device, slots.length * GRID * 2 * 4))
     const units: Unit[] = []
     // Visit the same neighbour together. Only a new lead warp writes slot zero.
     // The grid and count offsets still refer to the original sample order.
@@ -561,23 +564,17 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     let grids: Float32Array | undefined
     if (!grid) {
       // The comparison needs the plan and cells through its second submission.
-      const raw = new Float32Array(await execute(units, made, [[cells, cells.size]]).catch((error: unknown) => {
-        plan.destroy()
-        cells.destroy()
-        throw error
-      }))
+      const raw = new Float32Array(await execute(units, made, [[cells, cells.size]]))
       grids = new Float32Array(slots.length * GRID)
       for (let s = 0; s < slots.length; s++) grids.set(finished(raw, s * GRID * 2), s * GRID)
-      made = []
       units.length = 0
     }
     const start = grid ? 8 + slots.length * 4 : 0
-    const gridBuf = storage(device, grids ?? slots.length * GRID * 4)
+    const gridBuf = keep(storage(device, grids ?? slots.length * GRID * 4))
     const countWords = start + picks.length * 16
-    const counts = storage(device, grid ? countWords * 4 : new Uint32Array(countWords))
-    made.push(plan, cells, gridBuf, counts)
+    const counts = keep(storage(device, grid ? countWords * 4 : new Uint32Array(countWords)))
     if (grid) units.push({ kind: 'holdsGrid', rows: slots.length, encode: (p, y0, r) => {
-      const resources = [params(made, { side: y0, at: y0 * GRID * 2, grid: y0 * GRID, marked: 1 })]
+      const resources = [params(owned, { side: y0, at: y0 * GRID * 2, grid: y0 * GRID, marked: 1 })]
       resources[8] = cells
       resources[17] = counts
       resources[18] = gridBuf
@@ -589,13 +586,13 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       const marked = moving || !opt.periodic ? 0 : opt.periodic === 'filtered' ? 2 : 1
       for (const side of [0, 1]) {
         const s = 2 * i + side, ob = 32 * 2 * s, of = ob + 32
-        units.push({ kind: 'pairBits', rows: H, encode: (p, y0, r) => run(p, 'pairBits', [params(made, { thr, y0, rows: r, back: ob, front: of, side, grid: s * GRID, marked }), tableBuf, frame(n), frame(slots[s]!.m), plan, undefined, undefined, undefined, undefined, gridBuf, masks], W / 16, band(r)) })
+        units.push({ kind: 'pairBits', rows: H, encode: (p, y0, r) => run(p, 'pairBits', [params(owned, { thr, y0, rows: r, back: ob, front: of, side, grid: s * GRID, marked }), tableBuf, frame(n), frame(slots[s]!.m), plan, undefined, undefined, undefined, undefined, gridBuf, masks], W / 16, band(r)) })
       }
-      units.push({ kind: 'frontCounts', rows: H, encode: (p, y0, r) => run(p, 'frontCounts', [params(made, { y0, rows: r, at: start + 16 * i }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, masks, counts], W / 16, band(r)) })
+      units.push({ kind: 'frontCounts', rows: H, encode: (p, y0, r) => run(p, 'frontCounts', [params(owned, { y0, rows: r, at: start + 16 * i }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, masks, counts], W / 16, band(r)) })
     })
     const reads: [GPUBuffer, number][] = [[counts, counts.size]]
     if (grid && opt.readGrids) reads.push([gridBuf, gridBuf.size])
-    const data = await execute(units, made, reads)
+    const data = await runUnits(units, reads)
     const words = new Uint32Array(data, 0, countWords)
     for (let i = 8; i < start; i += 4) {
       if (words[i + 3] !== 3 || words[i]! > W * H || words[i] !== words[i + 1] || words[i] !== words[i + 2]) throw NO_GRID
@@ -608,7 +605,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       const side = (j: number) => ({ inside: k[8 + j]!, proven: k[10 + j]!, follows: k[12 + j]!, off: k[14 + j]! })
       return { n, counts: Array.from(k.subarray(0, 8)), ...frontOf(k, moving), sides: [side(0), side(1)], grids: grids?.subarray(2 * i * GRID, 2 * i * GRID + 2 * GRID) }
     })
-  }
+  })
 
   /** The pixels of a graphic that keeps its place over the moving picture (src/wgsl/graphic.wgsl), how many of them last (all of them in
    * a shot too short to tell), and as `zone` a bit for each block of 16 x 16 near them. `looks` are the pairs of frames to compare

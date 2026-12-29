@@ -15766,3 +15766,19 @@ site and track all successful allocations from the start of the check.
 Injected failures on the first upload, the lookup of a frame and
 each rank parameter now leave no buffers from that call in either
 timestamp mode.
+
+## Keeping vote slots aligned and releasing a failed colour check, 30 December 2026
+
+Vote results reserve one slot per motion index. Advance by the full
+length of each list even when a callback skips an absent element.
+In a two-motion list with a gap before the second motion, followed by
+a separate question, the affected scores read the first two slots
+instead of the second and third. The live caller supplies dense lists.
+The recorder now covers gaps with and without detailed counts.
+
+A failing submission parameter write now releases that uniform at once.
+A retry can then prepare the same slot again. Frame lookup and setup
+of front comparisons now share the noise check's buffer cleanup.
+The old paths kept a failed fifth uniform until the lifetime of that card
+ended or left a plan and cells alive after a frame lookup failed.
+The tests cover both timing modes and both grid implementations.

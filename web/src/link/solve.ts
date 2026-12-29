@@ -106,6 +106,9 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
   let band = 1
   for (const { n, e, m, w } of measures) {
     const rn = run[n]!, re = run[e]!
+    if (!Number.isInteger(rn) || !Number.isInteger(re) || rn < 0 || re < 0 || rn >= runs || re >= runs) {
+      throw new RangeError('Motion measurement refers to an unknown run.')
+    }
     for (let c = 0; c < 2; c++) {
       const from = 8 * rn, to = 8 * re + c
       let entries = 0

@@ -715,7 +715,42 @@ describe('the tracks\' host', () => {
     expect(root).toHaveBeenCalledTimes(4)
   })
 
-  it('allocates a fixed number of floating point buffers for a long band', () => {
+  it('rejects measurements with an invalid source or destination run', () => {
+    const guess = [CORNERS.flat(), CORNERS.flat()]
+    for (const run of [[0, 1], [0, 1, -1], [0, 1, 0.5], [0, 1, 2]]) {
+      for (const [n, e] of [[1, 2], [2, 1]] as const) {
+        expect(() => banded([{ n, e, m: T(1), w: 1 }], run, guess)).toThrow(/unknown run/)
+      }
+    }
+  })
+
+  it('solves a 360-run camera with coupled axes across one, two and four steps', () => {
+    const run = Array.from({ length: 360 }, (_, i) => i)
+    const step = S(1, 1 / 32, 0.5, -0.125)
+    const twice = track.mul(step, step)
+    const four = track.mul(twice, twice)
+    const terms = [step, twice, four].flatMap((m, i) => {
+      const gap = 1 << i
+      return run.slice(gap).map(e => ({ n: e - gap, e, m, w: 1 / gap }))
+    })
+    const guess = run.map(() => CORNERS.flat())
+    const result = banded(terms, run, guess)
+    expect(result.x).toHaveLength(359 * 8)
+    expect(result.rotations).toBeGreaterThan(terms.length)
+    let x = CORNERS.flat(), worst = 0
+    for (let n = 1; n < run.length; n++) {
+      x = CORNERS.flatMap((_, j) => {
+        const a = x[j * 2]!, b = x[j * 2 + 1]!
+        return [a - b / 32 + 0.5, b + a / 32 - 0.125]
+      })
+      for (const [j, value] of x.entries()) {
+        worst = Math.max(worst, Math.abs(result.x[8 * (n - 1) + j]! - (value - guess[n]![j]!)))
+      }
+    }
+    expect(worst).toBeLessThan(1e-8)
+  })
+
+  it('allocates a fixed number of floating point buffers for sparse uncoupled runs', () => {
     const run = Array.from({ length: 97 }, (_, i) => i)
     const terms = run.slice(1).filter((e) => e % 5).map((e) => ({ n: 0, e, m: T(e, -e), w: 1 }))
     const guess = run.map((n) => n ? Array<number>(8).fill(0) : CORNERS.flat())

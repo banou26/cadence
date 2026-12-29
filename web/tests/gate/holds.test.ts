@@ -242,7 +242,10 @@ describe('the records of a frame\'s proof (evidence.wgsl `plan`)', () => {
       expect(got.buffer === memory.buffer).toBe(true)
       expect(got.byteOffset).toBe(spare.byteOffset)
       expect(got.length).toBe(expected.length)
-      expect(got.every((v, i) => Object.is(v, expected[i]))).toBe(true)
+      const bits = new Uint32Array(got.buffer, got.byteOffset, got.length)
+      const source = new Uint32Array(expected.buffer)
+      expect(bits.every((v, i) => v === source[i])).toBe(true)
+      if (n > 0) expect(bits[4]).toBe((-4) >>> 0)
       expect(memory.subarray(0, 9).every(v => v === 37)).toBe(true)
       expect(memory.subarray(9 + jobWords(1)).every(v => v === 37)).toBe(true)
     }

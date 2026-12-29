@@ -2098,6 +2098,7 @@ The linking pass gives up its buffers before judging the outputs.
 The order samples each track but the lead once, on the reference's frames.
 In the banded camera solve all four corners have the same coefficients.
 Apply each Givens rotation to four right sides in the original order.
+Reject a measurement unless both endpoints identify existing runs.
 Group rows by their first active column, preserving insertion order.
 When two terms have the same column, take the destination first.
 In forward elimination a row ends after the last band a rotation

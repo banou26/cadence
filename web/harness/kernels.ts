@@ -719,12 +719,12 @@ const alignWords = async (g: Gpu, plant?: Plant) => {
       const { w, h } = LEVELS.H
       const maps = levelPair(next, w, h)
       const mask = new Uint32Array(w * h)
-      for (let i = 0; i < mask.length; i++) if (next() % 9 === 0) mask[i] = 1 << (next() % 12)
+      const K = 13
+      for (let i = 0; i < mask.length; i++) if (next() % 9 === 0) mask[i] = 1 << (next() % K)
       const length = 30000
       const picked = new Set<number>()
       while (picked.size < length) picked.add(next() % (w * h))
       const points = Uint32Array.from([...picked].sort((a, b) => a - b))
-      const K = 12
       const cands = Float32Array.from(Array.from({ length: K }, (_, k) => jobNear(next, model === 'similarity', 0).slice(0, 6).concat([f32(0.25 * k), f32(-0.5 * k)])).flat())
       const which = Uint32Array.from({ length: K }, (_, k) => ((K - 1 - k) | (k << 16)) >>> 0)
       const bufs = { la: keep(storage(device, maps.la)), lb: keep(storage(device, maps.lb)), points: keep(storage(device, points)), marks: keep(storage(device, 4 * length)),

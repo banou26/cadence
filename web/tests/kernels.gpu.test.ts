@@ -94,6 +94,7 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'align-unpinned': { kernel: 'align', file: 'align.wgsl', from: 'padd(pmul(padd(pmul(-0.75, x, z), 3.75, z), x, z), -6.0, z)', to: '(padd(pmul(-0.75, x, z), 3.75, z) * x - 6.0)' },
   'align-quotient': { kernel: 'align', file: 'align.wgsl', from: 'divCR(select(0.0, 1.0, valid), pmul(g, g, z), z)', to: '(select(0.0, 1.0, valid) / pmul(g, g, z))' },
   'align-point': { kernel: 'align', file: 'align.wgsl', from: 'return mask[i] >> 13u;', to: 'return mask[i] >> 14u;' },
+  'align-last-bit': { kernel: 'align', file: 'align.wgsl', from: 'mask[i] & 0x1fffu', to: 'mask[i] & 0x0fffu' },
   'align-neighbours': { kernel: 'align', file: 'align.wgsl', from: 'rowBits(above, x)', to: 'rowBits(p, x)' },
   'align-row': { kernel: 'align', file: 'align.wgsl', from: 'p / 480u, call.w == 480u', to: 'p / 960u, call.w == 480u' },
   'align-root': { kernel: 'align', file: 'align.wgsl', from: 'divCR(1.0, pinSqrt(diag, z), z)', to: 'divCR(1.0, sqrt(diag), z)' },
@@ -239,6 +240,7 @@ onBoth('the pinned kernels\' words', (power) => {
     }
     if (kernel === 'align') {
       for (const model of ['translation', 'similarity']) {
+        expect(r.stages[`refine ${model} sums 0`]).toMatchObject({ words: 13 * 30 * 20, apart: 0 })
         for (const blocks of [8, 9]) expect(r.stages[`solve ${blocks} blocks ${model} 5`]).toMatchObject({ words: 8 * 8, apart: 0 })
         expect(r.stages[`brightness ${model}`]).toMatchObject({ words: 8, apart: 0 })
         const repeats = r.info.vendor === 'apple' ? 512 : 1

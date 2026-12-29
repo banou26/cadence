@@ -443,6 +443,28 @@ const cutsThumb = async (power: Power) => {
   }
 }
 
+// The previous layout pass can return a subnormal for zero on some adapters.
+const emptyLayout = async (device: GPUDevice) => {
+  const probe = `
+@compute @workgroup_size(1)
+fn emptyLayout() {
+  var sum = 0.0;
+  for (var i = 0u; i < 108u; i++) { sum += thumb[i]; }
+  scores[0] = div(div(sum, 9.0 + pr.zero), 12.0 + pr.zero);
+}`
+  const pipe = await pipeline(device, 'empty layout', [arithmetic, smallWgsl, probe].join('\n'), {}, 'emptyLayout')
+  const inputs: GPUBuffer[] = []
+  inputs[0] = uniform(device, new Uint32Array(32))
+  inputs[6] = storage(device, 108 * 4)
+  inputs[10] = storage(device, 4)
+  try {
+    dispatch(device, pipe, bind(device, pipe, inputs), [1])
+    return new Uint32Array(await read(device, inputs[10], 4))[0]!
+  } finally {
+    inputs.forEach((b) => b.destroy())
+  }
+}
+
 /** Every attainable layout sum, including both sides of the 12-code comparison. */
 const cutsLayout = async (power: Power) => {
   const g = await gpu(power)
@@ -471,8 +493,10 @@ const cutsLayout = async (power: Power) => {
       cells.set(on.peek.cells(0).subarray(0, cells.length - first), first)
       on.forget()
     }
+    const zero = await emptyLayout(g.device)
+    if (bitsOf(cells)[0] !== zero || !(Math.abs(cells[0]!) < 2 ** -126)) different++
     for (let i = 0; i <= limit; i++) {
-      if (i === 0 ? !(Math.abs(cells[i]!) < 2 ** -126) : cells[i] !== want(i)) different++
+      if (i > 0 && cells[i] !== want(i)) different++
       const j = i + 108 * REF.CODES
       if (j <= limit && (f(cells[j]! - cells[i]!) <= REF.CODES) !== (f(want(j) - want(i)) <= REF.CODES)) decisions++
     }

@@ -264,7 +264,9 @@ const job = (n: number, k?: number) => {
 }
 const card = async (costs: Costs = fast(), readingsOnly = false, sourceSize?: Size) => {
   const passes: string[] = []
-  const r = recorder({ timestamps: true, rate: (label) => {
+  const inverse: number[] = []
+  const r = recorder({ timestamps: true, rate: (label, groups) => {
+    if (label === 'drag dragInverse') inverse.push(groups)
     if (label.startsWith('drag ')) passes.push(label)
     return 1
   } })
@@ -280,7 +282,7 @@ const card = async (costs: Costs = fast(), readingsOnly = false, sourceSize?: Si
   const before = buffers.length
   const c = await gateOn(r.g, e, { costs, readingsOnly, sourceSize })
   const words = new Uint32Array(buffers.slice(before).find((b) => b.size === RESULTS * 4)!.getMappedRange())
-  return { ...r, e, c, words, passes }
+  return { ...r, e, c, words, passes, inverse }
 }
 /** each output's passes covered (its frame's on `fresh`) and its detail; each call's passes whole with `pair` */
 const fill = (words: Uint32Array, fresh: boolean[], calls = 0, pair: [number, number] = [0, 0]) => {
@@ -308,11 +310,12 @@ describe('the card\'s calls on a made-up device', () => {
   })
 
   it('runs each pair of column transforms and their inverse without an intermediate dispatch', async () => {
-    const { c, words, passes } = await card()
+    const { c, words, passes, inverse } = await card()
     fill(words, [true, false, false, true], 1)
     await c.batch(FOUR())
     const piece = ['dragRowsAB', 'dragWithin', 'dragInverse', 'dragTops', 'dragMerge',
       'dragRowsC', 'dragAcross', 'dragInverse', 'dragSpan', 'dragDecide']
+    expect(inverse).toEqual(Array(2 * TILES / GROUP).fill(GROUP * TILE / 4))
     expect(passes).toEqual(Array.from({ length: TILES / GROUP }, () => piece.map((name) => `drag ${name}`)).flat())
   })
 
@@ -345,7 +348,7 @@ describe('the card\'s calls on a made-up device', () => {
   })
 
   it.for([undefined, { width: 720, height: 480 }])('checks texture before both correlations and source frequencies only on the second at %j', async (size) => {
-    const { c, words, device, passes } = await card(fast(), true, size)
+    const { c, words, device, passes, inverse } = await card(fast(), true, size)
     const entries: Uint32Array[] = []
     const write = device.queue.writeBuffer
     device.queue.writeBuffer = ((b: GPUBuffer, at: number, data: BufferSource, o?: number, size?: number) => {
@@ -363,6 +366,7 @@ describe('the card\'s calls on a made-up device', () => {
       .filter((w) => w[6] === callWordsAt(0))
     const steps = size ? 2 : 1
     expect(phases).toHaveLength(steps * TILES / GROUP)
+    expect(inverse).toEqual(Array(2 * TILES / GROUP).fill(GROUP * TILE / 4))
     expect(passes.filter((p) => p === 'drag dragTexture' || p === 'drag dragRowsAB')).toEqual(
       Array.from({ length: TILES / GROUP }, () => ['drag dragTexture', 'drag dragRowsAB']).flat())
     for (let k = 0; k < phases.length; k += steps) {

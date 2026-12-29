@@ -379,14 +379,14 @@ var<workgroup> bins: array<atomic<u32>, 256>;
 var<workgroup> blocks: array<atomic<u32>, 16>;
 var<workgroup> chosen: vec2u;
 
-// The low 11 bits count at most 1600 samples. The upper bits can wrap
-// when a bin has several hits. For a single hit they hold the low 16
-// bits of its key, enough to finish after selecting the second byte.
-const SINGLE: u32 = 1600u;
+// The low 11 bits count at most 1600 samples. The rest hold the
+// low 16 bits of each key summed modulo 2^21.
+const SETTLED: u32 = 1600u;
 
-// Flip the sign bit for positives, all bits for negatives.
-// The chosen prefix has zeros below the last selected byte. The rank is relative to that prefix.
-fn cellRank(li: u32, rank: u32, data: array<f32, 7>) -> vec2u {
+// Select only among values of the required sign. A cell whose nonzero
+// magnitudes all start with 0x3 can leave four known bits out of its keys.
+fn cellRank(li: u32, rank: u32, data: array<f32, 7>, negative: bool, drop: u32) -> vec2u {
+  let flip = select(0u, 0xffffffffu, negative);
   var best = vec2u(0u, rank);
   for (var round = 0u; round < 4u; round++) {
     let shift = 24u - 8u * round;
@@ -398,10 +398,9 @@ fn cellRank(li: u32, rank: u32, data: array<f32, 7>) -> vec2u {
     workgroupBarrier();
     for (var k = 0u; k < 7u; k++) {
       let v = data[k];
-      let raw = bitcast<u32>(v);
-      let key = raw ^ select(0x80000000u, 0xffffffffu, (raw >> 31u) != 0u);
+      let key = (bitcast<u32>(v) << drop) ^ flip;
       let bin = (key ^ best.x) >> shift;
-      if (v != INF && bin < 256u) {
+      if (select(v > 0.0 && v != INF, v < 0.0, negative) && bin < 256u) {
         let hit = 1u | ((key & 65535u) << 11u);
         if (first == 256u) { first = bin; }
         if (first == bin) { sum += hit; } else { atomicAdd(&bins[bin], hit); }
@@ -423,7 +422,18 @@ fn cellRank(li: u32, rank: u32, data: array<f32, 7>) -> vec2u {
           let n = packed & 2047u;
           if (k < n) {
             chosen = vec2u(best.x | (i << shift), k);
-            if (n == 1u && shift <= 16u) { chosen = vec2u(chosen.x | (packed >> 11u), SINGLE); }
+            if (n == 1u && shift <= 16u) {
+              chosen = vec2u(chosen.x | (packed >> 11u), SETTLED);
+            } else if (shift == 8u || (shift == 16u && n <= 32u)) {
+              // Subtract the known byte first. The remaining sum fits in 21 bits.
+              // Rank k needs n-k positive entries to exceed zero, or k+1 units
+              // of deficit to fall short of the maximum.
+              let knownByte = select(0u, i * n * 256u, shift == 8u);
+              let tail = ((packed >> 11u) - knownByte) & 0x1fffffu;
+              let last = (1u << shift) - 1u;
+              if (tail < n - k) { chosen.y = SETTLED; }
+              if (n * last - tail <= k) { chosen = vec2u(chosen.x | last, SETTLED); }
+            }
             break;
           }
           k -= n;
@@ -432,7 +442,7 @@ fn cellRank(li: u32, rank: u32, data: array<f32, 7>) -> vec2u {
       }
     }
     best = workgroupUniformLoad(&chosen);
-    if (best.y == SINGLE) { return vec2u(best.x, 0u); }
+    if (best.y == SETTLED) { return vec2u(best.x, 0u); }
   }
   return best;
 }
@@ -448,6 +458,7 @@ fn cellMedians(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
   workgroupBarrier();
   var mine = 0u;
   var sides = 0u;
+  var wide = false;
   var data: array<f32, 7>;
   for (var k = 0u; k < 7u; k++) {
     let s = li + k * 256u;
@@ -460,18 +471,21 @@ fn cellMedians(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
         mine++;
         // Two 11-bit counts fit 1600 values each. A negative zero needs the original tie order.
         sides += select(0u, 1u, v < 0.0) + select(0u, 2048u, v > 0.0);
-        if (bitcast<u32>(v) == 0x80000000u) { atomicOr(&signs, 0x80000000u); }
+        let raw = bitcast<u32>(v);
+        wide = wide || (v != 0.0 && ((raw >> 28u) & 7u) != 3u);
+        if (raw == 0x80000000u) { atomicOr(&signs, 0x80000000u); }
         if (!(abs(v) < INF)) { mine += 1601u; }
       }
     }
     data[k] = v;
   }
-  atomicAdd(&many, mine);
+  // Even two faults per sample cost at most 1600 * 3203, below bit 23.
+  atomicAdd(&many, mine | select(0u, 1u << 23u, wide));
   atomicAdd(&signs, sides);
   workgroupBarrier();
   if (li == 0u) { totals = vec2u(atomicLoad(&many), atomicLoad(&signs)); }
   let stats = workgroupUniformLoad(&totals);
-  let n = stats.x;
+  let n = stats.x & 0x7fffffu;
   if (n > 1600u) { return; }
   let at = u.at + 2u * (ch * CH * CW + cell);
   let rank = (max(n, 1u) - 1u) / 2u;
@@ -484,9 +498,14 @@ fn cellMedians(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
     return;
   }
   if ((stats.y & 0x80000000u) == 0u) {
-    let best = cellRank(li, rank, data);
+    let negative = (stats.y & 2047u) > rank;
+    let lower = select(n - (stats.y >> 11u), 0u, negative);
+    let drop = select(4u, 0u, stats.x != n);
+    let best = cellRank(li, rank - lower, data, negative, drop);
     if (li == 0u && best.y < n) {
-      cells[at] = bitcast<f32>(best.x ^ select(0xffffffffu, 0x80000000u, best.x >= 0x80000000u));
+      let prefix = select(0u, select(0x30000000u, 0xb0000000u, negative), drop != 0u);
+      let bits = (best.x ^ select(0u, 0xffffffffu, negative)) >> drop;
+      cells[at] = bitcast<f32>(prefix | bits);
       cells[at + 1u] = f32(n);
     }
     return;

@@ -542,6 +542,12 @@ export const cellMedians = async (power: Power) => {
       if (cell === 11) data[offset] = k === 0 ? 0.15 + 43981 * 2 ** -26 : k < 800 ? 0.14 : 0.16
       if (cell === 23) data[offset] = -0.1875 - (k === 1599 ? 471 : k < 799 ? 768 : 128) * 2 ** -26
       if (cell === 35) data[offset] = 0.125 + 65535 * 2 ** -26
+      // Either sign, a common leading nibble or an outlier, and a sum
+      // of 33 suffixes that wraps to zero while the median ends in ones.
+      if (cell === 9) data[offset] = k < 800 ? -0.125 : 0.125
+      if (cell === 21) data[offset] = k < 783 ? 0.12 : k < 816 ? 0.125 + (k === 783 ? 32 : 65535) * 2 ** -26 : 2
+      if (cell === 33) data[offset] = k < 800 ? 2 ** -32 : 2 ** -28
+      if (cell === 45) data[offset] = k < 800 ? -2 : -0.5
       data[offset + 1] = Math.sign(i - ((n - 1) >> 1) + (cell % 3) - 1)
       data[offset + 2] = cell < 24 ? (k % 3 ? -0 : 0) : Math.fround(0.125 + ((k * 31) % 71) * 2 ** -26)
       values.forEach((v, c) => { v[k] = data[offset + c]! })
@@ -551,6 +557,7 @@ export const cellMedians = async (power: Power) => {
   data[data.length - 1] = 6
   const diff = storage(device, data)
   const errors: string[] = []
+  let rounds = 0
   try {
     for (const slot of [0, 7]) {
       const source = slot ? evidenceShader : holdsShader
@@ -570,6 +577,34 @@ export const cellMedians = async (power: Power) => {
           const stale = slot !== 0 && cell === 47
           if (raw[at + 1] !== (stale ? 0 : n) || !Object.is(raw[at], stale ? 0 : v)) errors.push(`${slot}/${cell}/${c}`)
         }))
+        if (slot) {
+          // One cell. The middle green is unique at 20 bits. The other
+          // channels have constant low bytes, one of each sign.
+          for (let k = 0; k < 1600; k++) {
+            const at = 4 * ((40 * y0 + Math.floor(k / 40)) * W + k % 40)
+            const green = 0.125 + (k < 799 ? 0 : k === 799 ? 1 : 2) * 2 ** -14
+            data.set([0.125, green, -0.125, 7], at)
+          }
+          device.queue.writeBuffer(diff, 0, data)
+          const code = source.replace('let shift = 24u - 8u * round;',
+            'if (li == 0u) { atomicAdd(&visits, 1u); } let shift = 24u - 8u * round;')
+            + '\n@group(0) @binding(19) var<storage, read_write> visits: atomic<u32>;'
+          const counted = await pipeline(device, 'count median rounds', code, {}, 'cellMedians')
+          const counter = storage(device, 4)
+          try {
+            const fields: GPUBuffer[] = [u]
+            fields[7] = diff
+            fields[8] = cells
+            fields[19] = counter
+            const e = device.createCommandEncoder(), p = e.beginComputePass()
+            p.setPipeline(counted)
+            p.setBindGroup(0, bind(device, counted, fields))
+            p.dispatchWorkgroups(3, 1)
+            p.end()
+            device.queue.submit([e.finish()])
+            rounds = new Uint32Array(await read(device, counter, 4))[0]!
+          } finally { counter.destroy() }
+        }
       } finally {
         u.destroy()
         cells.destroy()
@@ -578,7 +613,7 @@ export const cellMedians = async (power: Power) => {
   } finally {
     diff.destroy()
   }
-  return { errors, uncaptured: [...g.uncaptured] }
+  return { errors, rounds, uncaptured: [...g.uncaptured] }
 }
 
 /** Check every native RGB code in each channel, with and without the exact scale. */

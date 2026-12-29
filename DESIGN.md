@@ -2590,7 +2590,17 @@ Keep the output in channel order. Each lane keeps up to seven samples
 of the cell and groups repeated contributions to its first bin. A bin's
 low 11 bits count at most 1600 hits. Above them add the last two bytes
 of the key. For a single hit this gives the exact suffix after selecting
-two bytes. For several hits ignore those upper bits, which can wrap.
+two bytes. For a bin of at most 32 samples, the low 16 bits summed
+fit in the 21 spare bits. After selecting the third byte, subtract
+its contribution modulo 2^21. The sum of the last bytes always fits.
+For rank k starting at zero in a bin of n samples, a suffix sum below
+n minus k proves a zero. A total deficit from the maximum at most k
+proves the maximum. Otherwise continue selecting.
+If the median cannot be zero, its sign is known. Select among values
+of that sign only. When every nonzero magnitude has the same leading
+hexadecimal digit 3 in float32, omit four known bits at the front of
+each key and restore them after selection. Keep the full width for
+every other cell.
 
 Every cell still reports its sample count. A cell that will be replaced needs
 no sort. For the others, counts below and above zero can prove a zero median.

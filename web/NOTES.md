@@ -16369,3 +16369,25 @@ three passes. This happened in all twelve pairs. With longer groups
 that can use all the extra buffers, the cap changes nothing. Splitting
 leading pictures between two decoders changed bytes on damaged input
 and is excluded.
+
+## Fewer lighting median passes, 30 December 2026
+
+The sign counts identify the nonzero half containing the requested
+rank. When all magnitudes share the first four bits, drop them before
+selection. The histogram sums the last two bytes of each key above
+the count. The sum can certify an endpoint without the next sweep.
+After two bytes limit this proof to 32 values. After three bytes
+subtract the selected byte first. Preserve the existing tie order
+for signed zero and reject partial lighting words.
+
+Across 2496 channel cells from four pairs of AVC pictures with
+controlled shifts the lane replay made 4060 rather than 4947
+histogram rounds and 1329661 rather than 2248859 atomic additions.
+The sort oracle agreed. In tests on Radeon 890M both adapter
+requests gave all eight expected rounds, including the 33-hit case.
+
+Against d2eddc72 (private build after alpha.28), the median GPU
+saving in this step was 4.23% in M6 Chromium 159 (23 of 24 faster)
+and 9.49% in desktop RTX 5090 Chrome 158 (19 of 24). On Radeon 890M
+Chrome 158 it was 0.53% (9 of 16). The readings and decisions of all
+64 paired 1080p trials matched. Timing the whole worker gave mixed results.

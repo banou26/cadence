@@ -15998,3 +15998,12 @@ one until the first safe handover. A copy there also has to start
 by the end of the last fast slot. The first version that corrected
 the direction still left a gap of 1/120 s. Keep now checks the
 same half-pixel bound beside mandatory holds at a disputed join.
+
+## Unexpected measurements at a whole drawing, 30 December 2026
+
+An unexpected reversal pair is never scored. On b6ae5e33 that
+made it indistinguishable from a doubtful stationary graphic when
+replaying a whole drawing under Keep. Record the pair fault before
+dropping that measurement. Tests at 48 and 120 fps and a remap to
+40 fps distinguish the two, even when they occur on the same output.
+An ordinary graphic hold keeps the original two-field record.

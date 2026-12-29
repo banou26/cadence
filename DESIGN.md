@@ -2911,6 +2911,9 @@ A missing or unexpected reversal pair on either grid cannot authorize
 that fallback. A held whole drawing where a graphic could not stay in place
 does not invalidate completed reversals. Keep its reason only on grids
 that include its absolute movie instant, at that grid's local index.
+Tag a faulty pair at a whole drawing in the compact readings. Even
+where a graphic was doubtful at the same instant, Keep refuses a
+faulty pair. Preserve this distinction across every rate change.
 A 60 check can supply 60 for a request of 120 or 30 for a request of 40.
 After choosing a coarser grid, check the specific retained readings
 again. Keep every existing hold at a retained instant, including the

@@ -1,19 +1,24 @@
 import type { Input } from '../gate/policy.ts'
-import type { Reading, Readings } from './index.ts'
+import type { Fault, Reading, Readings } from './index.ts'
 
 import { closes } from '../gate/drag.ts'
 import { BARE, OFF, SEEN } from '../gate/policy.ts'
 import { nearest } from './timeline.ts'
 
+/** The slower grid needs complete reversal measurements. An untagged
+ * fault at a whole drawing only holds that graphic in the original. */
+export const pairsVerified = ({ faults, outputs }: Readings) =>
+  !faults?.some(([k, , kind]) => kind === 'pair' || outputs[k]?.[0] !== 0)
+
 /** The measurements that can affect any page setting, in the order of tools/record.py. A change
  * belongs to the source frame it ends. A faulty pair carries its words instead of contributing a score. */
 export const packReadings = (count: number, tau: number | null, inputs: readonly Input[]): Readings => {
-  const changes: [number, number, number][] = [], faults: [number, string][] = []
+  const changes: [number, number, number][] = [], faults: Fault[] = []
   const n = (j: number) => nearest(inputs[j]!.t, count)
   let searched: boolean | undefined
-  const outputs = inputs.map(({ t, counts: c, drag, edge, fault }, k): Reading => {
+  const outputs = inputs.map(({ t, counts: c, drag, edge, fault, pairFault }, k): Reading => {
     if ((t === Math.floor(t)) !== (c === undefined)) throw new Error(`record: counts disagree with the instant of output ${k}`)
-    if (fault !== undefined) faults.push([k, fault])
+    if (fault !== undefined) faults.push(pairFault || (drag && !c) ? [k, fault, 'pair'] : [k, fault])
     else if (drag) {
       if (!closes(n, k)) throw new Error(`record: no change closes at output ${k}`)
       if (drag[1]) changes.push([n(k - 1), drag[1], drag[0]])

@@ -98,7 +98,7 @@ export type Edge = { bare: readonly [number, number, number], pieces: readonly P
 /** One output in order, as moved: moved.ts's Output with its edge readings, and a fault of its own (the card's
  * dragged pair missing where a call closes, or given where none does, or a whole instant over which a graphic could not be
  * kept in place): a policy that holds outputs holds it for that, with these words. Its pair, if any, is not read. */
-export type Input = Output & { edge?: Edge, fault?: string }
+export type Input = Output & { edge?: Edge, fault?: string, pairFault?: true }
 
 const SIDES = ['left', 'right', 'top', 'bottom'] as const
 /** cli.edge: why the edge of one output is not continued at `deep` px or more, or undefined. `tau`: the shot's noise
@@ -201,7 +201,7 @@ const isWhole = (t: number) => t === Math.floor(t)
 
 /** Whether an output's fault refuses the shot: where a policy holds nothing. But a whole instant over which a graphic could not
  * be kept in place spoils that picture alone, and is held also where tears are kept. */
-export const refuses = (o: Input, p: Policy) => o.fault !== undefined && !skips(p) && !(p.torn === 'keep' && isWhole(o.t) && !o.drag)
+export const refuses = (o: Input, p: Policy) => o.fault !== undefined && !skips(p) && !(p.torn === 'keep' && isWhole(o.t) && !o.drag && !o.pairFault)
 
 type Judging = { count: number, tau?: number, tracks?: readonly Track[], lead?: number, retained?: ReadonlyMap<number, string> }
 

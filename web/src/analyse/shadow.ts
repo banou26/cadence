@@ -35,11 +35,10 @@ import { lumaParams, repairOf, rowOf, UNIT, units16 } from '../source/host.ts'
 import { sameKind, stages } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
 import { smallPicture, sourceSize, type Size } from '../source/size.ts'
-import { packReadings } from '../record/readings.ts'
+import { packReadings, pairsVerified } from '../record/readings.ts'
 import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { NO_GRID, NO_NOISE, orderOn, tabTable } from '../gate/evidence.ts'
 import { AUTO_CARRY } from '../gate/holds.ts'
-import { BORDER } from '../gate/moved.ts'
 import { apartOf, apartShare, AUTO_SHARE, colourMotion, extraAttempt, isGraphic, leadOf, looksOf, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../gate/order.ts'
 import { AUTO } from '../gate/policy.ts'
 import { matrixOf, moves } from '../record/track.ts'
@@ -314,12 +313,7 @@ const entryOf = (span: GateAsk['span'], shot: MovedShot, r: Attempt): Shot => {
   const { count, tau, lead, tracks, zone } = shot
   if (r.outputs.length !== span.outputs) throw new Error(`gate: judged ${r.outputs.length} outputs of ${span.outputs}`)
   const readings = packReadings(count, tau * 255, r.outputs.map((o) => inputOf(o, true)))
-  // A whole drawing closes no reversal on either grid. An unexpected
-  // pair still takes precedence over graphic doubt at that same instant.
-  if (takesFiner(span.step) && (!readings.faults || readings.faults.every(([k]) => {
-    const { t, read } = r.outputs[k]!
-    return Number.isInteger(t) && !read.drag && (read.doubtMost ?? 0) > BORDER
-  }))) {
+  if (takesFiner(span.step) && pairsVerified(readings)) {
     const changes: [number, number, number][] = []
     for (const k of standardCalls(r.outputs.map((o) => o.n), span.first)) {
       const pair = r.outputs[k]!.read.drag

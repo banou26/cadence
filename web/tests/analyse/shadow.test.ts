@@ -16,7 +16,7 @@ import { callsOf } from '../../src/gate/drag.ts'
 import { H, W } from '../../src/host.ts'
 import { instantsOf, nearest } from '../../src/record/timeline.ts'
 import { inputsOf } from '../../src/record/index.ts'
-import { selectShot } from '../../src/stream/selection.ts'
+import { displayChoice, selectShot } from '../../src/stream/selection.ts'
 import { AUTO_CARRY } from '../../src/gate/holds.ts'
 import { AUTO, decide } from '../../src/gate/policy.ts'
 import { engine } from '../../src/render/index.ts'
@@ -331,7 +331,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     /** the card's submit (from 1) before which `due` turns false, or wanted does; the card throws */
     dueUntil?: number, wantedUntil?: number, cardThrows?: boolean, inTime?: boolean
     /** (the review of 8b) the call output whose dragged pair the card does not give back */
-    noPair?: number, extraPair?: number, doubtAt?: number, edge?: boolean, refuse?: boolean, submitMs?: number, fast?: boolean
+    noPair?: number, extraPair?: number, doubtAt?: number, edge?: boolean, refuse?: boolean, submitMs?: number, fast?: boolean, fortyEight?: boolean
     /** the blocks near a graphic to keep in place */
     zone?: Uint32Array
     /** from how many px on a held drawing that is carried counts */
@@ -340,8 +340,9 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
   }
   const calls = [...new Set(callsOf(instants.map((t) => nearest(t, COUNT))))]
   const run = async (o: Setup = {}) => {
-    const poses = o.fast ? instantsOf(0, 0, 5 * COUNT, [1, 5]) : instants
-    const measured = o.fast ? callsOf(poses.map((t) => nearest(t, COUNT)), 2) : calls
+    const step: [number, number] | undefined = o.fast ? [1, 5] : o.fortyEight ? [1, 2] : undefined
+    const poses = step ? instantsOf(0, 0, step[1] * COUNT, step) : instants
+    const measured = callsOf(poses.map((t) => nearest(t, COUNT)), o.fast ? 2 : 1)
     const r = recorder({ timestamps: o.timestamps ?? true })
     const queued: boolean[] = []
     const rgba = r.g.device.createBuffer({ size: 16, usage: 4 })
@@ -395,7 +396,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     }
     const ask: GateAsk = {
       submitMs: o.submitMs,
-      instants: poses, span: { frames: [0, COUNT - 1], first: 0, outputs: poses.length, ...(o.fast && { step: [1, 5] as [number, number] }) },
+      instants: poses, span: { frames: [0, COUNT - 1], first: 0, outputs: poses.length, ...(step && { step }) },
       inTime: (k) => { kinds.push(k); return o.inTime ?? true },
       due: () => !(hanging && o.onHang === 'due') && (o.dueUntil === undefined || submits < o.dueUntil),
       room: (n) => {
@@ -519,13 +520,41 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     expect(alive).toEqual([])
     expect(readings.faults).toEqual([[20, expect.stringContaining('whole instant')]])
     expect(readings.changes60).toEqual(calls.map((k) => [nearest(instants[k - 1]!, COUNT), 7 + 2 * k, 0]))
+    const kept = selectShot(g.entry!, 0, 'keep')!
+    expect(kept.moved!.held).toEqual(g.entry!.moved!.held)
+    expect(displayChoice(kept, g.entry!, 0, 'keep', [2, 5]).shot?.moved?.held).toEqual([
+      { k: 10, t: 4, why: readings.faults![0]![1] },
+    ])
     for (const fault of [{ noPair: 4 }, { noPair: 8 }, { noPair: 13 }, { extraPair: 9 }, { extraPair: 20 }]) {
       const bad = await run({ ...settings, ...fault })
       const measured = bad.g.entry!.moved!.readings!
       expect(measured.faults?.some(([, why]) => why.includes('pair'))).toBe(true)
       expect(measured.changes60).toBeUndefined()
+      const k = fault.extraPair ?? fault.noPair
+      expect(selectShot(bad.g.entry!, 0, 'auto')?.moved?.held?.some((h) => h.k === k)).toBe(true)
+      expect(selectShot(bad.g.entry!, 0, 'keep')).toBeUndefined()
       expect(bad.alive).toEqual([])
     }
+  })
+
+  it('keeps the genuine 48 fps reversal beside a whole drawing and refuses a stray pair on the drawing', async () => {
+    const settings = { fortyEight: true, doubtAt: 20 }
+    const good = (await run(settings)).g.entry!
+    const bad = (await run({ ...settings, extraPair: 20 })).g.entry!
+    expect(good.moved!.readings!.changes).toContainEqual([10, 7, 0])
+    expect(bad.moved!.readings!.changes).toEqual(good.moved!.readings!.changes)
+    expect(selectShot(good, 0, 'keep')?.moved?.held).toEqual([{ k: 20, t: 10, why: expect.any(String) }])
+    expect(selectShot(bad, 0, 'auto')?.moved?.held).toEqual([{ k: 20, t: 10, why: expect.any(String) }])
+    expect(selectShot(bad, 0, 'keep')).toBeUndefined()
+  })
+
+  it('preserves a pair fault on an included whole instant when changing the display rate', async () => {
+    const bad = (await run({ fast: true, extraPair: 15 })).g.entry!
+    const auto = selectShot(bad, 0, 'auto')!
+    expect(displayChoice(auto, bad, 0, 'auto', [3, 5]).shot?.moved?.held).toEqual([{ k: 5, t: 3, why: expect.any(String) }])
+    expect(displayChoice(auto, bad, 0, 'keep', [3, 5]).shot).toBeUndefined()
+    bad.moved!.readings!.changes60 = []
+    expect(selectShot(bad, 0, 'keep')).toBeUndefined()
   })
 
   it('the tab keeps the judged counts, edges and changes, then switches without analysing the shot again', async () => {

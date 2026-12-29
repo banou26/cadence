@@ -24,6 +24,10 @@ export type Held = { k: number, t: number, why: string }
  * its bare block [most, count, depth] (0 for none) and its fill pieces [side, depth, reading (px, null where it cannot
  * be read), mismatch (codes)]. The counts no verdict reads are not carried. */
 export type Reading = readonly [counts: readonly number[] | 0, bare?: readonly [number, number, number] | 0, pieces?: readonly (readonly [number, number, number | null, number])[]]
+
+/** Whole drawings can have graphic holds. Tag a pair fault there so Keep can distinguish the two. */
+export type Fault = readonly [k: number, why: string, kind?: 'pair']
+
 /** An attempt's readings: the seam's noise in codes (null where the file has none), one reading an output of the shot
  * in order, and each change of source frame [m, judged, taken back] (decide reads it at the output its call closes on). */
 export type Readings = {
@@ -32,7 +36,7 @@ export type Readings = {
    * Absence means no fallback was measured. A verified list can be empty. */
   changes60?: readonly (readonly [number, number, number])[]
   /** Only the tab can have a faulty pair or have measured just the mismatch. */
-  faults?: readonly (readonly [number, string])[]
+  faults?: readonly Fault[]
   seam?: 'unsearched'
 }
 /** A shot whose moved attempt the policy refused: that attempt's tracks and readings, so another policy can convert
@@ -84,7 +88,8 @@ export const inputsOf = (r: Readings, instants: readonly number[], count: number
   const at = new Map<number, number>()
   for (const k of callsOf(ns)) at.set(ns[k - 1]!, k)
   const drag = new Map<number, [number, number]>()
-  const faults = new Map(r.faults)
+  const faults = new Map<number, Fault>()
+  for (const f of r.faults ?? []) faults.set(f[0], f)
   for (const [m, judged, taken] of r.changes) {
     const k = at.get(m)
     if (k === undefined) fail(`no output closes the change from frame ${m}`)
@@ -105,7 +110,11 @@ export const inputsOf = (r: Readings, instants: readonly number[], count: number
       ? { bare: bare || [0, 0, 0] as const, pieces: (pieces ?? []).map(([side, depth, reading, mismatch]) => ({ side: side as 0 | 1 | 2 | 3, depth, reading, mismatch, ...(r.seam === 'unsearched' && { searched: false }) })) }
       : undefined
     const input: Input = { t }
-    if (faults.has(k)) input.fault = faults.get(k)!
+    const fault = faults.get(k)
+    if (fault) {
+      input.fault = fault[1]
+      if (fault[2] === 'pair') input.pairFault = true
+    }
     if (drag.has(k)) input.drag = drag.get(k)!
     if (counts) input.counts = counts
     if (edge) input.edge = edge

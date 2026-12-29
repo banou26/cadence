@@ -1,10 +1,11 @@
 import type { Policy } from '../gate/policy.ts'
-import type { Shot, Tried } from '../record/index.ts'
+import type { Fault, Shot, Tried } from '../record/index.ts'
 import type { CadenceMode, Picture } from './messages.ts'
 
 import { limitText, pyPercent } from '../gate/moved.ts'
 import { allOf, AUTO, decideShot } from '../gate/policy.ts'
 import { inputsOf } from '../record/index.ts'
+import { pairsVerified } from '../record/readings.ts'
 import { instantsOf, STEP, takesFiner, type Fraction } from '../record/timeline.ts'
 
 /** Complete frame readings plus the independent motion test that Auto applied before the frame checks. */
@@ -56,10 +57,8 @@ const judged = ({ frames: [a, b], first, outputs, step }: Shot, offset: number, 
 /** Rejudge the movie's even poses with the reversals measured at those same instants. */
 const halved = (entry: Checked, offset: number): Checked | undefined => {
   const m = entry.moved ?? entry.tried
-  if (!takesFiner(entry.step) || m?.readings?.outputs.length !== entry.outputs || !m.readings.changes60) return
+  if (!takesFiner(entry.step) || m?.readings?.outputs.length !== entry.outputs || !m.readings.changes60 || !pairsVerified(m.readings)) return
   const { outputs, changes60, faults } = m.readings
-  // Only a graphic hold on a whole drawing can coexist with verified changes60.
-  if (faults?.some(([k]) => outputs[k]?.[0] !== 0)) return
   const half = thinned(entry, STEP)
   const even = (k: number) => (entry.first + k) % 2 === 0
   const attempt = { ...m, readings: { ...m.readings, changes: changes60, outputs: outputs.filter((_, k) => even(k)),
@@ -119,10 +118,10 @@ export const displayChoice = (shot: Shot, checked: Checked | undefined, offset: 
     const k = (standard.first + h.k) * 2 / p - few.first
     if (Number.isInteger(k) && k >= 0 && k < few.outputs && !retained.has(k)) retained.set(k, h.why)
   }
-  const faults: [number, string][] = []
-  for (const [i, why] of readings.faults ?? []) {
+  const faults: Fault[] = []
+  for (const [i, ...fault] of readings.faults ?? []) {
     const k = (i - start) / stride
-    if (Number.isInteger(k) && k >= 0 && k < few.outputs) faults.push([k, why])
+    if (Number.isInteger(k) && k >= 0 && k < few.outputs) faults.push([k, ...fault])
   }
   const policy = mode === 'auto' || mode === 'original' ? AUTO : checks(mode)
   const result = judged(few, offset, { tracks: m.tracks, lead: m.lead,

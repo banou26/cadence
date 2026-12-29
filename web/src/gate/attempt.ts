@@ -81,16 +81,16 @@ export type Device = { g: Gpu, source: Source, table?: Float32Array, repair?: Re
 export type Scored = {
   k: number, t: number, n: number, read: Read, drag?: readonly [number, number], row?: Row
   /** with a policy: why the output is held (its check and the reference's words), and its fault (a dragged pair) */
-  held?: Pick<Held, 'check' | 'why'>, fault?: string
+  held?: Pick<Held, 'check' | 'why'>, fault?: string, pairFault?: true
 }
 
 /** The policy's input for an output, also the source for the tab's saved readings. */
-export const inputOf = ({ k, t, read, drag, fault }: Scored, measureEdge: boolean): Input => {
+export const inputOf = ({ k, t, read, drag, fault, pairFault }: Scored, measureEdge: boolean): Input => {
   if (measureEdge && !read.pieces) throw new Error(`gate: output ${k} has no seam reading`)
   return {
     t, ...(measureEdge && { edge: { bare: read.bare, pieces: read.pieces! } }),
     ...(drag && { drag }), ...(t !== Math.floor(t) && { counts: countsOf(ownOf(read)) }),
-    ...(fault !== undefined && { fault }),
+    ...(fault !== undefined && { fault }), ...(pairFault && { pairFault }),
   }
 }
 
@@ -363,12 +363,15 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
           const primary = closing.has(j), duplicate = copied.has(j)
           const r = duplicate ? { ...read, drag: scored[j - 1]!.drag } : read
           const expected = primary || standard?.has(j) || duplicate
-          const fault = duplicate && read.drag ? `gate: unexpected pair at shared output ${j}`
+          const pairFault = duplicate && read.drag ? `gate: unexpected pair at shared output ${j}`
             : expected && !r.drag ? `gate: output ${j} (t ${t}): a dragged call closes there and the card gave no pair; it is never judged as (0, 0)`
             : !expected && r.drag ? `gate: output ${j} (t ${t}): the card gave a dragged pair where no call closes`
-            : holds && whole && (r.doubtMost ?? 0) > BORDER ? `a moving picture torn at its edge: ${r.doubtMost} pixels that no other frame shows, in one window of a whole instant, over ${BORDER}` : undefined
+            : undefined
+          const fault = pairFault ?? (holds && whole && (r.doubtMost ?? 0) > BORDER
+            ? `a moving picture torn at its edge: ${r.doubtMost} pixels that no other frame shows, in one window of a whole instant, over ${BORDER}` : undefined)
           if (fault !== undefined && !holds) throw new Error(fault)
-          const output = { k: j, t, n: ns[j]!, read: r, ...(primary && r.drag && { drag: r.drag }), ...(fault !== undefined && { fault }) }
+          const output: Scored = { k: j, t, n: ns[j]!, read: r, ...(primary && r.drag && { drag: r.drag }), ...(fault !== undefined && { fault }) }
+          if (whole && pairFault) output.pairFault = true
           scored.push(output)
           rowOf.push(whole ? undefined : rows++)
           fed.push(inputOf(output, moved.measureEdge))

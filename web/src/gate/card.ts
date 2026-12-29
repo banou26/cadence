@@ -891,6 +891,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const prepare = n !== last
       if (prepare) followed = 'none'
       const info = reads[k]!
+      const proof = before[k]![0]
+      const copySide = prepare && opt.readingsOnly && e.source === 'reference'
+        ? proof?.sides.find((side) => proof.plain[side]) : undefined
       const checks = info.checks ??= opt.readingsOnly ? motionChecks(shot, moving, o.plan) : 'all'
       const stuck = checks !== 'none', strictOnly = checks === 'strict'
       const { kind, a, b } = info.picture ??= pictureOf(o.plan)
@@ -923,7 +926,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       // The two lighting passes may borrow the follow words only when this
       // output is about to replace them for the same drawing.
       const reuse = opt.readingsOnly && follows && !selective && leadIndex >= 0 && before[k]!.length > 0
-      return { kind, a, b, prepare, save, joined, follows, followed, selective, strictOnly, isolate, reuse, passes, holds: before[k], needed, detail, drag: callAt[k] }
+      return { kind, a, b, prepare, copySide, save, joined, follows, followed, selective, strictOnly, isolate, reuse, passes, holds: before[k], needed, detail, drag: callAt[k] }
     })
     const units = unitsOf(work, [plain, T - plain], opt.readingsOnly, { costs, room })
     const count = units.at(-1)!.output + 1
@@ -1045,7 +1048,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         case 'holdsLight': {
           const checks = work[u.output]!
           const save = checks.save ? 2 : checks.reuse && writeFrame(u.output) ? 1 : 0
-          const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ y0: p.y0, rows: p.rows, at: layers(), back: lead0, front: IDENTITY_AT, side: s, slot: stamp, p0: save, p1: res }), holdTable(), undefined, undefined, pr!.plan, e.sides.moved, undefined, e.sides.n]
+          const scratch = u.kind === 'holdsShift' ? e.sides.P : e.sides.moved
+          const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ y0: p.y0, rows: p.rows, at: layers(), back: lead0, front: IDENTITY_AT, side: s, slot: stamp, grid: Number(checks.copySide === s), p0: save, p1: res }), holdTable(), undefined, undefined, pr!.plan, scratch, undefined, e.sides.n]
           r[16] = e.sides.store
           r[14] = buffer
           r[17] = results
@@ -1218,7 +1222,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           pass.setBindGroup(0, m.bind, [k * ENTRY])
           pass.dispatchWorkgroups(Math.ceil(W / 16), Math.ceil(p.rows / 16))
         } else if (u.kind === 'prepare') {
-          run(e.prepare(n, o.base, o.plan.kept), pass)
+          run(e.prepare(n, o.base, o.plan.kept, work[u.output]!.copySide !== undefined), pass)
         } else if (u.job) {
           // Keep the same binding with no candidates. The last table is
           // then unused, outside every active table, and never read back.

@@ -359,16 +359,17 @@ const makeEngine = async (g: Gpu, mode: Mode, table: Float32Array | undefined, s
   const frame16: [number, number] = [Math.ceil(W / 16), Math.ceil(H / 16)]
 
   /** The working values of frame n into P: once a source frame. The border's judging starts afresh with it (a frame's
-   * judging holds for every output of frame n, render.wgsl), and so do the marks of a graphic that keeps its place. */
-  const prepare = (n: number, base = 0, kept?: Kept): Weighted => {
+   * judging holds for every output of frame n, render.wgsl), and so do the marks of a graphic that keeps its place.
+   * Set copied only when the immediately preceding lighting proof wrote this entire drawing to P. */
+  const prepare = (n: number, base = 0, kept?: Kept, copied = false): Weighted => {
     const s = writePlan(n, undefined, 0, base, 0, false, kept)
     const buffers = bindingsFor(s)
-    const bindGroup = buffers('prepare', { dst: P })
+    const bindGroup = !copied && buffers('prepare', { dst: P })
     const clear = buffers('clear', { out: tally })
     const marks = kept ? buffers('marks', { src: P, dst: tmp, out: tally }) : undefined
     return (pass) => {
       current(s)
-      run(pass, 'prepare', bindGroup, frame16)
+      if (bindGroup) run(pass, 'prepare', bindGroup, frame16)
       run(pass, 'clearTally', clear, [Math.ceil(TALLY_WORDS / 256)])
       if (marks) for (const entry of ['compare', 'label'] as const) run(pass, entry, marks, frame16)
     }

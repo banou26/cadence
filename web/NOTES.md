@@ -16324,3 +16324,26 @@ The same retry cannot fire again in that run. A worker that has
 already replied, a stream that has ended, an unreadable packet,
 encryption, media errors and detaching still stop this path. A device
 failure reported by the worker keeps its own ordinary backoff.
+
+## Preparing a reference drawing during lighting, 30 December 2026
+
+Each translated side of a stationary proof already reads the entire
+source drawing. The first such side can fill the prepared buffer
+when the next job will prepare that very drawing. Other lighting
+passes retain their scratch layout. Clear the tally, compare the
+graphics and apply their labels exactly as before. Dirty the target
+before the test to prove that no part relies on an earlier preparation.
+
+Against the private build da6604d8 after alpha.28, a 36-pair 1080p
+test in M6 Chromium 159 reduced combined preparation and translated
+lighting time by a median 23.43% (32 wins). The GPU portion of the
+frame checks took 6.32% less at the paired median. Complete analysis
+went from 125.88 to 125.30 seconds across all pairs. The 24-pair
+RTX 5090 test in Chrome 158 had essentially unchanged preparation
+plus lighting (0.15% longer). Elapsed totals went from 77.68 to
+82.24 seconds. Even the unmodified pan shader varied by 3.72% there.
+All decisions and readings matched on both machines.
+
+A wider 32 by 16 pan tile used 15.22% fewer source reads and retained
+identical taps. It was slightly slower than the 16 by 16 tile on M6
+and 4.94% slower on the desktop. Keep just the preparation change.

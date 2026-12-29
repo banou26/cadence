@@ -64,6 +64,9 @@ fn light(g: vec3u, l: u32, w: vec3u, shifted: bool) {
     var rf = 0.0;
     if (save || rb > 0.0) { rf = rough(pf, a); }
     let i = y * W + g.x;
+    // A translated proof needs no intermediate warp. Its first selected side
+    // can write the same reference pixels as prepare into that binding.
+    if (shifted && u.grid != 0u) { tmp[i] = vec4f(a, 0.0); }
     let ok = min(rb, rf) < u.thr4 && pb.inside && pf.inside;
     var nearer = a;
     if (save) {

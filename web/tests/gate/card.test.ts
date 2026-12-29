@@ -1268,6 +1268,37 @@ describe('the card on a made-up device', () => {
     } finally { c.destroy(); e.destroy() }
   })
 
+  it.for([false, true])('copies a fresh drawing once during translated lighting, with graphic %s', async (graphic) => {
+    const { c, e, calls, words } = await card(32, 123, measured(), false, false, true, true)
+    const move = pan([10.25])
+    const input = move(4.6)
+    if (graphic) {
+      const model = { ...input.shot, lead: 0, tau: input.tau, curves: input.shot.tracks.map(curveOf), zone: new Uint32Array(256).fill(1) }
+      input.plan = planOf(model, 4.6)
+      expect(input.plan.kept).toBeDefined()
+    }
+    const names = new Map([...ids(calls)].map(([name, id]) => [`  setPipeline #${id}`, name]))
+    const run = async (reused = false) => {
+      const from = calls.length
+      report(words, 0, true, true, reused)
+      fillHold(words, 0)
+      expect(await c.batch([input])).toHaveLength(1)
+      return calls.slice(from).flatMap((line) => names.get(line) ?? [])
+    }
+    try {
+      const passes = await run()
+      expect(passes.filter((p) => p === 'holds holdsShift').length).toBeGreaterThanOrEqual(2 * Math.ceil(H / 123))
+      expect(passes).not.toContain('prepare')
+      expect(passes.filter((p) => ['clearTally', 'compare', 'label'].includes(p)))
+        .toEqual(graphic ? ['clearTally', 'compare', 'label'] : ['clearTally'])
+      c.forget()
+      // The proof is still present, but its lighting does not run again.
+      const next = await run(true)
+      expect(next).toContain('prepare')
+      expect(next).not.toContain('holds holdsShift')
+    } finally { c.destroy(); e.destroy() }
+  })
+
   it('keeps the separate pass when the earlier proof did not measure motion', async () => {
     const { c, e, words } = await card(32, undefined, measured(), false, false, true)
     const move = pan([10.25])

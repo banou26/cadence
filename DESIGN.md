@@ -2631,6 +2631,13 @@ the shifted neighbour or needed for the comparison below. Price this pass
 separately. For diagnostics, keep the separate row pass. A general warp
 still finishes both axes before lighting.
 
+A live translation proof can prepare the same reference drawing when it
+runs immediately before preparation. On the first translated side only,
+write every source colour and zero alpha to the prepared picture, even
+outside the motion or lighting support. Each band still verifies its
+rows. Always reset the border and process graphics after the proof.
+A reused proof or an already prepared drawing cannot make this copy.
+
 When both translated neighbours are being checked immediately before a
 tiled motion comparison for the same drawing, save four flags per
 neighbour in the space of the upcoming follow words. These say whether

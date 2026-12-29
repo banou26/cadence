@@ -515,6 +515,8 @@ export const diagonalChecks = async (power: Power, extra?: 'many' | 'hold' | 'co
     const lighting = device.createBuffer({ size: 2 * size, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST })
     let c: GateCard | undefined
     try {
+      // A previous run on this engine already prepared exactly this drawing.
+      if (readingsOnly) device.queue.writeBuffer(e.sides.P, 0, new Float32Array(W * H * 4).fill(2))
       c = await gateOn(g, e, { drags: false, readingsOnly, band: 123, lighting })
       const [row] = await c.batch([{ plan, shot, tau }])
       const words = extra && !colour && await wordsOf(device, c.follow!, W * H)
@@ -524,7 +526,7 @@ export const diagonalChecks = async (power: Power, extra?: 'many' | 'hold' | 'co
         words[i] = w & 0x11111111 ? w & 0x33333333 : 0
       }
       return {
-        row, moved: await digest(e.movedOf(plan)), lighting: [await field(lighting, 0), await field(lighting, 1)],
+        row, prepared: await digest(e.sides.P), moved: await digest(e.movedOf(plan)), lighting: [await field(lighting, 0), await field(lighting, 1)],
         holds: await planeOf(device, c.follow!), frame: c.plane?.n, warp: c.stats.encoded.warpRows ?? 0,
         shifts: c.stats.encoded.holdsShift ?? 0,
         ...(words && {

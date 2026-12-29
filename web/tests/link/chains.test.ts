@@ -322,12 +322,51 @@ describe('a follow\'s rules on made-up pairs', () => {
     }
     const checked: number[][] = []
     const result = await rigidOf(ops, pairs, all, (m) => checked.push(m))
-    expect(asked).toEqual([0, 1, 2, 0, 1, 2])
+    expect(asked).toEqual([0, 2, 1, 0, 2, 1])
     expect(result.map((r) => [r.rigid, r.owned.length])).toEqual([[false, 3], [true, 0], [true, 3]])
     expect(checked.map((m) => Math.round(m[2]!))).toEqual([9, 5, 5, 9, 9, 5, 5])
     expect((await rigidOf(ops, pairs, all))[1]!.owned).toHaveLength(3)
     await expect(rigidOf(ops, pairs, all, () => { throw new Error('invalid') })).rejects.toThrow('invalid')
   })
+  it.for([false, true])('counts redraws and requires strictly more than half the steps before omitting ownership (majority %s)', async (majority) => {
+    const pairs = Array.from({ length: 6 }, () => ({ matrices: [T(0), T(5), T(9)], supports: [1, 0.01, 0.0001] }))
+    const states: State[] = ['move', 'hold', 'move', 'redraw', 'move', 'hold']
+    const chain = {
+      states: new Map(states.entries()), picks: new Map([[0, 1], [2, 1], [4, 1]]), regions: new Map<number, number>(),
+    }
+    const other = { states: new Map<number, State>([[4, 'move']]), picks: new Map([[4, 2]]), regions: chain.regions }
+    const asked: number[] = []
+    const ops: Ops<number> = {
+      ...scripted(50, () => []),
+      owned: async (items, skip) => {
+        const answers: [number, number][] = []
+        for (let i = 0; i < items.length;) {
+          const { q, hold } = items[i++]!
+          asked.push(q)
+          answers.push([hold ? 5 : q === 0 || q === 2 || (majority && q === 3) ? 4 : 0, 5])
+          i += skip?.(i, answers) ?? 0
+        }
+        return answers
+      },
+    }
+    const checked: number[][] = []
+    const live = await rigidOf(ops, pairs, [chain, other], (m) => checked.push(m))
+    expect(asked).toEqual(majority ? [0, 2, 3] : [0, 2, 3, 4, 1, 5])
+    expect(live[0]!.owned.map((o) => o.q)).toEqual(asked)
+    expect(checked).toHaveLength(majority ? 4 : 0)
+    expect(live[0]!.rigid).toBe(majority)
+    expect(live[1]!.rigid).toBe(false)
+    asked.length = 0
+    const full = await rigidOf(ops, pairs, [chain, other])
+    expect(asked).toEqual([0, 1, 2, 3, 4, 5])
+    expect(full[0]!.rigid).toBe(majority)
+    if (majority) {
+      await expect(rigidOf(ops, pairs, [chain, other], (m) => {
+        if (m === pairs[4]!.matrices[2]) throw new Error('invalid competitor')
+      })).rejects.toThrow('invalid competitor')
+    }
+  })
+
   it('_rigid asks nothing of a chain too weak to be solved', async () => {
     const pairs = [0, 1].map(() => ({ matrices: [T(0), T(5), T(9)], supports: [1, 0.0002, 0.01] }))
     const chain = (k: number) => ({ states: new Map<number, State>([[0, 'move'], [1, 'move']]), picks: new Map([[0, k], [1, k]]), regions: new Map<number, number>() })
@@ -424,6 +463,49 @@ describe('a follow that cannot come to three moves', () => {
     expect(steps[8]!.expected[0]).toBe(6)
     expect.soft(used.has).toHaveBeenCalledTimes(10)
     expect(new Set(steps.slice(0, 7).map((s) => s.m)).size).toBe(1)
+  })
+
+  it.for([0, 2])('reuses only the predicted regions on the measured path from seed %i', async (seed) => {
+    const pairs = [4, 5, 4].map((dx) => ({ matrices: [T(0), T(dx)], supports: [1, 0.05] }))
+    for (const vote of [MOVES, HOLDS, [0, 0, 0, 0]]) {
+      const run = async (reuse: boolean) => {
+        const ops = scripted(50, (_q, asks) => asks.map((a) => a.ms.map(() => vote)))
+        let carries = 0, keeps = 0
+        const taken = new Set<number>(), discard = vi.fn()
+        ops.carry = (r, m) => { carries++; return r * 13 + m[2]! }
+        ops.keep = (r, q) => { keeps++; return r * 23 + q + 100 }
+        ops.ahead = {
+          room: () => 32,
+          ask: (now, predict, retain) => {
+            if (reuse) expect(retain).toBe(true)
+            return Promise.all([now, ...predict()].map(({ q, region, asks }) => ops.ask(q, region, asks)))
+          },
+          adopt: reuse ? (r) => taken.add(r) : undefined, discard,
+        }
+        const result = await follow(ops, pairs, seed, 1, new Set(), false)
+        expect(discard).toHaveBeenCalledTimes(2)
+        return { result, carries, keeps, taken }
+      }
+      const full = await run(false), live = await run(true)
+      expect(live.result).toEqual(full.result)
+      expect(live.taken.has(live.result.chain.regions.get(1)!)).toBe(true)
+      expect(live.carries).toBeLessThan(full.carries)
+      expect(live.keeps).toBe(full.keeps - Number(vote === MOVES))
+    }
+  })
+
+  it('uses a backward vote region again only for a redraw without predictions', async () => {
+    const pairs = [5, 4].map((dx) => ({ matrices: [T(0), T(dx)], supports: [1, 0.05] }))
+    for (const vote of [MOVES, HOLDS, [0, 0, 0, 0]]) {
+      const ops = scripted(50, (_q, asks) => asks.map((a) => a.ms.map(() => vote)))
+      const carry = vi.fn((_r: number, m: number[]) => m[2]!)
+      ops.carry = carry
+      ops.ahead = { room: () => 0, ask: async () => [], adopt: () => {} }
+      const { chain } = await follow(ops, pairs, 1, 1, new Set(), false, -1)
+      const state = vote === MOVES ? 'move' : vote === HOLDS ? 'hold' : 'redraw'
+      expect(carry).toHaveBeenCalledTimes(state === 'redraw' ? 1 : 2)
+      if (state !== 'move') expect(chain.regions.get(0)).toBeCloseTo(state === 'redraw' ? -4 : 0)
+    }
   })
 
   it('shares a predicted plan across a hold and redraw, preserving tied order and distinct regions', async () => {

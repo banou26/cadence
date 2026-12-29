@@ -429,7 +429,7 @@ export const cardOn = async (
     }
   }
 
-  /** A follow's questions. `make` queues the regions of the predicted ones, which `free` gives back once the read has left. */
+  /** `make` queues the predictions. After submission `free` can return their regions or reserve them for this follow. */
   type Asked = { own: { over: boolean }, make: () => Question<number>[], free: () => void, answer: PromiseWithResolvers<Answer[]>, questions?: Question<number>[] }
   let waiting: Asked[] = [], reading = false
   /** The regions of follows that ended while a read was leaving, whose passes may still need them. */
@@ -501,9 +501,18 @@ export const cardOn = async (
       if (!temporary) expanded.set(key, id)
       return id
     }
-    const ask = async (now: Question<number>, predict: () => Question<number>[] = () => []) => {
-      const extra: number[] = []
+    let reserved: number[] | undefined
+    const discard = () => {
+      if (!reserved) return
+      for (const id of reserved) if (!mine.has(id)) release(id)
+      reserved = undefined
+    }
+    const ask = async (now: Question<number>, predict?: () => Question<number>[], retain = false) => {
+      discard()
+      let extra: number[] | undefined
       const make = () => {
+        if (!predict) return [now]
+        extra = []
         temporary = extra
         try {
           return [now, ...predict()]
@@ -511,10 +520,17 @@ export const cardOn = async (
           temporary = undefined
         }
       }
-      const free = () => { for (const id of extra.splice(0)) release(id) }
+      const free = () => {
+        if (!extra) return
+        if (retain && !own.over) reserved = reserved ? reserved.concat(extra) : extra
+        else for (const id of extra) release(id)
+      }
       if (!shared) {
         try {
           return (await askGroups([make()]))[0]!
+        } catch (error) {
+          retain = false
+          throw error
         } finally {
           free()
         }
@@ -522,7 +538,13 @@ export const cardOn = async (
       const answer = Promise.withResolvers<Answer[]>()
       waiting.push({ own, make, free, answer })
       if (!reading) void readShared()
-      return answer.promise
+      if (!retain) return answer.promise
+      try {
+        return await answer.promise
+      } catch (error) {
+        discard()
+        throw error
+      }
     }
     const chainOps = {
       decisive: (q: number, k: number) => {
@@ -563,6 +585,11 @@ export const cardOn = async (
         // A motion needs at most two matrices with its base, and each of the predictions up to two carries.
         room: () => votes.ready() ? Math.max(0, Math.min(SLOTS, Math.floor((MATS - cursor - 6) / 2))) : 0,
         ask,
+        discard,
+        adopt: keepParts || tapOn() ? undefined : (id: number) => {
+          if (own.over || (!mine.has(id) && !reserved?.includes(id))) throw ended
+          mine.add(id)
+        },
       },
       settle: async (kept: number[]) => {
         if (shared) {
@@ -573,6 +600,7 @@ export const cardOn = async (
           }
           waiting = waiting.filter((x) => x.own !== own)
         }
+        discard()
         const ids = [...new Set(kept)].filter((id) => regions.has(id) && !host.has(id) && !pinned.has(id))
         const room = capacity - pinned.size
         const overflow = ids.slice(room)
@@ -601,7 +629,7 @@ export const cardOn = async (
     votesPerSubmit: () => votes.ready() ? Math.max(1, Math.floor(Math.min(SLOTS, MATS - cursor) / 2)) : 1,
     askMany: async (questions) => questions.length ? (await askGroups([questions]))[0]! : [],
     queue,
-    owned: async (asks) => {
+    owned: async (asks, skip) => {
       // link2: the states of a submit follow the card: the first submit one state, then as many as its measured time a
       // reading (the GPU's clock where the adapter has one, else the wall) lets under AIM ms, at most `batch` (on the AMD
       // part a batch of 32 states took 439 ms of its clock on shot 1877-22872, 16 took 226: over the 100 ms rule)
@@ -633,6 +661,11 @@ export const cardOn = async (
         stats.ownedLongest = Math.max(stats.ownedLongest, ms)
         these.forEach((_, i) => out.push([c[8 * i]!, c[8 * i + 1]!]))
         first += n
+        if (skip && first < asks.length) {
+          const count = skip(first, out)
+          if (!Number.isInteger(count) || count < 0 || first + count > asks.length) throw new RangeError('Invalid ownership skip.')
+          first += count
+        }
       }
       return out
     },

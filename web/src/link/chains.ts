@@ -41,6 +41,9 @@ export type Ask<R> = { seen: R, base: Matrix | null, ms: Matrix[] }
 export type Question<R> = { q: number, region: R, asks: Ask<R>[] }
 export type Answer = { sum: number, answers: number[][][] }
 
+type OwnedJob = { q: number, own: Matrix, others: Matrix[], hold: boolean }
+type Counts = [number, number]
+
 /** What the card does for the chains. Regions are handles the card keeps; `ask` is the one read-back of a pair: the
  * f32 sum of `region` and every ask's numbers. */
 export type Ops<R> = {
@@ -52,14 +55,21 @@ export type Ops<R> = {
   /** max(region * f32(0.9), decisive(q, k)) */
   keep: (region: R, q: number, k: number) => R
   ask: (q: number, region: R, asks: Ask<R>[]) => Promise<Answer>
-  /** On a fast card, answer the current question and the possible next ones in the same read. Regions made
-   * inside predict are temporary. Only the numerical answers survive the read. */
-  ahead?: { room: () => number, ask: (now: Question<R>, predict: () => Question<R>[]) => Promise<Answer[]> }
+  /** On a fast card, answer the current question and possible next ones in the same read.
+   * With retain, the follow can adopt predicted regions until it discards the rest,
+   * asks again or settles. Otherwise only the numerical answers survive the read. */
+  ahead?: {
+    room: () => number,
+    ask: (now: Question<R>, predict: () => Question<R>[], retain?: boolean) => Promise<Answer[]>,
+    adopt?: (region: R) => void,
+    discard?: () => void,
+  }
   /** Ops for one more follow beside those that run, `most` of them at once. Their questions share reads. What a follow
    * makes on its own ops goes with their `settle`, which ends the follow too if it still runs. */
   beside?: { most: () => number, open: () => Ops<R> }
-  /** _owned's counts in order, with the card choosing its batch size. */
-  owned: (asks: { q: number, own: Matrix, others: Matrix[], hold: boolean }[]) => Promise<[number, number][]>
+  /** Ownership counts in the order measured. After a batch skip may omit
+   * the next few questions, given their starting index and all answers so far. */
+  owned: (asks: OwnedJob[], skip?: (at: number, counts: readonly Counts[]) => number) => Promise<Counts[]>
   /** Keep only these regions after a follow. The implementation owns their storage until transfer or disposal. */
   settle: (kept: R[]) => Promise<void>
 }
@@ -424,12 +434,13 @@ const planOf = (pair: Candidates, q: number, near: ReturnType<typeof nearestOf>,
   return { expected, ones, tol, wide, off, cs, first, close, speedsAsk, q, expectedMotion, back, ms, slots: 1 + ms.length + Number(speedsAsk) }
 }
 type Plan = ReturnType<typeof planOf>
-type Reading = { plan: Plan, answer: Answer, next?: Map<State, Reading> }
+type Regions<R> = { here: R, next: R }
+type Reading<R> = { plan: Plan, answer: Answer, seen?: R, prior?: Regions<R>, next?: Map<State, Reading<R>> }
 
 /** A step that may have to be read: where the pass stands then, and how it came there. */
 type Row<R> = {
   plan: Plan, trend: Trend, previous: State, older?: State, misses: number, chance: number,
-  from?: Row<R>, region?: R, reading?: Reading,
+  from?: Row<R>, region?: R, seen?: R, prior?: Regions<R>, reading?: Reading<R>,
 }
 
 const stateIndex = (state?: State) => state === HOLD ? 1 : state === REDRAW ? 2 : state === MOVE ? 3 : 0
@@ -465,8 +476,8 @@ const questionOf = <R>(ops: Ops<R>, step: 1 | -1, region: R, plan: Plan): Questi
   return { q: plan.q, region, asks }
 }
 
-const advance = <R>(ops: Ops<R>, step: 1 | -1, region: R, q: number, motion: Matrix, pick?: number) => {
-  if (step === -1) region = ops.carry(region, inverse(motion))
+const advance = <R>(ops: Ops<R>, step: 1 | -1, region: R, q: number, motion: Matrix, pick?: number, seen?: R) => {
+  if (step === -1) region = seen ?? ops.carry(region, inverse(motion))
   if (pick !== undefined) region = ops.keep(region, q, pick)
   return { here: region, next: step === 1 ? ops.carry(region, motion) : region }
 }
@@ -486,6 +497,7 @@ export const follow = async <R>(
   const regions = new Map<number, R>([[p0, ops.decisive(p0, k0)]])
   const least = Math.max(1.0, REF.SLIVER * ops.decisiveSum(p0, k0))
   const steps: Step[] = []
+  const adopt = ops.ahead?.adopt
   const ends = { forward: '', backward: '' }
   let left = p0, right = p0
   let prior: { expected: number[], m: Matrix } | undefined
@@ -517,7 +529,7 @@ export const follow = async <R>(
     if (step === -1) trend = reverse
     let q = p0 + step, misses = 0
     let why = ''
-    let pending: Reading | undefined
+    let pending: Reading<R> | undefined
     /** The step after `from` if it comes to `state`. */
     const after = (from: Row<R>, state: State, chance: number, rows: Row<R>[]): Row<R> | undefined => {
       const at = from.plan.q, q = at + step
@@ -537,14 +549,15 @@ export const follow = async <R>(
       }
       return { plan, trend, previous: state, older: from.previous, misses, chance, from }
     }
-    const read = async (): Promise<Reading> => {
+    const read = async (): Promise<Reading<R>> => {
       const plan = planAt(q, trend, reachable.get(q))
       const now = questionOf(ops, step, region, plan)
+      const seen = adopt && step === -1 ? now.asks[0]!.seen : undefined
       const room = ops.ahead?.room() ?? 0
-      if (plan.slots >= room) return { plan, answer: await ops.ask(q, region, now.asks) }
+      if (plan.slots >= room) return { plan, seen, answer: await ops.ask(q, region, now.asks) }
       // The likeliest steps from here share the read, whatever path they lie on.
       const rows: Row<R>[] = [{
-        plan, trend, previous: states.get(q - step)!, older: states.get(q - 2 * step), misses, chance: 1, region,
+        plan, trend, previous: states.get(q - step)!, older: states.get(q - 2 * step), misses, chance: 1, region, seen,
       }]
       const open: { from: Row<R>, state: State, chance: number }[] = []
       let slots = plan.slots
@@ -573,15 +586,20 @@ export const follow = async <R>(
           from = row
         }
       }
-      if (rows.length === 1) return { plan, answer: await ops.ask(q, region, now.asks) }
+      if (rows.length === 1) return { plan, seen, answer: await ops.ask(q, region, now.asks) }
       const answers = await ops.ahead!.ask(now, () => predicted(() => rows.slice(1).map((row) => {
-        const { plan, region } = row.from!
-        row.region = advance(ops, step, region!, plan.q, motionFor(plan, row.previous), row.previous === MOVE ? plan.first : undefined).next
-        return questionOf(ops, step, row.region, row.plan)
-      })) ?? [])
+        const { plan, region, seen } = row.from!
+        const advanced = advance(ops, step, region!, plan.q, motionFor(plan, row.previous),
+          row.previous === MOVE ? plan.first : undefined, row.previous === REDRAW ? seen : undefined)
+        row.region = advanced.next
+        const question = questionOf(ops, step, row.region, row.plan)
+        if (adopt && step === -1) row.seen = question.asks[0]!.seen
+        if (adopt) row.prior = advanced
+        return question
+      })) ?? [], !!adopt)
       answers.forEach((answer, i) => {
         const row = rows[i]!
-        row.reading = { plan: row.plan, answer }
+        row.reading = { plan: row.plan, answer, prior: row.prior, seen: row.seen }
         if (row.from) (row.from.reading!.next ??= new Map()).set(row.previous, row.reading)
       })
       return rows[0]!.reading!
@@ -590,7 +608,7 @@ export const follow = async <R>(
       why = endOf(q, pairs.length, misses, trend.last.q)
       if (!why && picks.size < needed && !mayMove(q, step, trend) && (step === -1 || outward || !mayMove(p0 - 1, -1, reverse))) why = 'short'
       if (why) break
-      const current: Reading = pending ?? await read()
+      const current: Reading<R> = pending ?? await read()
       const { expected, ones, tol, wide, off, cs, first, close, speedsAsk, expectedMotion, back } = current.plan
       const { sum, answers } = current.answer
       if (!(sum > least)) { why = 'sliver'; break }
@@ -638,11 +656,18 @@ export const follow = async <R>(
       rec.state = states.get(q)!
       oddsOf(odds, current.plan, states.get(q - step)!, states.get(q - 2 * step))[rec.state]++
       pending = current.next?.get(rec.state)
-      const r = advance(ops, step, region, q, motion, picks.get(q))
+      // The selected child was advanced from this exact state. On a backward
+      // redraw even a missed prediction already carried the expected motion for the vote.
+      const r = pending?.prior ?? advance(ops, step, region, q, motion, picks.get(q), rec.state === REDRAW ? current.seen : undefined)
+      if (adopt && (pending?.prior || (rec.state === REDRAW && current.seen !== undefined))) {
+        adopt(r.here)
+        if (r.next !== r.here) adopt(r.next)
+      }
       regions.set(q, r.here)
       region = r.next
       q += step
     }
+    ops.ahead?.discard?.()
     ends[step === 1 ? 'forward' : 'backward'] = why
     const last = trend.last.q
     // Keep a tail only when it consists entirely of redraws reaching the shot edge.
@@ -872,41 +897,66 @@ const medianOf = (xs: number[]) => {
   return s.length % 2 ? s[h]! : (s[h - 1]! + s[h]!) / 2
 }
 
-/** What estimate asks of a merged chain before it solves it: its support and _rigid: the median of _owned over its
- * steps at least RATIO times the median over its holds (rigid when it never holds). A chain under WEAK is never solved,
- * so it is not asked and counts as not rigid. With `validate`, a chain without holds needs only its
- * matrices checked. Omit it to measure every ownership count for diagnostics.
- * `others[q]`: the picks at q of the other chains, in their order. All chains share one run of timed batches. */
+const ownedShare = ([mine, total]: Counts) => f32(mine / Math.max(total, 1))
+
+/** Test the median ownership of the moves and redraws against RATIO times that of the holds.
+ * Ignore chains below WEAK. With validate, omit continuous chains and check steps before
+ * holds on mixed chains, stopping once a strict majority guarantees rigidity. The returned
+ * counts are those measured. Leave validate out for all counts in the original state order. */
 export const rigidOf = async <R>(ops: Ops<R>, pairs: LinkPair[], merged: Chain<R>[], validate?: (m: Matrix) => void) => {
   const supports = merged.map((chain) => supportOf(pairs, chain.picks))
-  const continuous = merged.map((chain) => validate && ![...chain.states.values()].includes(HOLD))
-  const asks = merged.flatMap((chain, i) => {
-    if (supports[i]! < REF.WEAK) return []
-    const others = (q: number) => merged.filter((c) => c !== chain && c.picks.has(q)).map((c) => pairs[q]!.matrices[c.picks.get(q)!]!)
+  const check = (job: OwnedJob) => {
+    validate!(job.own)
+    for (const m of job.others) validate!(m)
+  }
+  const asks: OwnedJob[] = []
+  const groups = merged.map((chain, i) => {
+    const start = asks.length
+    if (supports[i]! < REF.WEAK) return { start, steps: 0, count: 0 }
     const moves = new Map([...chain.picks].map(([q, k]) => [q, shift(pairs[q]!.matrices[k]!)]))
     const jobs = [...chain.states].map(([q, state]) => {
       const own = state === MOVE ? pairs[q]!.matrices[chain.picks.get(q)!]! : motionOf(fit(moves, q).expected)
-      return { q, own, others: others(q), hold: state === HOLD }
+      const others = merged.filter((c) => c !== chain && c.picks.has(q)).map((c) => pairs[q]!.matrices[c.picks.get(q)!]!)
+      return { q, own, others, hold: state === HOLD }
     })
-    if (!continuous[i]) return jobs
-    for (const job of jobs) {
-      validate!(job.own)
-      for (const m of job.others) validate!(m)
-    }
-    return []
+    const steps = jobs.filter((job) => !job.hold)
+    if (!validate) asks.push(...jobs)
+    else if (steps.length === jobs.length) jobs.forEach(check)
+    else asks.push(...steps, ...jobs.filter((job) => job.hold))
+    return { start, steps: steps.length, count: asks.length - start }
   })
-  const counts = asks.length ? await ops.owned(asks) : []
+  // A batch can cross several chains. Only its final chain can still have work to skip.
+  let group = 0, read = 0, good = 0
+  const skip = (at: number, counts: readonly Counts[]) => {
+    while (group < groups.length && groups[group]!.start + groups[group]!.count <= at) {
+      group++
+      read = good = 0
+    }
+    const current = groups[group]
+    if (!current) return 0
+    const { start, steps, count } = current
+    const have = at - start
+    // The denominator includes every owned point. The threshold is at most
+    // RATIO, so both middle steps clear it once a strict majority does.
+    for (; read < steps && read < have; read++) {
+      if (ownedShare(counts[counts.length - have + read]!) >= REF.RATIO) good++
+    }
+    if (good * 2 <= steps) return 0
+    for (let i = at; i < start + count; i++) check(asks[i]!)
+    current.count = have
+    return count - have
+  }
+  const counts = asks.length ? await ops.owned(asks, validate && skip) : []
   let next = 0
-  return merged.map((chain, i) => {
+  return groups.map(({ start, count }, i) => {
     const support = supports[i]!
     if (support < REF.WEAK) return { support, rigid: false, owned: [] }
-    if (continuous[i]) return { support, rigid: true, owned: [] }
-    const owned = [...chain.states.keys()].map((q) => {
+    const owned = asks.slice(start, start + count).map(({ q }) => {
       const pair = counts[next++]!
-      return { q, value: f32(pair[0] / Math.max(pair[1], 1)), counts: pair }
+      return { q, value: ownedShare(pair), counts: pair }
     })
-    const held = owned.filter((o) => chain.states.get(o.q) === HOLD).map((o) => o.value)
-    const steps = owned.filter((o) => chain.states.get(o.q) !== HOLD).map((o) => o.value)
+    const held = owned.filter((o) => merged[i]!.states.get(o.q) === HOLD).map((o) => o.value)
+    const steps = owned.filter((o) => merged[i]!.states.get(o.q) !== HOLD).map((o) => o.value)
     return { support, rigid: !held.length || medianOf(steps) >= REF.RATIO * medianOf(held), owned }
   })
 }

@@ -1838,6 +1838,10 @@ regions and answers separate. Only the initial trend can reuse the
 nearest candidates already checked for reachability in this pass.
 Each prediction can use two region carries.
 Use a result only after every preceding vote chose the predicted state.
+In ordinary playback reuse the regions on that path. When searching
+backwards, a redraw uses the same carried region as its motion vote.
+Return the other predicted regions when that follow asks again
+or finishes that direction. Keep the original dispatches when recording diagnostics.
 An invalid fit or carry on a possible continuation invalidates only the
 prediction. Check the actual path normally. Device errors still stop the run.
 
@@ -2332,8 +2336,13 @@ the constant divisor nine. Count the samples on edges and corners.
 
 A chain with no hold is rigid as soon as it meets the support threshold.
 Check all its projected matrices, including those from the other tracks.
-Skip the ownership counts only for that chain in ordinary playback.
-Keep the full counts for diagnostics. Finish outstanding region work
+For a chain with holds, send moves and redraws before holds in ordinary
+playback. After each batch, count the measured steps whose ownership
+share is at least 0.8. Every numerator point also counts in its denominator,
+so even full ownership of the holds cannot raise the required share above
+0.8. When strictly more than half of all steps meet it, the chain is
+rigid. Validate the skipped matrices, including competing motions.
+Keep all ownership counts in the original order for diagnostics. Finish outstanding region work
 before releasing the buffers, even when every count was omitted.
 
 Weak rigid chains can provide evidence against moving the picture as one. They cannot qualify a lead.

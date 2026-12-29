@@ -326,6 +326,29 @@ it.for([0, 4])('bounds ownership work after a cheap first state, with %i competi
   }
 })
 
+it('skips a proven ownership suffix between batches without reserving answer slots for it', async () => {
+  const r = recorder({ timestamps: true, rate: () => 1 })
+  const frame = storage(r.g.device, 16)
+  const card = await cardOn(r.g, [frame, frame], 0.02, cells, 2)
+  const asks = Array.from({ length: 9 }, () => ({ q: 0, own: IDENTITY_MATRIX, others: [], hold: false }))
+  try {
+    const ends: [number, number][] = []
+    const counts = await card.owned(asks, (at, answers) => {
+      ends.push([at, answers.length])
+      return at === 1 ? 3 : 2
+    })
+    expect(ends).toEqual([[1, 1], [6, 3]])
+    expect(counts).toHaveLength(4)
+    expect(card.stats.reads).toBe(3)
+    for (const bad of [-1, 0.5, 9]) await expect(card.owned(asks, () => bad)).rejects.toThrow(/skip/)
+  } finally {
+    card.destroy()
+    frame.destroy()
+  }
+  expect(r.stale).toEqual([])
+  expect(r.made.every((b) => b.destroyed)).toBe(true)
+})
+
 it('keeps a large state intact and limits later groups without a GPU clock', async () => {
   const { g } = recorder()
   const frame = storage(g.device, 16)
@@ -619,6 +642,132 @@ describe('follows side by side', () => {
     expect(card.bufferOf(two.seed)).toBeUndefined()
     expect(card.bufferOf(one.seed)).toBeDefined()
     end()
+  })
+
+  it.for([false, true])('reserves one prediction batch and keeps only adopted regions, shared %s', async (shared) => {
+    const r = recorder(), frame = storage(r.g.device, 16)
+    const card = await cardOn(r.g, [frame, frame], 0.02, cells, undefined, undefined, false, bytes, false)
+    const own = shared ? card.beside!.open() : card
+    const seed = own.decisive(0, 1)
+    const query = (region: number) => ({ q: 0, region, asks: asksOf(region, 1) })
+    try {
+      const ahead = own.ahead!
+      expect(ahead.adopt).toBeDefined()
+      const ids: number[] = []
+      const make = () => {
+        ids.push(own.carry(seed, IDENTITY_MATRIX), own.keep(seed, 0, 2))
+        return ids.slice(-2).map(query)
+      }
+      await ahead.ask(query(seed), make, true)
+      const keep = ids[0]!, spare = ids[1]!, saved = card.bufferOf(keep)
+      expect(saved).toBeDefined()
+      expect(card.bufferOf(spare)).toBeDefined()
+      expect(() => ahead.adopt!(card.beside!.open().decisive(0, 3))).toThrow()
+      ahead.adopt!(keep)
+      await own.ask(0, keep, asksOf(keep, 1))
+      expect(card.bufferOf(keep)).toBe(saved)
+      expect(card.bufferOf(spare)).toBeUndefined()
+      expect(() => ahead.adopt!(spare)).toThrow()
+      await ahead.ask(query(keep), make, true)
+      ahead.discard!()
+      expect(ids.slice(1).map(card.bufferOf)).toEqual([undefined, undefined, undefined])
+      expect(card.bufferOf(keep)).toBe(saved)
+      await ahead.ask(query(keep), make, true)
+      await own.settle([keep])
+      expect(card.bufferOf(keep)).toBe(saved)
+      expect(ids.slice(1).every((id) => !card.bufferOf(id))).toBe(true)
+    } finally {
+      card.destroy()
+      frame.destroy()
+    }
+    expect(r.stale).toEqual([])
+    expect(r.made.every((b) => b.destroyed)).toBe(true)
+  })
+
+  it.for([false, true])('drops reserved regions on a failed vote read, shared %s', async (shared) => {
+    const r = recorder(), frame = storage(r.g.device, 16)
+    const card = await cardOn(r.g, [frame, frame], 0.02, cells, undefined, undefined, false, 0, false)
+    const own = shared ? card.beside!.open() : card
+    const seed = own.decisive(0, 1), lost = new Error('mapping failed')
+    const create = r.device.createBuffer
+    r.device.createBuffer = (d) => {
+      const b = create(d)
+      if (d.usage & GPUBufferUsage.MAP_READ) b.mapAsync = () => Promise.reject(lost)
+      return b
+    }
+    let child = -1
+    try {
+      await expect(own.ahead!.ask({ q: 0, region: seed, asks: asksOf(seed, 1) }, () => {
+        child = own.carry(seed, IDENTITY_MATRIX)
+        return [{ q: 0, region: child, asks: asksOf(child, 1) }]
+      }, true)).rejects.toBe(lost)
+      expect(child).toBeGreaterThan(seed)
+      expect(card.bufferOf(child)).toBeUndefined()
+      expect(card.bufferOf(seed)).toBeDefined()
+      await own.settle([])
+    } finally {
+      card.destroy()
+      frame.destroy()
+    }
+    expect(r.stale).toEqual([])
+    expect(r.made.every((b) => b.destroyed)).toBe(true)
+  })
+
+  it('rejects a backward redraw when the follow ended while its vote was mapping', async () => {
+    const r = recorder(), frame = storage(r.g.device, 16)
+    let calls = 0
+    const card = await cardOn(r.g, [frame, frame, frame], 0.02, cells, undefined, () => {
+      if (++calls === 2) void own.settle([])
+      return undefined
+    }, false, 0, false)
+    const own = card.beside!.open()
+    const pairs = [5, 4].map((dx) => ({ matrices: [IDENTITY_MATRIX, translation(dx, 0)], supports: [1, 0.05] }))
+    const ask = own.ask
+    own.ask = async (q, region, asks) => {
+      await ask(q, region, asks)
+      return { sum: 50, answers: [[[0, 0, 0, 0]]] }
+    }
+    try {
+      await expect(follow(own, pairs, 1, 1, new Set(), false, -1)).rejects.toThrow(/over/)
+      expect(card.stats.submits).toBe(1)
+    } finally {
+      card.destroy()
+      frame.destroy()
+    }
+    expect(r.stale).toEqual([])
+    expect(r.made.every((b) => b.destroyed)).toBe(true)
+  })
+
+  it('retires the canceled prediction only after sibling submissions have left', async () => {
+    const r = recorder({ timestamps: true, rate: () => 1 }), frame = storage(r.g.device, 16)
+    let turn = () => {}
+    const card = await cardOn(r.g, [frame, frame], 0.02, cells, undefined, () => { turn(); return undefined }, false, 0, false)
+    const own = card.beside!.open(), seed = own.decisive(0, 1)
+    const sample = { q: 0, region: seed, asks: asksOf(seed, 1) }
+    await card.askMany([sample, sample])
+    const before = start(card, 1)
+    let child = -1, calls = 0, present = false
+    const pending = own.ahead!.ask({ q: 0, region: seed, asks: asksOf(seed, 1) }, () => {
+      child = own.carry(seed, IDENTITY_MATRIX)
+      return [{ q: 0, region: child, asks: asksOf(child, 1) }]
+    }, true)
+    turn = () => {
+      if (++calls !== 2) return
+      void own.settle([])
+      present = card.bufferOf(child) !== undefined
+    }
+    try {
+      await Promise.all([before.answer, pending])
+      expect(present).toBe(true)
+      expect(card.bufferOf(child)).toBeUndefined()
+      expect(card.bufferOf(seed)).toBeUndefined()
+      expect(() => own.ahead!.adopt!(child)).toThrow(/over/)
+    } finally {
+      card.destroy()
+      frame.destroy()
+    }
+    expect(r.stale).toEqual([])
+    expect(r.made.every((b) => b.destroyed)).toBe(true)
   })
 
   it('makes the regions of a prediction once and gives them back, read or not', async () => {

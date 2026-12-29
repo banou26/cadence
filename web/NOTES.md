@@ -16159,3 +16159,30 @@ because the previous limit already discarded most of the offer.
 These are CPU instructions in the planner. The GPU still sees the same
 work. All 63727 calls in eleven device traces matched, as did 8500
 generated batches and 51537 submissions.
+
+## Keeping the winning motion prediction, 30 December 2026
+
+Compare with alpha.28 (535d53e8). A measured path can take over the
+regions that its predicted child already used. The backward vote for
+a redraw has already moved the region by the required inverse. Each
+follow can keep the current prediction batch until it asks again or
+finishes the direction. A canceled follow cannot adopt a region. On
+a mixed chain, the median test can also finish once strictly more
+than half of all steps clear the greatest possible threshold. Count
+moves and redraws first. Still validate every skipped matrix.
+
+On 48 recorded scenes a four-way replay with 32 slots asked the same
+55663 questions at a 64 MiB budget. Submissions fell from 8377 to
+8353, dispatches from 291858 to 261508 and peak
+region grids from 436 to 431. All 9777 transferred regions matched.
+In the separate ownership replay at 0.08 ms per projection the
+counts needed fell from 2422 to 1831 and waits from 107 to 83.
+The prices and recorded votes in these replays are synthetic inputs.
+In diagnostics the full path remains in use.
+
+On M6 Chromium 159 at 1080p the two changes together reduced chain
+dispatches from 71748 to 61827, fewer in all 36 pairs over 12 clips.
+All 13428 output readings and every decision matched. The total time
+in chains went from 4.470 to 4.431 seconds. End to end, including
+decoding and frame checks, 137.833 to 136.716 seconds with 21 wins.
+The dispatch reduction is clearer than a change in end-to-end time.

@@ -141,9 +141,10 @@ const SELECTIVE_PASSES: Kind[] = ['masks', 'follows', 'stuck']
 /** Only diagnostic reads need to materialize the mask of qualifying window centres. */
 const PATCHES: Kind[] = ['patches']
 const WINDOWS: Kind[] = ['rows', 'windows']
-const BANDED: Record<'all' | 'edge' | 'mask', Kind[]> = {
-  all: ['masks', 'stuck'], edge: ['masks'], mask: ['masks'],
+const BANDED: Record<'all' | 'edge' | 'mask' | 'empty', Kind[]> = {
+  all: ['masks', 'stuck'], edge: ['masks'], mask: ['masks'], empty: [],
 }
+const windowsOf = (passes: keyof typeof BANDED = 'all') => passes === 'all' || passes === 'edge'
 /** The passes whose work grows with each moving track: they read every track's records, and a track that is not a
  * translation per pixel (on the integrated GPU follows took 156 ms a frame with one translation, 188 with a
  * similarity, 267 with two translations). */
@@ -227,7 +228,7 @@ export const unitsOf = (outputs: {
   { kind: o.kind, output: k, rows: 1, job: true },
   ...(o.selective ? SELECTIVE_PASSES : [...((o.follows ?? o.prepare) ? o.strictOnly ? STRICT_PASSES : FRAME_PASSES : []), ...BANDED[o.passes ?? 'all']]).map((kind) =>
     ({ kind, output: k, rows: H, job: false, ...(BY_TRACKS.includes(kind) && { moving }), ...(o.selective && { selective: true }), ...(o.strictOnly && kind === 'follows' && { strictOnly: true }) })),
-  ...(o.passes === 'mask' ? [] : readingsOnly ? PATCHES : WINDOWS).map((kind) => ({ kind, output: k, rows: H, job: false })),
+  ...(!windowsOf(o.passes) ? [] : readingsOnly ? PATCHES : WINDOWS).map((kind) => ({ kind, output: k, rows: H, job: false })),
   ...(o.detail ? [{ kind: 'detail' as const, output: k, rows: DETAIL_ROWS, job: false }] : []),
   ...(o.drag ? [{ kind: 'drag' as const, output: k, rows: TILES, job: false, most: GROUP, first: DRAG_FIRST }] : []),
 ])
@@ -761,9 +762,16 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       // apart. It has a count in masks, but is excluded from all window maxima.
       const r = o.plan.rect
       const full = r && r[0] === 0 && r[1] === W && r[2] === 0 && r[3] === H
-      const passes: keyof typeof BANDED = stuck ? 'all' : full && !o.plan.kept && !info.carried ? 'mask' : 'edge'
+      const kind = kindOf(o.plan)
+      const frames = o.plan.readings.map((r) => r.frame)
+      const a = Math.min(...frames), b = Math.max(...frames)
+      let passes: keyof typeof BANDED = stuck ? 'all' : full && !o.plan.kept && !info.carried ? 'mask' : 'edge'
+      // Native channels are in [0, 1]. A prepared drawing shown as it
+      // stands equals one bracketing frame even after the output clamp.
+      if (passes === 'mask' && kind === 'still' && e.source === 'reference' && e.sides.unit16 > 0
+          && o.tau >= 0 && (o.plan.n === a || o.plan.n === b)) passes = 'empty'
       last = n
-      return { kind: kindOf(o.plan), prepare, follows, followed, selective, strictOnly, passes, holds: before[k], detail: drags, drag: callAt[k] }
+      return { kind, a, b, prepare, follows, followed, selective, strictOnly, passes, holds: before[k], detail: drags, drag: callAt[k] }
     })
     const all = unitsOf(work, [plain, T - plain], opt.readingsOnly)
     const count = batchOf(all, costs, room)
@@ -1001,6 +1009,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         const o = outputs[u.output]!
         const n = o.plan.n
         stats.encoded[u.kind] = (stats.encoded[u.kind] ?? 0) + 1
+        if (u.kind === 'still' && work[u.output]!.passes === 'empty') enc.clearBuffer(mask)
         if (u.pairs && !p.y0) enc.clearBuffer(bands!, 0, 4 * u.rows * BAND_WORDS)
         const pass = enc.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: offset + 2 * i, endOfPassWriteIndex: offset + 2 * i + 1 } } : undefined)
         if (u.pairs) {
@@ -1024,7 +1033,6 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
             buffer: results, at: RESULTS + u.output * REACH_WORDS, counter: u.output * RESULT_WORDS + SEAM_REACH,
           } : undefined, shiftBoth)
           run(out.job, pass)
-          const frames = o.plan.readings.map((r) => r.frame)
           // this output's records, and its source frame's on the first output made from it (written before the submit
           // that reads them: writeBuffer lands first)
           const checks = work[u.output]!
@@ -1068,8 +1076,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
               ],
             }),
             current: out.current,
-            a: e.layerOf(base + Math.min(...frames)),
-            b: e.layerOf(base + Math.max(...frames)),
+            a: e.layerOf(base + checks.a),
+            b: e.layerOf(base + checks.b),
             before: checks.prepare || checks.follows ? near(n - 1) : NONE,
             after: checks.prepare || checks.follows ? near(n + 1) : NONE,
             interior: n > 0 && n < shot.count - 1,
@@ -1210,14 +1218,14 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const o = r.subarray(k * RESULT_WORDS, (k + 1) * RESULT_WORDS)
       const { follows, passes, selective, strictOnly } = work[k]!
       PASSES.forEach((pass, d) => {
-        const needed = pass === 'masks' || (pass === 'rows' || pass === 'windows' ? passes !== 'mask'
-          : pass === 'stuck' ? passes === 'all' : pass === 'follows' ? follows : follows && !selective && !strictOnly)
+        const needed = pass === 'masks' ? passes !== 'empty' : pass === 'rows' || pass === 'windows' ? windowsOf(passes)
+          : pass === 'stuck' ? passes === 'all' : pass === 'follows' ? follows : follows && !selective && !strictOnly
         const want = needed ? H : 0
         if (o[DONE + d] !== want) throw new Error(`gate: the ${pass === 'rows' ? 'row sums' : pass} of output ${k} of the batch covered ${o[DONE + d]} rows of ${want}`)
       })
       if (o[TAGGED] !== 0) throw new Error(`gate: output ${k} of the batch read a holds plane of another making in ${o[TAGGED]} bands`)
       if (o[DETAIL] !== (drags ? DETAIL_ROWS : 0)) throw new Error(`gate: the detail of output ${k} of the batch covered ${o[DETAIL]} rows of ${drags ? DETAIL_ROWS : 0}`)
-      const blockRows = passes === 'mask' ? 0 : H
+      const blockRows = windowsOf(passes) ? H : 0
       if (o[BLOCK_DONE] !== blockRows) throw new Error(`gate: the block depth of output ${k} of the batch covered ${o[BLOCK_DONE]} rows of ${blockRows}`)
       // (step 7) the call that closes here: every pass of it ran whole, else no pair
       let drag: readonly [number, number] | undefined

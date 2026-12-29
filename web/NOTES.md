@@ -14078,3 +14078,18 @@ All 1590 matrices and 1425920 sampled words matched. The independent
 calculation of 388202 words agreed in Chromium 159, WebKit 26.5 and
 Firefox 153 on the M6. The desktop passed the 102 full track checks
 and eight combined step checks.
+
+## An unchanged drawing needs an empty mask, 29 December 2026
+
+For a native 16-bit drawing with the verified multiplier, every channel
+is already inside the output clamp. When this is one of the two
+bracketing drawings, the unchanged output cannot differ from both.
+Clear the mask in place of reading the pictures if no other test
+needs it. A test without the clear picked up the preceding output's
+flags. Keep the entire history check and reversal calculation.
+
+An 83-frame AVC pan on Radeon 890M needed 167 mask passes instead of
+210. All 208 output readings, 82 reversals and 83 stationary checks
+matched. At comparable GPU clocks the measured mask time fell 18.7%
+in six paired trials. The clear runs outside the timestamped pass.
+Elapsed time varied with the clock and other work on the machine.

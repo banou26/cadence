@@ -18,6 +18,7 @@ import { STEP } from '../../src/pace.ts'
 import { curveOf, matrixOf } from '../../src/record/track.ts'
 import { planOf } from '../../src/render/host.ts'
 import { engine } from '../../src/render/index.ts'
+import { units16 } from '../../src/source/host.ts'
 import { still, translation, zoom } from '../render/plans.ts'
 import { recorder } from '../render/recorder.ts'
 
@@ -1098,7 +1099,7 @@ const fill = (words: Uint32Array, fresh: boolean[]) => fresh.forEach((f, k) => {
   words.set([H, H, H, H, ...(f ? [H, H, H] : [0, 0, 0])], k * RESULT_WORDS + DONE)
   words[k * RESULT_WORDS + BLOCK_DONE] = H
 })
-const card = async (slots = 32, band?: number, costs?: Costs, drags = false, seam = false, readingsOnly = false) => {
+const card = async (slots = 32, band?: number, costs?: Costs, drags = false, seam = false, readingsOnly = false, native = false) => {
   const r = recorder({ timestamps: true, rate: () => 1 })
   const buffers: { size: number, getMappedRange: () => ArrayBuffer }[] = []
   const create = r.device.createBuffer
@@ -1107,7 +1108,7 @@ const card = async (slots = 32, band?: number, costs?: Costs, drags = false, sea
     buffers.push(b as unknown as typeof buffers[number])
     return b
   }
-  const e = await engine(r.g, 'reference', new Float32Array(65536), slots)
+  const e = await engine(r.g, 'reference', native ? units16() : new Float32Array(65536), slots)
   for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
   const before = buffers.length
   // (step 7) the cards of steps 4 to 6 make no `dragged` call; drag.test.ts holds those
@@ -1190,6 +1191,31 @@ describe('the card on a made-up device', () => {
     report(words, 0, true, true, true)
     await expect(c.batch([move(5.4)])).resolves.toHaveLength(1)
     await expect(c.batch([pan([6, 5.5])(5.4)])).resolves.toHaveLength(1)
+  })
+
+  it('clears a live native mask only for an unchanged, fully visible bracketing drawing', async () => {
+    const { c, words, calls } = await card(32, undefined, fast(), false, false, true, true)
+    const move = pan([2])
+    const still = move(5)
+    const id = (c.mask as unknown as { id: number }).id
+    const cleared = () => calls.filter((line) => line === `clearBuffer #${id} 0 -`).length
+    const before = cleared()
+    expect((await c.batch([still]))[0]!.apart).toBe(0)
+    expect(c.stats.encoded.masks).toBeUndefined()
+    expect(cleared()).toBe(before + 1)
+    words[DONE] = H
+    await expect(c.batch([still])).rejects.toThrow('masks')
+    words.fill(0)
+    await expect(c.batch([move(5.2)])).rejects.toThrow('masks')
+    const other = { ...still.plan, readings: still.plan.readings.map((r) => ({ ...r, frame: 6 })) }
+    await expect(c.batch([{ ...still, plan: other }])).rejects.toThrow('masks')
+    const { shot, tau } = still
+    const kept = planOf({ ...shot, lead: 0, tau, curves: shot.tracks.map(curveOf), zone: new Uint32Array(256).fill(1) }, 5)
+    await expect(c.batch([{ shot, tau, plan: kept }])).rejects.toThrow('masks')
+    const custom = await card(32, undefined, fast(), false, false, true)
+    await expect(custom.c.batch([still])).rejects.toThrow('masks')
+    const diagnostic = await card(32, undefined, fast(), false, false, false, true)
+    await expect(diagnostic.c.batch([still])).rejects.toThrow('masks')
   })
 
   it('checks a small carry without testing for stuck or torn pixels below two pixels of motion', async () => {

@@ -2179,6 +2179,14 @@ or a conservative bound on the shader's displacement for nearly affine transform
 Keep the window checks wherever a carried detail, exposed border or graphic could
 contribute. Independent motion contributes only to its count.
 
+When an unchanged native drawing fills the frame and no other check
+needs a mask, its only possible flag is a colour difference from both
+bracketing drawings. If one is this drawing and the native conversion
+uses the verified 16-bit multiplier, its channels are already in range
+and the difference is zero. Clear the mask without sampling either
+drawing. Keep the history check, detail map and reversal checks.
+Diagnostic requests and other conversion tables still measure the mask.
+
 If at least one moving track falls below two pixels everywhere, the output
 cannot tear. A stuck pixel needs both neighbours and must beat staying put
 against both. Compute only those strict matches and the tracks that may

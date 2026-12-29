@@ -15876,3 +15876,27 @@ paired savings were 44.7% and 22.4% respectively in six trials each.
 The unchanged control differed by 3.2%. This times the reads together,
 excluding GPU analysis. Shots approved on the first pass have no
 second look to reuse.
+
+## The two reversal grids, 30 December 2026
+
+On a complete 120 grid only three triples per ten outputs need
+comparisons. Their endpoints are 3, 4 and 8 modulo 10. The checks use
+neither 5 nor 7. Use the actual endpoint sets at a clipped start and
+end. Also share an entire comparison when the neighbouring triples
+both read all three drawings in place. The paired Fourier transform
+makes reading a spectrum from a different pair unsafe.
+
+Across 283 recorded spans, these rules omitted 30179 of 130383 detail
+maps and 1542 of 12897 additional 60 comparisons. The synthetic GPU
+test covers a marked rest and checks the result of sharing against
+the independent computation. It passed on the Radeon 890M and on
+M6 Chromium, WebKit and Firefox.
+
+In Chromium, six pairs for each of four synthetic 120 checks
+alternated two rests and two pans, with different start offsets
+and stationary masks. The original and revised attempts made 246
+and 210 physical comparisons. Every reading, decision and hold
+matched. The median paired wall saving for an attempt was 4.1%
+on the M6 (20 of 24 faster) and 6.6% on the Radeon (19 of 24).
+The two rests benefit more than the moving pictures. This does
+not measure the default 60 check or a complete playback.

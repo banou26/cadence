@@ -36,3 +36,14 @@ it.for(POWERS)('finds a reversal in the same three pictures at 120 a second as a
     }
   }
 })
+
+it.for(POWERS)('shares only identical reversal triples over a marked rest on %s', { timeout: 120_000 }, async (power) => {
+  const r = await harness.page.evaluate((p) => window.gate.restingTriples(p), power)
+  expect(r.uncaptured).toEqual([])
+  expect(r.full.calls).toBe(4)
+  expect(r.live.calls).toBe(3)
+  expect(r.full.readings[13]).toBeDefined()
+  expect(r.live.readings[14]).toEqual(r.full.readings[13])
+  expect(r.live.readings).toEqual(r.full.readings)
+  expect(r.live.held).toEqual(r.full.held)
+})

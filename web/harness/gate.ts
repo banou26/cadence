@@ -22,7 +22,7 @@ import { AUTO_CARRY, leadReading } from '../src/gate/holds.ts'
 import { curveOf } from '../src/record/track.ts'
 import { instantsOf, nearest, stepOf } from '../src/record/timeline.ts'
 import { MADE_UP, madeUpAt, madeUpTrack, TWO, twoAt, twoTracks } from '../tests/gate/made-up.ts'
-import { DETAIL_ROWS, PEAK, R, RECORD, spreadOf, standardCalls, TEXTURED_PIXELS, TILES } from '../src/gate/drag.ts'
+import { callsOf, DETAIL_ROWS, PEAK, R, RECORD, spreadOf, standardCalls, TEXTURED_PIXELS, TILES } from '../src/gate/drag.ts'
 import { compareCall, GOLDEN_TILE } from '../tests/gate/drag-compare.ts'
 import { parseShot } from './record.ts'
 import { windowMost } from './windows.ts'
@@ -691,6 +691,36 @@ export const carriedLines = async (power: Power) => {
   }
 }
 
+/** Compare shared and independent reversal checks during a rest followed by a translation. */
+export const restingTriples = async (power: Power) => {
+  const { g, table } = await onCard(power)
+  const count = 6
+  const track: Track = { ...madeUpTrack(W, H), frames: count,
+    matrices: Float64Array.from(Array.from({ length: count }, (_, i) => [1, 0, i === count - 1 ? 5 : 0, 0, 1, 0, 0, 0, 1]).flat()) }
+  const shot = { count, tracks: [track], lead: 0, tau: MADE_UP.tau, zone: new Uint32Array(256).fill(0xffffffff),
+    firstOutput: 0, instants: Array.from({ length: 15 }, (_, i) => i / 5) }
+  const data = new Uint16Array(W * H * 4)
+  const frames: Frames = { range: async (a, b, store) => {
+    for (let n = a; n < b; n++) {
+      let seed = 13 + n
+      for (let i = 0; i < data.length; i += 4) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+        data.fill(seed >>> 16, i, i + 3)
+      }
+      store.put(n, data)
+    }
+    return undefined
+  } }
+  const run = async (readingsOnly: boolean) => {
+    const result = await attempt({ g, source: 'reference', table }, shot, frames, {
+      stop: false, policy: DEFAULT, card: { readingsOnly },
+    })
+    if (result.stage !== 'judged') throw new Error(result.words ?? result.why)
+    return { calls: result.cost.calls, readings: result.outputs.map((o) => o.read.drag), held: result.held }
+  }
+  return { full: await run(false), live: await run(true), uncaptured: [...g.uncaptured] }
+}
+
 /** Compare every live tile with full diagnostics on a mixed image or a diagonal pan, in the outputs at these instants.
  * The texture moves with the camera for continuous motion and stays put for a reversal. */
 export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'reversed' = 'mixed', instants: readonly number[] = kind === 'mixed' ? [0, 0.4, 0.8, 1.2, 1.6, 2] : [0, 0.4, 0.8]) => {
@@ -706,8 +736,10 @@ export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'r
   const moved = { ...shot, lead: 0, tau: MADE_UP.tau, curves: tracks.map(curveOf) }
   const run = async (readingsOnly: boolean) => {
     const e = await engine(g, 'reference', table, 4)
-    const card = await gateOn(g, e, { readingsOnly, spread: spreadOf(instants),
-      standardCalls: spreadOf(instants) === 2 ? standardCalls(instants.map((t) => nearest(t, shot.count)), 0) : undefined,
+    const spread = spreadOf(instants), ns = instants.map((t) => nearest(t, shot.count))
+    const card = await gateOn(g, e, { readingsOnly, spread,
+      primaryCalls: spread === 2 ? new Set(callsOf(ns, spread)) : undefined,
+      standardCalls: spread === 2 ? standardCalls(ns, 0) : undefined,
       band: readingsOnly && kind === 'mixed' ? 53 : undefined })
     try {
       const data = new Uint16Array(W * H * 4)
@@ -934,6 +966,6 @@ export const seamStrips = async (power: Power) => {
 }
 
 declare global {
-  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, selectedMotion: typeof selectedMotion, isolatedTracks: typeof isolatedTracks, diagonalChecks: typeof diagonalChecks, followReads: typeof followReads, heldPatches: typeof heldPatches, carriedLines: typeof carriedLines, mixedTiles: typeof mixedTiles, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips, seamPatterns: typeof seamPatterns } }
+  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, selectedMotion: typeof selectedMotion, isolatedTracks: typeof isolatedTracks, diagonalChecks: typeof diagonalChecks, followReads: typeof followReads, heldPatches: typeof heldPatches, carriedLines: typeof carriedLines, restingTriples: typeof restingTriples, mixedTiles: typeof mixedTiles, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips, seamPatterns: typeof seamPatterns } }
 }
-window.gate = { gateCase, attemptCase, edgeCase, madeUp, selectedMotion, isolatedTracks, diagonalChecks, followReads, heldPatches, carriedLines, mixedTiles, bareStrips, seamStrips, seamPatterns }
+window.gate = { gateCase, attemptCase, edgeCase, madeUp, selectedMotion, isolatedTracks, diagonalChecks, followReads, heldPatches, carriedLines, restingTriples, mixedTiles, bareStrips, seamStrips, seamPatterns }

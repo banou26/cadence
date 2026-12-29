@@ -591,6 +591,8 @@ export const cardBytes = (o: { timestamps: boolean, moving: number, readingsOnly
  * only, which give no `k`): no detail and no call, and no Read carries `drag`; an attempt never sets it. */
 export const gateOn = async (g: Gpu, e: Engine, opt: {
   costs?: Costs, pace?: Pace, submitMs?: number, band?: number, repair?: Repair, proofs?: boolean, drags?: boolean, spread?: number, standardCalls?: ReadonlySet<number>, seam?: Seam,
+  /** All primary reversal endpoints in this attempt. Together with standardCalls these determine exactly which details are read. */
+  primaryCalls?: ReadonlySet<number>
   /** Decoded samples before resizing. Pixel aspect changes presentation only. */
   sourceSize?: Size,
   /** Only the output readings are needed. Omit provably empty checks and unused diagnostic follow words and tile records. */
@@ -604,6 +606,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
 } = {}) => {
   const { device } = g
   const drags = opt.drags !== false, spread = opt.spread ?? 1
+  const planned = opt.readingsOnly && opt.primaryCalls ? new Set([...opt.primaryCalls, ...opt.standardCalls ?? []]) : undefined
+  const needsDetail = (k: number) => drags && (!planned || planned.has(k) || planned.has(k + spread) || planned.has(k + 2 * spread))
   // The seams find theirs made.
   const { passes: { layout, pipes, detailPipe, diagonal }, holds: hp, drags: dp } = await gatePipes(device, e.source, e.sides.unit16, opt.seam, drags)
   const shifts = new Map<GPUBuffer, GPUBindGroup>()
@@ -672,8 +676,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         }
       })()
     : undefined
-  // the ring's slots by the output whose detail they hold (its shot, place and source frame): known only once a batch
-  // that made them came back, as `prepared`
+  // Remember every drawing number for detecting changes, even when no call reads the output's detail.
+  // A slot becomes known only after its batch completes, as for `prepared`.
   let ring: ({ shot: Shot, k: number, n: number } | undefined)[] = []
   // the calls of the last batch that came back: the output each closes on (in the batch) and its records' index
   let lastCalls: { output: number, call: number }[] = []
@@ -820,7 +824,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     }
     const callAt = candidates.map((_, i) => {
       const k = k0! + i
-      if (!drags || closes(nOf, k, spread)) return drags
+      if (!drags) return false
+      const primary = closes(nOf, k, spread)
+      if (planned && planned.has(k) !== (primary || !!opt.standardCalls?.has(k))) throw new Error('gate: inconsistent reversal plan')
+      if (primary) return true
       if (!opt.standardCalls?.has(k)) return false
       if (spread !== 2 || k < 4 || nOf(k - 4) !== nOf(k - 2) || nOf(k - 2) === nOf(k)) throw new Error('gate: invalid 60 fps reversal history')
       return true
@@ -871,11 +878,12 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       if (passes === 'mask' && kind === 'still' && e.source === 'reference' && e.sides.unit16 > 0
           && o.tau >= 0 && (o.plan.n === a || o.plan.n === b)) passes = 'empty'
       last = n
-      const detail = drags && (!opt.readingsOnly || passes === 'empty')
+      const needed = needsDetail(o.k!)
+      const detail = needed && (!opt.readingsOnly || passes === 'empty')
       // The two lighting passes may borrow the follow words only when this
       // output is about to replace them for the same drawing.
       const reuse = opt.readingsOnly && follows && !selective && leadIndex >= 0 && before[k]!.length > 0
-      return { kind, a, b, prepare, follows, followed, selective, strictOnly, isolate, reuse, passes, holds: before[k], detail, drag: callAt[k] }
+      return { kind, a, b, prepare, follows, followed, selective, strictOnly, isolate, reuse, passes, holds: before[k], needed, detail, drag: callAt[k] }
     })
     const all = unitsOf(work, [plain, T - plain], opt.readingsOnly)
     const count = batchOf(all, costs, room)
@@ -1198,7 +1206,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           m.current()
           const records = FRAME_PASSES.includes(u.kind) ? frameAt(u.output, T) : outputAt(u.output, T)
           const k = entry()
-          const detail = drags && opt.readingsOnly && u.kind === 'masks' ? slotOf(o.k!, spread) * W * DETAIL_ROWS : NONE
+          const detail = opt.readingsOnly && u.kind === 'masks' && work[u.output]!.needed ? slotOf(o.k!, spread) * W * DETAIL_ROWS : NONE
           // In live checks, only a possible tear needs the held neighbourhood.
           const selective = u.selective || (isolate && u.kind === 'stuck')
           const carry = u.kind === 'follows' ? (m.tiled && work[u.output]!.reuse ? leadIndex : NONE) : m.carry
@@ -1338,7 +1346,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         if (o[DONE + d] !== want) throw new Error(`gate: the ${pass === 'rows' ? 'row sums' : pass} of output ${k} of the batch covered ${o[DONE + d]} rows of ${want}`)
       })
       if (o[TAGGED] !== 0) throw new Error(`gate: output ${k} of the batch read a holds plane of another making in ${o[TAGGED]} bands`)
-      if (o[DETAIL] !== (drags ? DETAIL_ROWS : 0)) throw new Error(`gate: the detail of output ${k} of the batch covered ${o[DETAIL]} rows of ${drags ? DETAIL_ROWS : 0}`)
+      const detailRows = work[k]!.needed ? DETAIL_ROWS : 0
+      if (o[DETAIL] !== detailRows) throw new Error(`gate: the detail of output ${k} of the batch covered ${o[DETAIL]} rows of ${detailRows}`)
       const blockRows = windowsOf(passes) ? H : 0
       if (o[BLOCK_DONE] !== blockRows) throw new Error(`gate: the block depth of output ${k} of the batch covered ${o[BLOCK_DONE]} rows of ${blockRows}`)
       // (step 7) the call that closes here: every pass of it ran whole, else no pair

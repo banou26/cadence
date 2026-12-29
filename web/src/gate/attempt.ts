@@ -43,7 +43,7 @@ import type { Held, Input, Judged, Policy } from './policy.ts'
 import { caught } from '../device.ts'
 import { FAR, planOf } from '../render/host.ts'
 import { engine, engineBytes, LAYERS } from '../render/index.ts'
-import { curveOf, readingOf, sample } from '../record/track.ts'
+import { curveOf, IDENTITY, readingOf, sample } from '../record/track.ts'
 import { nearest } from '../record/timeline.ts'
 import { cardBytes, countsOf, gateOn, MOST_OUTPUTS, ownOf } from './card.ts'
 import { callsOf, spreadOf, standardCalls } from './drag.ts'
@@ -262,6 +262,21 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
     // the outputs a dragged call closes at (ev:561-562): each must come back with its pair, and no other
     const spread = spreadOf(instants), closing = new Set(callsOf(ns, spread))
     const standard = spread === 2 && shot.firstOutput !== undefined ? standardCalls(ns, shot.firstOutput) : undefined
+    const copied = new Set<number>()
+    const lead = moved.tracks[moved.lead]!
+    if (standard && moved.readingsOnly && lead.model === 'translation') {
+      // An identity read shows exactly its prepared drawing, without a border or a filter.
+      const original = (k: number) => {
+        const a = readingOf(lead, ns[k]!, sample(lead, instants[k]!, moved.curves[moved.lead]!))
+        return IDENTITY.every((v, i) => a[i] === v)
+      }
+      const same = (k: number) => ns[k - 1] === ns[k] && original(k - 1) && original(k)
+      for (const k of standard) {
+        if (closing.has(k) || !closing.has(k - 1) || !same(k) || !same(k - 2) || !same(k - 4)) continue
+        standard.delete(k)
+        copied.add(k)
+      }
+    }
     const g: Shot = { tracks: shot.tracks, count, carry: shot.carry }
     // the rules: `s` stops (the reference's verdict), `all` takes every row when nothing stops
     const policy = opt.policy
@@ -280,7 +295,8 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
       e = await make.engine(d.g, d.source, d.table, opt.slots)
       if (d.source === 'tab') e.setColour(d.repair)
       card = await make.card(d.g, e, {
-        costs: opt.costs, submitMs: opt.submitMs, spread, standardCalls: standard, seam: moved.measureEdge ? opt.seam ?? 'full' : undefined,
+        costs: opt.costs, submitMs: opt.submitMs, spread, standardCalls: standard,
+        primaryCalls: standard ? closing : undefined, seam: moved.measureEdge ? opt.seam ?? 'full' : undefined,
         band: opt.card?.band, proofs: opt.card?.proofs, readingsOnly: opt.card?.readingsOnly, byStrength: opt.card?.byStrength, repair: d.repair, sourceSize: d.sourceSize,
         pace: async () => {
           ask()
@@ -340,12 +356,15 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
         const reads = await card.batch(jobs, uploading)
         if (!reads.length || reads.length > jobs.length) throw new Error(`gate: a batch of ${jobs.length} outputs gave ${reads.length}`)
         const fed: Input[] = []
-        for (const r of reads) {
+        for (const read of reads) {
           // The card returns the first part of its offer. Use the same position
           // for the instant, the motion pair and the compact record.
           const j = scored.length, t = instants[j]!, whole = t === Math.floor(t)
-          const primary = closing.has(j), expected = primary || standard?.has(j)
-          const fault = expected && !r.drag ? `gate: output ${j} (t ${t}): a dragged call closes there and the card gave no pair; it is never judged as (0, 0)`
+          const primary = closing.has(j), duplicate = copied.has(j)
+          const r = duplicate ? { ...read, drag: scored[j - 1]!.drag } : read
+          const expected = primary || standard?.has(j) || duplicate
+          const fault = duplicate && read.drag ? `gate: unexpected pair at shared output ${j}`
+            : expected && !r.drag ? `gate: output ${j} (t ${t}): a dragged call closes there and the card gave no pair; it is never judged as (0, 0)`
             : !expected && r.drag ? `gate: output ${j} (t ${t}): the card gave a dragged pair where no call closes`
             : holds && whole && (r.doubtMost ?? 0) > BORDER ? `a moving picture torn at its edge: ${r.doubtMost} pixels that no other frame shows, in one window of a whole instant, over ${BORDER}` : undefined
           if (fault !== undefined && !holds) throw new Error(fault)

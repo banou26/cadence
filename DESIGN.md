@@ -2857,7 +2857,14 @@ Keep that grid on the measured shot, including for a deferred decision.
 Filter positions and holds together by their global output numbers.
 At 120 the reversal check compares every second pose, keeping five in the
 detail ring. Also compare the exact triples of the 60 grid. Check a
-shared triple only once. At the opening this can require the change
+shared triple only once. Before issuing a live 120 check, determine
+the full set of triple endpoints on both grids. Generate a picture's
+detail only when a physical comparison will read it at that index or
+two or four positions later. Keep the drawing numbers at all positions.
+When an additional 60 triple immediately follows a primary triple,
+it can reuse that result if each of the three pairs reads the same
+drawing with the exact identity transform on a translation track.
+A missing result still fails both checks. At the opening this can require the change
 at output 4, while the first change on the 120 grid is too early to
 check. Use the even absolute movie indices after a cut or seek, even
 when the first local index is odd. Keep the results separate. At other

@@ -303,7 +303,7 @@ const job = (n: number, k?: number) => {
   const plan: Plan = translation(n)
   return { plan: { ...plan, samples: [matrixOf(SHOT.tracks[0]!, plan.n), ...plan.samples.slice(1)] }, tau: 0.01, shot: SHOT, ...(k !== undefined && { k }) }
 }
-const card = async (costs: Costs = fast(), readingsOnly = false, sourceSize?: Size, spread?: number) => {
+const card = async (costs: Costs = fast(), readingsOnly = false, sourceSize?: Size, spread?: number, primaryCalls?: Set<number>, standardCalls?: Set<number>) => {
   const passes: string[] = []
   const inverse: number[] = [], peaks: number[] = []
   const r = recorder({ timestamps: true, rate: (label, groups) => {
@@ -322,7 +322,7 @@ const card = async (costs: Costs = fast(), readingsOnly = false, sourceSize?: Si
   const e = await engine(r.g, 'reference', new Float32Array(65536), 32)
   for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
   const before = buffers.length
-  const c = await gateOn(r.g, e, { costs, readingsOnly, sourceSize, spread })
+  const c = await gateOn(r.g, e, { costs, readingsOnly, sourceSize, spread, primaryCalls, standardCalls })
   const words = new Uint32Array(buffers.slice(before).find((b) => b.size === RESULTS * 4)!.getMappedRange())
   return { ...r, e, c, words, passes, inverse, peaks }
 }
@@ -494,6 +494,46 @@ describe('the card\'s calls on a made-up device', () => {
       }
       expect(c.stats.encoded.detail).toBeUndefined()
       expect(slots).toEqual([1, 2, 3, 4])
+    } finally { c.destroy(); e.destroy() }
+  })
+
+  it('keeps only details used by either reversal grid across single-output batches', async () => {
+    const primary = new Set([8, 13]), standard = new Set([4, 8, 14])
+    const { c, words, device, e } = await card(fast(), true, undefined, 2, primary, standard)
+    const entries: Uint32Array[] = []
+    const write = device.queue.writeBuffer
+    device.queue.writeBuffer = (b, at, data, off, size) => {
+      if ((b as GPUBuffer).size === 1024 * 256 && data instanceof Uint32Array) {
+        for (let i = 0; i < (size ?? data.length); i += 64) entries.push(data.slice(i, i + 16))
+      }
+      write(b, at, data, off, size)
+    }
+    try {
+      for (let k = 0; k < 15; k++) {
+        const call = primary.has(k) || standard.has(k)
+        const used = ![1, 3, 5, 7].includes(k)
+        fill(words, [false], call ? 1 : 0, [k, 20])
+        words[DONE + 3] = 0
+        words[DETAIL] = used ? DETAIL_ROWS : 0
+        if (call) words[callWordsAt(0) + TEXTURE_AT] = TILES
+        entries.length = 0
+        const [read] = await c.batch([job(5 + Math.floor(k / 5 + 0.5), k)])
+        expect(read!.drag).toEqual(call ? [k, 20] : undefined)
+        const slots = entries.filter((u) => u[1] === H && u[12] !== 0xffffffff).map((u) => u[12]! / W / DETAIL_ROWS)
+        expect(slots).toEqual(used ? [k % 5] : [])
+        if (call) {
+          const offsets = [k - 4, k - 2, k].map((j) => j % 5 * W * DETAIL_ROWS)
+          expect(entries.filter((u) => u[6] === callWordsAt(0)).map((u) => Array.from(u.subarray(2, 5)))).toEqual(Array(7).fill(offsets))
+        }
+      }
+      expect(c.stats.calls).toBe(4)
+    } finally { c.destroy(); e.destroy() }
+  })
+
+  it('rejects an undeclared reversal before its skipped detail could be read', async () => {
+    const { c, e } = await card(fast(), true, undefined, 2, new Set())
+    try {
+      await expect(c.batch([0, 1, 2, 3, 4].map((k) => job(k === 4 ? 6 : 5, k)))).rejects.toThrow('inconsistent reversal plan')
     } finally { c.destroy(); e.destroy() }
   })
 

@@ -1712,6 +1712,10 @@ A chain counts only with its least number of moves, usually three. End a follow
 once it has fewer and no pair still in reach, on either side, has a free candidate
 that the expected motion would let it move with. A hold or a redraw does not change
 the expected motion, so this needs no reading. The chain is refused either way.
+Reuse these nearest candidates only until the next measured move in this
+follow. Check ownership even when computing a candidate for later use.
+Predicted states may share the preceding history while planning the
+same submission. Only a measured step updates the actual history.
 
 A chain under half of the least support is never solved, also not beside the leading
 track. Do not measure its ownership, and count it as not rigid.
@@ -2080,6 +2084,10 @@ The linking pass gives up its buffers before judging the outputs.
 The order samples each track but the lead once, on the reference's frames.
 In the banded camera solve all four corners have the same coefficients.
 Apply each Givens rotation to four right sides in the original order.
+Group rows by their first active column, preserving insertion order.
+When two terms have the same column, take the destination first.
+In forward elimination a row ends after the last band a rotation
+could have changed.
 Keep the full band and all intervening zeros during back substitution
 to preserve the sign of zero. Report row and rotation counts in the
 original four systems. In a 3 by 3 mean the nine interior samples use

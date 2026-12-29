@@ -694,7 +694,9 @@ describe('the tracks\' host', () => {
     const guess = [CORNERS.flat(), CORNERS.flat(), CORNERS.flat()]
     const terms = ([[0, 1], [0, 2], [1, 2]] as const).map(([n, e]) => ({ n, e, m: S(1, -0, e === 1 ? -0 : 0, -0), w: 1 }))
     using root = vi.spyOn(Math, 'sqrt')
+    using sort = vi.spyOn(Array.prototype, 'sort')
     const result = banded(terms, [0, 1, 2], guess)
+    expect(sort).not.toHaveBeenCalled()
     expect(result).toEqual({ rows: 24, rotations: 16, x: [...Array(15).fill(0), -0] })
     expect(root).toHaveBeenCalledTimes(4)
   })

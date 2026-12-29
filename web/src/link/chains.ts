@@ -204,8 +204,10 @@ export const polyfit = (x: number[], ys: number[][], deg: number): number[][] =>
   return coef.map((row, j) => row.map((v) => v / scale[j]!))
 }
 
+type States = Pick<Map<number, State>, 'get'>
+
 /** tracks._fit: the motion expected at pair q from the moves, and whether it moves on ones there. */
-export const fit = (moves: Map<number, number[]>, q: number, states?: Map<number, State>, most = 2): { expected: number[], ones: boolean } => {
+export const fit = (moves: Map<number, number[]>, q: number, states?: States, most = 2): { expected: number[], ones: boolean } => {
   if (moves.size === 1 && !moves.has(q)) return { expected: moves.values().next().value!, ones: false }
   // Keep only the closest two or four on each side. The QR fit still reads them in time order.
   const before: number[] = [], after: number[] = []
@@ -273,7 +275,7 @@ const candidatesOf = (pairs: LinkPair[]) => {
 }
 
 /** The motion expected at pair q and the free candidate nearest it: what a step can move with, before any reading. */
-const nearestOf = (pair: Candidates, q: number, used: Used, strict: boolean, moves: Map<number, number[]>, states: Map<number, State>) => {
+const nearestOf = (pair: Candidates, q: number, used: Used, strict: boolean, moves: Map<number, number[]>, states: States) => {
   const { expected, ones } = fit(moves, q, states)
   const big = maxAbs(expected)
   const tol = 1 + 0.05 * big, wide = 2 + big
@@ -298,10 +300,8 @@ const nearestOf = (pair: Candidates, q: number, used: Used, strict: boolean, mov
   return { expected, ones, tol, wide, off, cs, first, close, speedsAsk }
 }
 
-const planOf = (pair: Candidates, q: number, used: Used, strict: boolean, moves: Map<number, number[]>, states: Map<number, State>) => {
-  const near = nearestOf(pair, q, used, strict, moves, states)
+const planOf = (pair: Candidates, q: number, near: ReturnType<typeof nearestOf>, expectedMotion: Matrix) => {
   const { expected, cs, first, close, speedsAsk } = near
-  const expectedMotion = motionOf(expected)
   const back: number[] = []
   const threshold = -0.5 * dot(expected, expected)
   for (let c = 1; c < cs.length; c++) if (dot(pair.shifts[c]!, expected) < threshold) back.push(c)
@@ -313,13 +313,13 @@ type Reading = { plan: Plan, answer: Answer, next: Map<State, Reading> }
 
 /** A step that may have to be read: where the pass stands then, and how it came there. */
 type Row<R> = {
-  plan: Plan, moves: Map<number, number[]>, states: Map<number, State>, misses: number, last: number, chance: number,
+  plan: Plan, moves: Map<number, number[]>, states: States, misses: number, last: number, chance: number,
   from?: Row<R>, state?: State, region?: R, reading?: Reading,
 }
 
 /** How often each state has followed the same two states in this shot, with and without a candidate near by. */
 export type Odds = Map<string, Record<State, number>>
-const oddsOf = (odds: Odds, plan: Plan, states: Map<number, State>, step: 1 | -1) => {
+const oddsOf = (odds: Odds, plan: Plan, states: States, step: 1 | -1) => {
   const key = [plan.close, plan.speedsAsk, states.get(plan.q - step), states.get(plan.q - 2 * step)].join()
   let found = odds.get(key)
   if (!found) odds.set(key, found = { hold: 1, move: 1, redraw: 1 })
@@ -368,11 +368,24 @@ export const follow = async <R>(
   const least = Math.max(1.0, REF.SLIVER * ops.decisiveSum(p0, k0))
   const steps: Step[] = []
   const ends = { forward: '', backward: '' }
-  // A step without a move leaves these answers as they are: the motion expected later rests on the moves alone.
+  let prior: { expected: number[], m: Matrix } | undefined
+  const planAt = (q: number, moves: Map<number, number[]>, states: States, known?: ReturnType<typeof nearestOf>) => {
+    const pair = candidates(q)
+    const near = known ?? nearestOf(pair, q, used, strict, moves, states)
+    const { expected } = near
+    if (expected !== prior?.expected) prior = { expected, m: motionOf(expected) }
+    return planOf(pair, q, near, prior.m)
+  }
+  // Holds and redraws leave the fit unchanged. A competing pick already asked about invalidates the whole follow.
+  const reachable = new Map<number, ReturnType<typeof nearestOf>>()
   const mayMove = (q: number, step: 1 | -1, last: number) => {
     for (; !endOf(q, pairs.length, 0, last); q += step) {
-      const { close, speedsAsk } = nearestOf(candidates(q), q, used, strict, moves, states)
-      if (close || speedsAsk) return true
+      let near = reachable.get(q)
+      if (!near) {
+        near = nearestOf(candidates(q), q, used, strict, moves, states)
+        reachable.set(q, near)
+      }
+      if (near.close || near.speedsAsk) return true
     }
     return false
   }
@@ -388,13 +401,14 @@ export const follow = async <R>(
       const misses = state === REDRAW ? from.misses + 1 : 0, last = state === MOVE ? at : from.last
       if (endOf(q, pairs.length, misses, last)) return undefined
       const moves = state === MOVE ? new Map(from.moves).set(at, shift(motionFor(from.plan, state))) : from.moves
-      const states = new Map(from.states).set(at, state)
-      const plan = predicted(() => planOf(candidates(q), q, used, strict, moves, states))
+      // Predictions read through their short branch before the follow can advance.
+      const states: States = { get: (p) => p === at ? state : from.states.get(p) }
+      const plan = predicted(() => planAt(q, moves, states))
       if (!plan || plan.ms.some((m) => m.some((x) => !Number.isFinite(f32(x))))) return undefined
       return { plan, moves, states, misses, last, chance, from, state }
     }
     const read = async (): Promise<Reading> => {
-      const plan = planOf(candidates(q), q, used, strict, moves, states)
+      const plan = planAt(q, moves, states, reachable.get(q))
       const now = questionOf(ops, step, region, plan)
       const room = ops.ahead?.room() ?? 0
       // The likeliest steps from here share the read, whatever path they lie on.
@@ -461,6 +475,7 @@ export const follow = async <R>(
         motion = m
         misses = 0
         last = q
+        reachable.clear()
         moves.set(q, shift(motion))
       } else {
         rec.back = back

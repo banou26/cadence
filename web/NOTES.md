@@ -14416,3 +14416,24 @@ agreed on every word. Changing the order of the four terms of each
 row changed 12814 energies in Chromium. The synthetic threshold
 case includes 32012 cells on the chosen float or its immediate
 successor.
+
+## Reusing candidate checks and ordering camera equations, 29 December 2026
+
+The host replay of 48 recorded shots with 32 prediction slots per
+read avoided copying 39617 state maps. It checked 70098 nearest
+candidates in place of 105432 and solved 19211 predicted matrices
+in place of 46401. The 122 camera systems needed 55460 fewer sorts.
+Checks of the remaining columns fell from 7076933 to 2553763.
+All 16724 recorded stage values matched. Changing the first horizontal
+offset by one representable step gave differences on 35 shots.
+
+After five warm-up pairs, the Ryzen AI 9 HX 370 used less thread CPU
+time on 15 of 17 alternating pairs with prediction and 15 of 17 with
+individual reads. The paired median reductions were 12.12% and
+13.43% respectively. The machine had only 9% and 15% idle CPU in
+the two runs. These estimates cover host work with prerecorded
+answers from the GPU. In 18000 bounded synthetic systems and the
+122 recorded systems, all 1629600 correction values matched bit for
+bit. With extreme coefficients both builds also produced the same
+non-finite results, with different NaN sign bits in optimized V8.
+Two copies of the baseline showed that variation too.

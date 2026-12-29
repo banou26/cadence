@@ -243,6 +243,37 @@ describe('a follow that cannot come to three moves', () => {
     expect(got.follows.map((f) => f.kept)).toEqual([false])
     return n
   }
+  it('uses each lookahead once across holds and starts a fresh prediction after a move', async () => {
+    const pairs = [4, 400, 400, 400, 400, 400, 400, 400, 6, 400, 7].map((x) => ({
+      matrices: [T(0), T(x)], supports: [1, 0.05],
+    }))
+    const used = { has: vi.fn(() => false) }
+    const ops = scripted(50, (q, asks) => asks.map((a) => a.ms.map(() => q === 8 || q === 10 ? MOVES : HOLDS)))
+    const { steps, chain } = await follow(ops, pairs, 0, 1, used, false, undefined, REF.CHAIN)
+    expect([...chain.picks.keys()]).toEqual([0, 8, 10])
+    expect(steps[8]!.expected[0]).toBe(6)
+    expect.soft(used.has).toHaveBeenCalledTimes(10)
+    expect(new Set(steps.slice(0, 7).map((s) => s.m)).size).toBe(1)
+  })
+
+  it('predicts from the previous states without copying a whole map for each branch', async () => {
+    const pairs = Array.from({ length: 16 }, () => ({ matrices: [T(0), T(4)], supports: [1, 0.05] }))
+    const ops = scripted(50, (_q, asks) => asks.map((a) => a.ms.map(() => MOVES)))
+    const plain = await follow(ops, pairs, 0, 1, new Set(), false)
+    let predicted = 0
+    ops.ahead = { room: () => 32, ask: async (now, predict) => {
+      const later = predict()
+      predicted += later.length
+      return Promise.all([now, ...later].map(({ q, region, asks }) => ops.ask(q, region, asks)))
+    } }
+    using iteration = vi.spyOn(Map.prototype, Symbol.iterator)
+    const packed = await follow(ops, pairs, 0, 1, new Set(), false)
+    const copies = iteration.mock.contexts.filter((m) => m instanceof Map && m.get(0) === 'move').length
+    expect(packed).toEqual(plain)
+    expect(predicted).toBeGreaterThan(10)
+    expect(copies).toBe(0)
+  })
+
   it('asks nothing where no pair in reach has a candidate to move with', async () => {
     expect(await asked([])).toBe(0)
     expect(await asked([12 + REF.STILL + 1, 12 - REF.STILL - 1])).toBe(0)

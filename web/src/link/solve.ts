@@ -92,44 +92,44 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
   // Each equation couples one corner only to itself. All four corners
   // have the same coefficients and pivots, in the same stable row order.
   type Row = { at: number[], v: number[], b: number[] }
-  const rows: Row[] = []
+  const buckets: Row[][] = []
+  let band = 1
   for (const { n, e, m, w } of measures) {
     const rn = run[n]!, re = run[e]!
     for (let c = 0; c < 2; c++) {
-      const terms = [[8 * re + c, w], [8 * rn, -w * m[3 * c]!], [8 * rn + 1, -w * m[3 * c + 1]!]] as [number, number][]
-      terms.sort((x, y) => x[0] - y[0])
+      const from = 8 * rn, to = 8 * re + c
       const at: number[] = [], v: number[] = [], b = [0, 0, 0, 0]
-      for (const [col, val] of terms) {
+      const add = (col: number, val: number) => {
         const g = guess[Math.floor(col / 8)]!
         for (let k = 0; k < 4; k++) b[k]! += val * g[2 * k + col % 8]!
         if (col >= 8 && val !== 0) { at.push(col - 8); v.push(val) }
       }
+      // The source columns are consecutive. Put the destination first on a tie.
+      if (to <= from) add(to, w)
+      add(from, -w * m[3 * c]!)
+      if (to === from + 1) add(to, w)
+      add(from + 1, -w * m[3 * c + 1]!)
+      if (to > from + 1) add(to, w)
+      if (!at.length) continue
       for (let k = 0; k < 4; k++) b[k] = w * m[3 * c + 2]! - b[k]!
-      rows.push({ at, v, b })
+      const first = at[0]!
+      ;(buckets[first] ??= []).push({ at, v, b })
+      band = Math.max(band, at.at(-1)! - first + 1)
     }
   }
-  rows.sort((x, y) => (x.at[0] ?? Infinity) - (y.at[0] ?? Infinity))
-  // the band: a row sorted by its first column stays within its span of each column it is rotated at, and so does R
-  let band = 1
-  for (const r of rows) if (r.at.length) band = Math.max(band, r.at.at(-1)! - r.at[0]! + 1)
   const R = Array.from({ length: cols }, () => undefined as Float64Array | undefined)
   const rhs = new Float64Array(cols)
   const v = new Float64Array(cols + band)
   let rotations = 0
-  for (const r of rows) {
-    if (!r.at.length) continue
+  // Rows with the same first column rotate in insertion order.
+  for (const bucket of buckets) if (bucket) for (const r of bucket) {
     const first = r.at[0]!
     r.at.forEach((c, i) => { v[c] = v[c]! + r.v[i]! })
     const b = r.b
-    let j = first
-    for (; j < cols; j++) {
-      if (v[j] === 0) {
-        // nothing left of the row within the band ahead: done (its residual b is dropped)
-        let any = false
-        for (let k = 1; k < band; k++) if (v[j + k] !== 0) { any = true; break }
-        if (!any) break
-        continue
-      }
+    // No rotation writes beyond its band. Stop at the last possible contribution.
+    let end = first + band
+    for (let j = first; j < end && j < cols; j++) {
+      if (v[j] === 0) continue
       const row = R[j]
       if (!row) {
         const own = new Float64Array(band)
@@ -138,6 +138,7 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
         for (let k = 0; k < 4; k++) rhs[j + 2 * k] = b[k]!
         break
       }
+      end = j + band
       const p = row[0]!, q = v[j]!
       // (pin1) the root of a sum of products, each operation correctly rounded (ECMA-262 leaves Math.hypot
       // implementation-approximated). Unlike Math.hypot, it gives 0 (and c, s NaN) where |p| and |q| are both under
@@ -156,7 +157,7 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
       }
       rotations += 4
     }
-    v.fill(0, first, Math.min(cols + band, j + band))
+    v.fill(0, first, end)
   }
   const x = new Float64Array(cols)
   for (let j = cols - 1; j >= 0; j--) {
@@ -168,7 +169,7 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
     for (let k = 1; k < band && j + k < cols; k++) s -= row[k]! * x[j + k]!
     x[j] = s / row[0]!
   }
-  return { x: Array.from(x), rotations, rows: 4 * rows.length }
+  return { x: Array.from(x), rotations, rows: 8 * measures.length }
 }
 
 /** tracks._misses: the median over the inner knots of the largest corner distance (track coordinates) from the knot

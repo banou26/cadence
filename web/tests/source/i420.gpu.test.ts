@@ -21,6 +21,7 @@ onBoth('native colour', (power) => {
     const got = await call(page, 'compareCutInput', [power, depth, { width, height }])
     expect(got.errors).toEqual([])
     expect(got.direct).toEqual(got.full)
+    expect(got.history.stored).toBe(got.history.expected)
     expect(got.original).toBe(got.full.small)
   })
 

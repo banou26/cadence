@@ -6,6 +6,7 @@
 @group(0) @binding(0) var<storage, read> planes: array<u32>;
 @group(0) @binding(1) var<storage, read_write> rgb: array<vec2u>;
 @group(0) @binding(1) var cells: texture_storage_2d<rg32uint, write>;
+@group(0) @binding(1) var history: texture_storage_2d<rgba16uint, write>;
 struct Row { weights: vec3f, gain: f32, zero: f32 }
 @group(0) @binding(2) var<uniform> lumaRow: Row;
 @group(0) @binding(3) var<storage, read_write> frame: array<u32>;
@@ -34,8 +35,12 @@ fn chroma(x: u32, y: u32) -> vec2i {
   return filteredUV(a, b, c, d, y, TEN);
 }
 
+fn codesAt(i: u32, colour: vec3i) -> vec3u {
+  return rgbCodes(sampleAt(i) * select(4, 1, TEN), colour);
+}
+
 fn pixel(i: u32, colour: vec3i) -> vec2u {
-  let c = rgbCodes(sampleAt(i) * select(4, 1, TEN), colour);
+  let c = codesAt(i, colour);
   return vec2u(c.r | (c.g << 16u), c.b | 0xffff0000u);
 }
 
@@ -86,6 +91,18 @@ fn halfCells(@builtin(global_invocation_id) g: vec3u) {
 fn storePair(i: u32, p: vec4u) {
   rgb[i] = p.xy;
   rgb[i + 1u] = p.zw;
+}
+
+@compute @workgroup_size(16, 16)
+fn storeHistory(@builtin(global_invocation_id) g: vec3u) {
+  let x = 2u * g.x;
+  if (x >= W || g.y >= H) { return; }
+  let colour = uvColour(chroma(g.x, g.y));
+  let i = g.y * W + x;
+  textureStore(history, vec2u(x, g.y), vec4u(codesAt(i, colour), 65535u));
+  if (x + 1u < W) {
+    textureStore(history, vec2u(x + 1u, g.y), vec4u(codesAt(i + 1u, colour), 65535u));
+  }
 }
 
 @compute @workgroup_size(16, 16)

@@ -14104,3 +14104,24 @@ send times fell by 8.6 ms in Chromium, 10.5 ms in WebKit and 8.5 ms
 in Firefox. A job reading the whole input had no median change.
 Across two 2048 by 1080 inputs all 756 pictures matched native FFmpeg.
 Cold worker timing was mixed.
+
+## Native colour straight into the check texture, 29 December 2026
+
+One 1920 by 1080 RGBA16 drawing occupied 16588800 bytes in a temporary
+buffer before a second submission copied it into the gate's texture.
+Write the same four channels directly to the layer. The reader holds a
+binding per view and creates this pipeline only when a shot reaches the gate.
+
+On the laptop Radeon 890M in Chromium 158, 32 alternating pairs of
+eight-picture batches with the same verified planes, including upload,
+conversion and the queue wait, gave these medians in ms per picture.
+Check the prepared first and last drawings after each path. The GPU
+comparison in tests/source/i420.gpu.test.ts checks all stored channels.
+Changing alpha from 65535 to 65534 at every second pixel failed all four.
+
+| Input | Buffer then copy | Direct | Faster pairs |
+| --- | ---: | ---: | ---: |
+| 1920 by 1080, 8 bits | 1.788 | 1.381 | 32 |
+| 1920 by 1080, 10 bits | 2.094 | 1.756 | 32 |
+| 853 by 479, 8 bits | 1.388 | 0.856 | 32 |
+| 2417 by 1371, 10 bits | 3.000 | 2.669 | 31 |

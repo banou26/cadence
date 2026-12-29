@@ -56,7 +56,19 @@ const inputOn = async (device: GPUDevice, depth: 8 | 10, source: Size, targetSiz
     device.queue.submit([encoder.finish()])
   }
   const destroy = () => { resize?.destroy(); release() }
-  return { pipe, fused, row, link, linked, input, bytes, resize, write, submit, destroy }
+  const intoLayers = (kernel: GPUComputePipeline) => {
+    const groups = new WeakMap<GPUTextureView, GPUBindGroup>()
+    return (data: Uint8Array, target: GPUTextureView) => {
+      let group = groups.get(target)
+      if (!group) {
+        group = bind(device, kernel, [input, target])
+        groups.set(target, group)
+      }
+      submit(data, kernel, group)
+    }
+  }
+  const history = async () => intoLayers(await pipeline(device, 'I420 history', code, constants, 'storeHistory'))
+  return { pipe, fused, row, link, linked, input, bytes, resize, write, submit, intoLayers, history, destroy }
 }
 
 export type CutWriter = (pass: GPUComputePassEncoder, small: GPUBuffer, slot: GPUBuffer) => void
@@ -79,17 +91,8 @@ export const cutInput = async (g: Gpu, depth: 8 | 10 = 8, size: Size) => {
 
 /** Pack the verified planes directly into one writable layer of the display history. */
 export const cellsOn = async (g: Gpu, depth: 8 | 10 = 8, source: Size, size: Size) => {
-  const { input, pipe, submit, destroy } = await inputOn(g.device, depth, source, size, 'cells')
-  const groups = new WeakMap<GPUTextureView, GPUBindGroup>()
-  const pack = (data: Uint8Array, target: GPUTextureView) => {
-    let group = groups.get(target)
-    if (!group) {
-      group = bind(g.device, pipe, [input, target])
-      groups.set(target, group)
-    }
-    submit(data, pipe, group)
-  }
-  return { pack, destroy }
+  const { pipe, intoLayers, destroy } = await inputOn(g.device, depth, source, size, 'cells')
+  return { pack: intoLayers(pipe), destroy }
 }
 
 /** Convert a checked planar 4:2:0 frame to the renderer's RGBA16 words. Unless the caller supplies its own
@@ -103,7 +106,7 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan: boolean | 'float32
   const { device } = g
   const { width, height } = targetSize
   if (scan && (width !== W || height !== H)) throw new Error('The scan needs the analysis grid.')
-  const { pipe, fused, row, link: linkPipe, linked, input, bytes, resize, write, submit, destroy } =
+  const { pipe, fused, row, link: linkPipe, linked, input, bytes, resize, write, submit, history, destroy } =
     await inputOn(device, depth, source, targetSize, scan === 'float32' ? 'link' : scan ? 'scan' : 'rgb')
   const pictureBytes = rgbaPitch(width) * height * 8
   let picture: GPUBuffer | undefined, group: GPUBindGroup | undefined
@@ -151,5 +154,5 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan: boolean | 'float32
       submit(data, kernel, bind(device, kernel, [input, undefined, row, frame]))
     }
   })
-  return { convert, foreground, retain, link, destroy: () => { destroy(); picture?.destroy() } }
+  return { convert, foreground, retain, link, history, destroy: () => { destroy(); picture?.destroy() } }
 }

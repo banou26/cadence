@@ -14,6 +14,8 @@ import { sourceSize, type Size } from './size.ts'
 
 export type { Check, Feed, Kind, Stages, Unit } from './decode.ts'
 
+type History = { put: (n: number, write: (layer: GPUTextureView) => void, kind: Kind) => void }
+
 export type Options = ReadOptions & {
   /** Hand a display frame to the texture ring. The caller must run the writer before returning. */
   display?: Size & { put: (n: number, kind: Kind, write: (layer: GPUTextureView) => void) => void }
@@ -84,6 +86,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   const unit = pipe && storage(device, UNIT)
   const input = !native && (pipe || options.onCard) ? storage(device, FRAME_BYTES) : undefined
   const rows = new Map<string, GPUBuffer>()
+  let history: ((data: Uint8Array, target: GPUTextureView) => void) | undefined
   const rowBuffer = (row: Row) => {
     const key = row.join()
     if (!rows.has(key)) rows.set(key, uniform(device, lumaParams(row, !!native)))
@@ -104,9 +107,13 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
    * checked frames for `onCard` or the display ring. `draw` queues one verified native frame for immediate
    * display. The caller must await the draw on this same queue before publishing its image.
    * `float32` on a native scan returns only the linking luma and skips the RGBA callback.
+   * A history request must submit the native RGBA16 conversion in its callback.
    * Discard all copies on refusal. */
-  const range = async (first: number, last: number, mode?: 'card' | 'draw' | 'float32' | ((n: number) => boolean)): Promise<Got> => {
-    if (direct && mode !== 'float32' && mode !== 'card') throw new Error('Direct linking cannot read scout luma.')
+  const range = async (first: number, last: number, mode?: 'card' | 'draw' | 'float32' | History | ((n: number) => boolean)): Promise<Got> => {
+    if (typeof mode === 'object') {
+      if (!native || !direct) throw new Error('History needs native analysis pictures.')
+      history ??= await reader.untilClosed(native.history())
+    } else if (direct && mode !== 'float32' && mode !== 'card') throw new Error('Direct linking cannot read scout luma.')
     if (onCut && mode !== undefined) throw new Error('A cut reader cannot retain full frames.')
     if (mode === 'draw' && (first !== last || !options.native || makeLuma)) throw new Error('draw needs one native display frame')
     const keep = mode === 'draw' ? 'card' : mode ?? (() => false)
@@ -132,6 +139,11 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
         const start = performance.now()
         if (cells && display) {
           display.put(n, kind, (layer) => cells.pack(bytes, layer))
+          t.luma += performance.now() - start
+          return
+        }
+        if (typeof keep === 'object') {
+          keep.put(n, (layer) => history!(bytes, layer), kind)
           t.luma += performance.now() - start
           return
         }

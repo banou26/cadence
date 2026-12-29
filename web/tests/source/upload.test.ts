@@ -2,6 +2,8 @@ import { afterEach, expect, it, vi } from 'vite-plus/test'
 
 import { cutsOn } from '../../src/analyse/cuts-gpu.ts'
 import { frameSource } from '../../src/source/index.ts'
+import { engine } from '../../src/render/index.ts'
+import { units16 } from '../../src/source/host.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
 import { cellsOn, i420On } from '../../src/source/i420.ts'
 import { i420Layout, REFERENCE } from '../../src/source/size.ts'
@@ -127,6 +129,68 @@ it.for([8, 10] as const)('converts %i-bit planes in the cut submission without a
     cache.clear()
   }
   expect(stale).toEqual([])
+  expect(made.every(b => b.destroyed)).toBe(true)
+})
+
+it.for([8, 10] as const)('writes verified %i-bit pictures directly to the gate history, one submit per frame', async (depth) => {
+  const { g, calls, made, stale } = recorder()
+  const bytes = i420Layout(REFERENCE, depth).bytes
+  const cache = planeWindow(bytes)
+  cache.put(0, new Uint8Array(bytes))
+  const feed = cache.source({ config: { codec: 'avc1.640028' }, units: [{ n: 0, key: true }], depth,
+    data: async () => { throw new Error('Unexpected decode') } }, 0, 0, 0)
+  const e = await engine(g, 'reference', units16(), 2)
+  const colour = vi.fn()
+  const reader = await frameSource(g, feed, { native: true, luma: 'float32', onCard: colour })
+  try {
+    const at = calls.length
+    for (const n of [0, 1, e.inStore.length]) {
+      const got = await reader.range(0, 0, { put: (_, write) => e.putFromCard(n, write) })
+      expect(got.verdict).toBe('frames')
+      expect(e.layerOf(n)).toBe(n % e.inStore.length)
+    }
+    expect(() => e.layerOf(0)).toThrow('not in the store')
+    expect(e.layerOf(1)).toBe(1)
+    expect(colour).not.toHaveBeenCalled()
+    expect(made.filter(b => b.bytes === REFERENCE.width * REFERENCE.height * 8)).toHaveLength(0)
+    const issued = calls.slice(at)
+    expect(issued.filter(c => c.startsWith('submit '))).toHaveLength(3)
+    expect(issued.filter(c => c.startsWith('copyBufferToTexture'))).toHaveLength(0)
+    expect(issued.filter(c => c.startsWith('createBindGroup '))).toHaveLength(2)
+    expect(issued.filter(c => c.startsWith('createComputePipelineAsync '))).toHaveLength(1)
+  } finally {
+    reader.close()
+    e.destroy()
+    cache.clear()
+  }
+  expect(stale).toEqual([])
+  expect(made.every(b => b.destroyed)).toBe(true)
+})
+
+it('abandons a gate upload while its conversion is still compiling', async () => {
+  const { g, calls, made } = recorder()
+  const bytes = i420Layout(REFERENCE, 8).bytes
+  const cache = planeWindow(bytes)
+  cache.put(0, new Uint8Array(bytes))
+  const feed = cache.source({ config: { codec: 'avc1.640028' }, units: [{ n: 0, key: true }],
+    data: async () => { throw new Error('Unexpected decode') } }, 0, 0, 0)
+  const reader = await frameSource(g, feed, { native: true, luma: 'float32' })
+  const pending = Promise.withResolvers<GPUComputePipeline>()
+  const compile = vi.spyOn(g.device, 'createComputePipelineAsync').mockReturnValueOnce(pending.promise)
+  const put = vi.fn()
+  const result = reader.range(0, 0, { put }).catch((error: Error) => error.name)
+  try {
+    await vi.waitFor(() => expect(compile).toHaveBeenCalledOnce())
+    reader.close()
+    await vi.waitFor(async () => expect(await Promise.race([result, Promise.resolve('waiting')])).toBe('AbortError'))
+  } finally {
+    pending.resolve({} as GPUComputePipeline)
+    reader.close()
+    cache.clear()
+  }
+  expect(await result).toBe('AbortError')
+  expect(put).not.toHaveBeenCalled()
+  expect(calls.some(c => c.startsWith('submit '))).toBe(false)
   expect(made.every(b => b.destroyed)).toBe(true)
 })
 

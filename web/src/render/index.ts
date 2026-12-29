@@ -132,7 +132,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
   const { width, height } = source === 'i420' ? cellSize(size) : size
   const store = device.createTexture({
     size: [width, height, layers], format: source === 'i420' ? 'rg32uint' : reference ? 'rgba16uint' : 'rgba8uint',
-    usage: 0x02 /* COPY_DST */ | 0x04 /* TEXTURE_BINDING */ | (source === 'i420' ? 0x08 /* STORAGE_BINDING */ : 0),
+    usage: 0x02 /* COPY_DST */ | 0x04 /* TEXTURE_BINDING */ | (reference ? 0x08 /* STORAGE_BINDING */ : 0),
   })
   const view = store.createView({ dimension: '2d-array' })
   const inStore = new Int32Array(layers).fill(-1)
@@ -182,10 +182,22 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
     device.queue.writeTexture({ texture: store, origin: [0, 0, layer] }, data, { bytesPerRow: width * per, rowsPerImage: height }, [width, height, 1])
     inStore[layer] = n
   }
-  /** Frame `n` into its layer from a buffer on this device that holds it as `put` takes it (COPY_SRC), copied in a
-   * submit of its own: in the queue's order with `put`'s writes and the jobs submitted after it. */
-  const putFromCard = (n: number, from: GPUBuffer) => {
+  const destinations: GPUTextureView[] = []
+  const putLayer = (n: number, write: (target: GPUTextureView) => void) => {
+    const layer = n % layers
+    const target = destinations[layer] ??= store.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1 })
+    inStore[layer] = -1
+    write(target)
+    inStore[layer] = n
+  }
+  /** Queue a converted RGBA16 layer directly, or copy a matching buffer on this device.
+   * A writer must submit the whole layer before returning. */
+  const putFromCard = (n: number, from: GPUBuffer | ((target: GPUTextureView) => void)) => {
     alive()
+    if (typeof from === 'function') {
+      if (source !== 'reference') throw new Error('render: RGBA16 writes require reference history')
+      return putLayer(n, from)
+    }
     const layer = n % layers
     const encoder = device.createCommandEncoder()
     const bytesPerRow = Math.ceil(width * per / 256) * 256
@@ -193,16 +205,11 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
     device.queue.submit([encoder.finish()])
     inStore[layer] = n
   }
-  const destinations: GPUTextureView[] = []
   /** Queue the compact picture directly into its layer before publishing the new frame number. */
   const putCells = (n: number, write: (target: GPUTextureView) => void) => {
     alive()
     if (source !== 'i420') throw new Error('render: packed cells require I420 history')
-    const layer = n % layers
-    const target = destinations[layer] ??= store.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1 })
-    inStore[layer] = -1
-    write(target)
-    inStore[layer] = n
+    putLayer(n, write)
   }
   /** Nothing in the store any more: a new shot or range whose frames are numbered from 0 again. */
   const forget = () => inStore.fill(-1)

@@ -2126,6 +2126,11 @@ Otherwise select the lower middle value a byte at a time in float32 order.
 When a sample is negative zero, preserve the bitonic sort's tie order. An empty
 cell reports the sentinel so it is distinguishable from an unwritten cell.
 
+For the live output checks, convert verified native planes straight to one
+RGBA16 layer of the 32-picture history. Resize and filter exactly as for the
+colour evidence. Submit the complete conversion before publishing the frame
+number or reusing the input. Never reuse an old layer after a failed write.
+
 Read each drawing and its neighbour directly from the stored texture during
 the stationary proof. Use the same working values as the packed colour buffers
 of the motion comparison. Each band carries the two layer indices for that

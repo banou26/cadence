@@ -139,7 +139,7 @@ const compareScans = async (g: Gpu, depth: 8 | 10, bytes: Uint8Array) => {
   }
 }
 
-/** Compare every cut sample and half luma against the full-colour path,
+/** Compare every cut sample, half luma and gate history texel against the full-colour path,
  * including slot offsets and the partially covered chroma cells of a resize. */
 export const compareCutInput = async (power: Power, depth: 8 | 10, size: Size) => {
   const g = await open(power)
@@ -153,6 +153,31 @@ export const compareCutInput = async (power: Power, depth: 8 | 10, size: Size) =
     config: { codec: 'avc1.640028', codedWidth: size.width, codedHeight: size.height }, depth,
     units: [{ n: 0, key: true }], data: async () => { throw new Error('Unexpected decode') },
   }, 0, 0, 0)
+  const compareLayer = async () => {
+    let buffer: GPUBuffer | undefined
+    const src = await frameSource(g, feed, { native: true, luma: 'float32', onCard: (_, b) => { buffer = b } })
+    const { device } = g
+    const texture = device.createTexture({
+      size: [W, H, 2], format: 'rgba16uint', usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.STORAGE_BINDING,
+    })
+    const layer = texture.createView({ dimension: '2d', baseArrayLayer: 1, arrayLayerCount: 1 })
+    const result = storage(device, W * H * 8)
+    try {
+      await src.range(0, 0, 'card')
+      if (!buffer) throw new Error('Missing reference picture')
+      const expected = await hash(await read(device, buffer, result.size))
+      const got = await src.range(0, 0, { put: (_, write) => write(layer) })
+      if (got.verdict !== 'frames') throw new Error('Missing history picture')
+      const enc = device.createCommandEncoder()
+      enc.copyTextureToBuffer({ texture, origin: [0, 0, 1] }, { buffer: result, bytesPerRow: W * 8 }, [W, H])
+      device.queue.submit([enc.finish()])
+      return { expected, stored: await hash(await read(device, result, result.size)) }
+    } finally {
+      result.destroy()
+      texture.destroy()
+      src.close()
+    }
+  }
   const run = async (direct: boolean) => {
     const n = Number(direct)
     const src = await frameSource(g, feed, direct
@@ -169,7 +194,7 @@ export const compareCutInput = async (power: Power, depth: 8 | 10, size: Size) =
   }
   try {
     const full = await run(false), direct = await run(true)
-    return { full, direct, original: await hash(await cut.peek.small(0)), errors: [...g.uncaptured] }
+    return { full, direct, history: await compareLayer(), original: await hash(await cut.peek.small(0)), errors: [...g.uncaptured] }
   } finally {
     cache.clear()
     cut.destroy()

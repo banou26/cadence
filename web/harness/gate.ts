@@ -353,7 +353,7 @@ export const madeUp = async (power: Power, band?: number, two = false) => {
 }
 
 /** Compare every mask word on clipped stripes with a nearby held patch, with a zoom or one or two translations. */
-export const selectedMotion = async (power: Power, band?: number, mode: 'zoom' | 'slow' | 'last' | 'pan' = 'zoom') => {
+export const selectedMotion = async (power: Power, band?: number, mode: 'zoom' | 'slow' | 'last' | 'pan' | 'rest' | 'graphic' = 'zoom') => {
   const { g } = await onCard(power)
   const { e } = await madeOn(power)
   const track = madeUpTrack(W, H)
@@ -365,13 +365,17 @@ export const selectedMotion = async (power: Power, band?: number, mode: 'zoom' |
     other.matrices = other.matrices!.map((v, i) => i % 9 === 5 ? Math.floor(i / 9) : v)
     tracks.push(other)
     if (mode === 'last') tracks.reverse()
+  } else if (mode === 'rest') {
+    track.matrices![11] = 12
   } else if (mode === 'zoom') {
     track.model = 'similarity'
     track.matrices = track.matrices!.map((v, i) => i % 9 === 0 || i % 9 === 4 ? v + Math.floor(i / 9) / 100000 : v)
   }
-  const shot = { tracks, count: MADE_UP.count, ...(mode === 'pan' && { carry: AUTO_CARRY }) }
-  const moved = { ...shot, lead: tracks.indexOf(track), curves: tracks.map(curveOf), tau: MADE_UP.tau }
-  const plans = (mode === 'pan' ? [0.6, 1.4] : [0.4, 0.6, 1.4]).map((t) => planOf(moved, t))
+  const single = mode === 'pan' || mode === 'rest' || mode === 'graphic'
+  const shot = { tracks, count: MADE_UP.count, ...(single && { carry: AUTO_CARRY }) }
+  const zone = mode === 'graphic' ? new Uint32Array(256).fill(0xffffffff) : undefined
+  const moved = { ...shot, lead: tracks.indexOf(track), curves: tracks.map(curveOf), tau: MADE_UP.tau, zone }
+  const plans = (single ? [0.6, 1.4] : [0.4, 0.6, 1.4]).map((t) => planOf(moved, t))
   const run = async (readingsOnly: boolean) => {
     const card = await gateOn(g, e, { readingsOnly, drags: false, band })
     try {
@@ -400,7 +404,8 @@ export const selectedMotion = async (power: Power, band?: number, mode: 'zoom' |
           rgba.fill((x - left) & 2 ? 65535 : 0, at, at + 3)
         }
       } else {
-        for (let i = 0; i < W * H; i++) rgba.fill(madeUpAt(n, i % W, Math.floor(i / W)) * 65535, 4 * i, 4 * i + 3)
+        const drawing = mode === 'rest' ? (n === 0 ? -1 : 1) : n
+        for (let i = 0; i < W * H; i++) rgba.fill(madeUpAt(drawing, i % W, Math.floor(i / W)) * 65535, 4 * i, 4 * i + 3)
       }
       e.put(n, rgba)
     }
@@ -409,6 +414,7 @@ export const selectedMotion = async (power: Power, band?: number, mode: 'zoom' |
     return {
       equal, full: full.outputs.map((o) => o.read), live: live.outputs.map((o) => o.read),
       stuck: live.stuck, follows: live.follows, proofs: live.proofs,
+      protected: plans.filter(plan => plan.kept).length, checks: full.stuck,
       dilation: [full.dilation, live.dilation], uncaptured: [...g.uncaptured],
     }
   } finally {

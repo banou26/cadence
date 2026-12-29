@@ -106,6 +106,17 @@ it.for(POWERS)('checks all stuck and torn pixels inside the mask pass on %s', { 
   expect([r.follows, r.stuck]).toEqual([0, 0])
 })
 
+it.for(['rest', 'graphic'] as const)('keeps every motion mask across a %s on a single track', { timeout: 120_000 }, async (mode) => {
+  const r = await page.evaluate(m => window.gate.selectedMotion('default', 123, m), mode)
+  expect(r.uncaptured).toEqual([])
+  expect(r.protected).toBe(mode === 'graphic' ? 2 : 0)
+  expect(r.proofs).toBe(1)
+  expect(r.checks).toBeGreaterThan(0)
+  expect([r.follows, r.stuck]).toEqual([0, 0])
+  expect(r.equal).toBe(true)
+  expect(r.live).toEqual(r.full)
+})
+
 it.for(POWERS)('keeps stuck pixels when a second track is too slow to tear on %s', { timeout: 120_000 }, async (power) => {
   const r = await page.evaluate(([p, band]) => window.gate.selectedMotion(p, band, p === 'default' ? 'last' : 'slow'),
     [power, power === 'default' ? BAND : undefined] as const)

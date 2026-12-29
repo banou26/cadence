@@ -17,7 +17,7 @@ import { allOf, bind, eachOf, pipeline, storage, uniform } from '../device.ts'
 import { f32, H, unnormalized, W } from '../host.ts'
 import { GAIN, repairMatrix, scale16Of, UNIT } from '../source/host.ts'
 import { SERIES } from '../link/measure.ts'
-import { axisOf, IDENTITY, isTranslation, mul, normalized, taps } from '../record/track.ts'
+import { axisOf, IDENTITY, isTranslation, normalized, taps } from '../record/track.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import colourBuffer from '../wgsl/colour-buffer.wgsl?raw'
 import evidenceWgsl from '../wgsl/evidence.wgsl?raw'
@@ -73,60 +73,57 @@ export const around = (blocks: Uint32Array) => {
   return near
 }
 
-const translation = (dx: number, dy: number): Matrix => [1, 0, dx, 0, 1, dy, 0, 0, 1]
 /** Whether a matrix's grid positions are separable: its entries 1, 3, 6, 7 exactly 0 (geometry.grid then adds 0). */
 export const separable = (m: Matrix) => m[1] === 0 && m[3] === 0 && m[6] === 0 && m[7] === 0
-/** geometry.grid's position of column x and of row y under a separable `m`, in doubles. */
-const sxOf = (m: Matrix, x: number) => (m[0]! * x + m[2]!) / m[8]!
-const syOf = (m: Matrix, y: number) => (m[4]! * y + m[5]!) / m[8]!
 
-/** A move's record (32 words) and, where its positions are separable, their block: grid_sample's position of every
- * column under translation(dx, 0) @ m for dx -0.25, 0, 0.25, of every row likewise, and whether each lies inside. */
-export const recordOf = (m: Matrix) => {
-  const r = normalized(m)
-  const words = new ArrayBuffer(32 * 4)
-  const f = new Float32Array(words), i = new Int32Array(words), u = new Uint32Array(words)
-  const warp = isTranslation(r)
-  const ax = axisOf(r[2]!), ay = axisOf(r[5]!)
-  u[0] = warp ? 0 : 1
-  u[1] = ay.whole ? 1 : 0
-  u[2] = ax.whole ? 1 : 0
-  i[3] = ay.base
-  i[4] = ax.base
-  if (!ay.whole) f.set(taps(ay.frac), 5)
-  if (!ax.whole) f.set(taps(ax.frac), 13)
-  f.set([r[0]! - 1, r[1]!, r[2]!, r[3]!, r[4]! - 1, r[5]!, r[6]!, r[7]!].map(f32), 21)
-  const sep = separable(m)
-  u[30] = sep ? 0 : 1
-  let block: Float32Array | undefined
-  if (sep) {
-    block = new Float32Array(4 * W + 4 * H)
-    ;[-0.25, 0, 0.25].forEach((d, k) => {
-      const mx = mul(translation(d, 0), m), my = mul(translation(0, d), m)
-      for (let x = 0; x < W; x++) block![k * W + x] = unnormalized(sxOf(mx, x), W)
-      for (let y = 0; y < H; y++) block![3 * W + k * H + y] = unnormalized(syOf(my, y), H)
-    })
-    for (let x = 0; x < W; x++) { const s = sxOf(m, x); block[3 * W + 3 * H + x] = s >= -0.5 && s <= W - 0.5 ? 1 : 0 }
-    for (let y = 0; y < H; y++) { const s = syOf(m, y); block[4 * W + 3 * H + y] = s >= -0.5 && s <= H - 0.5 ? 1 : 0 }
+/** Word counts for a motion header and its optional three samples and inside flag per column and row. */
+export const MOTION_WORDS = 32
+export const POSITION_WORDS = 4 * (W + H)
+
+// Round each translated matrix offset before adding the scaled coordinate.
+// Adding a quarter pixel after division can change the final float32.
+const axisBlock = (out: Float32Array, at: number, inside: number, size: number, scale: number, shift: number, z: number) => {
+  const low = shift - 0.25 * z, high = shift + 0.25 * z
+  const translation = scale === 1 && z === 1
+  for (let j = 0; j < size; j++) {
+    const x = scale * j
+    const s = translation ? j + shift : (x + shift) / z
+    out[at + j] = unnormalized(translation ? j + low : (x + low) / z, size)
+    out[at + size + j] = unnormalized(s, size)
+    out[at + 2 * size + j] = unnormalized(translation ? j + high : (x + high) / z, size)
+    out[inside + j] = s >= -0.5 && s <= size - 0.5 ? 1 : 0
   }
-  return { words: f, block }
+}
+
+/** Write one move into a zeroed plan through two views of the same words.
+ * Return the next free position block. Only separable moves consume one. */
+export const writeRecord = (f: Float32Array, u: Uint32Array, at: number, block: number, offset: number, m: Matrix) => {
+  const r = normalized(m)
+  const ax = axisOf(r[2]!), ay = axisOf(r[5]!)
+  u[at] = isTranslation(r) ? 0 : 1
+  u[at + 1] = ay.whole ? 1 : 0
+  u[at + 2] = ax.whole ? 1 : 0
+  u[at + 3] = ay.base
+  u[at + 4] = ax.base
+  if (!ay.whole) f.set(taps(ay.frac), at + 5)
+  if (!ax.whole) f.set(taps(ax.frac), at + 13)
+  f.set([r[0]! - 1, r[1]!, r[2]!, r[3]!, r[4]! - 1, r[5]!, r[6]!, r[7]!], at + 21)
+  if (!separable(m)) {
+    u[at + 30] = 1
+    return block
+  }
+  u[at + 29] = offset + block
+  axisBlock(f, block, block + 3 * W + 3 * H, W, m[0]!, m[2]!, m[8]!)
+  axisBlock(f, block + 3 * W, block + 4 * W + 3 * H, H, m[4]!, m[5]!, m[8]!)
+  return block + POSITION_WORDS
 }
 
 /** The moves of a call laid out in one buffer: records first, then the position blocks. */
 const planOf = (moves: Matrix[]) => {
-  const recs = moves.map(recordOf)
-  const blocks = recs.filter((r) => r.block).length
-  const out = new Float32Array(32 * moves.length + blocks * (4 * W + 4 * H))
-  const u = new Uint32Array(out.buffer)
-  let at = 32 * moves.length
-  recs.forEach((r, k) => {
-    out.set(r.words, 32 * k)
-    if (r.block) {
-      u[32 * k + 29] = at
-      out.set(r.block, at)
-      at += r.block.length
-    }
-  })
+  let block = MOTION_WORDS * moves.length
+  const out = new Float32Array(block + moves.filter(separable).length * POSITION_WORDS)
+  const words = new Uint32Array(out.buffer)
+  for (let k = 0; k < moves.length; k++) block = writeRecord(out, words, MOTION_WORDS * k, block, 0, moves[k]!)
   return out
 }
 

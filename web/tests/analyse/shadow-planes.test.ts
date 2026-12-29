@@ -39,7 +39,9 @@ vi.mock('../../src/link/tracks.ts', () => ({
 vi.mock('../../src/source/i420.ts', () => ({ i420On: async () => ({
   convert: mock.convert, foreground: mock.foreground, retain: mock.retain, link: async () => mock.link, destroy() {},
 }) }))
-vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mock.noNoise, NO_GRID: mock.noGrid }))
+vi.mock('../../src/gate/evidence.ts', async (load) => ({
+  ...await load<typeof import('../../src/gate/evidence.ts')>(), orderOn: mock.order, NO_NOISE: mock.noNoise, NO_GRID: mock.noGrid,
+}))
 vi.mock('../../src/gate/attempt.ts', async (load) => ({ ...await load<typeof import('../../src/gate/attempt.ts')>(), attempt: mock.attempt }))
 
 /** (bands1) What a test of the order's bounds sets: `front` the count every sampled front gives (the share of the

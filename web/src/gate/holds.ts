@@ -11,7 +11,7 @@ import type { Shot } from './follows.ts'
 import { H, W } from '../host.ts'
 import { isTranslation, normalized, readingOf } from '../record/track.ts'
 import { rectOf, separable } from '../render/host.ts'
-import { recordOf } from './evidence.ts'
+import { MOTION_WORDS as RECORD, POSITION_WORDS as BLOCK, writeRecord } from './evidence.ts'
 import { farAt, farOf, reaches, stepOf } from './follows.ts'
 import { GRID } from './order.ts'
 
@@ -98,9 +98,6 @@ export const sidesOf = (n: number, count: number) => [n - 1, n + 1].flatMap((m, 
 
 // ---- the evidence's records of a frame's proof (src/wgsl/evidence.wgsl `plan`), in f32 words
 
-/** A record and its positions' block (evidence.ts `recordOf`: 32 words, then 4 W + 4 H where separable). */
-const RECORD = 32
-const BLOCK = 4 * W + 4 * H
 /** The identity's record (the front of `layers.evidence` with no front track: what holds still) and its block first. */
 export const IDENTITY_AT = 0
 const FIRST_JOB = RECORD + BLOCK
@@ -113,38 +110,29 @@ export const recordAt = (job: number, others: number, s: number, r: number) => j
 /** The plan buffer's words for `jobs` jobs. */
 export const planWords = (jobs: number, others: number) => jobAt(jobs, others)
 
-/** A record at `at` of the words `f` (and `u`, their view), its block at `blockAt` of them, which is `offset` + blockAt
- * in the buffer they are written to: the record names its block by that. */
-const put = (f: Float32Array, u: Uint32Array, at: number, blockAt: number, offset: number, m: Matrix) => {
-  const r = recordOf(m)
-  f.set(r.words, at)
-  if (r.block) {
-    u[at + 29] = offset + blockAt
-    f.set(r.block, blockAt)
-  }
-}
-
 /** The identity's record and block, at IDENTITY_AT. */
 export const identityRecord = () => {
   const f = new Float32Array(FIRST_JOB)
-  put(f, new Uint32Array(f.buffer), 0, RECORD, IDENTITY_AT, [1, 0, 0, 0, 1, 0, 0, 0, 1])
+  writeRecord(f, new Uint32Array(f.buffer), 0, RECORD, IDENTITY_AT, [1, 0, 0, 0, 1, 0, 0, 0, 1])
   return f
 }
 
 /** Frame n's records for job `job`: for each neighbour m (n - 1, n + 1, those in the shot) the step M(m) M(n)^-1 of the
  * lead and then of each other moving track (`_step(k, m, n)`, ev:407; layers._step of the back, ev:403), to be written
- * at jobAt(job, others). */
-export const jobRecords = (shot: Shot, lead: number, others: number[], n: number, job: number) => {
+ * at jobAt(job, others). With spare storage the result borrows its used prefix until the next write. */
+export const jobRecords = (shot: Shot, lead: number, others: number[], n: number, job: number, spare?: Float32Array) => {
   const O = others.length
-  const words = new Float32Array(jobWords(O))
-  const u = new Uint32Array(words.buffer)
+  const count = jobWords(O)
+  if (spare && spare.length < count) throw new Error('insufficient proof storage')
+  const words = spare ? spare.subarray(0, count).fill(0) : new Float32Array(count)
+  const u = new Uint32Array(words.buffer, words.byteOffset, count)
   const at = jobAt(job, O)
   ;[n - 1, n + 1].forEach((m, s) => {
     if (m < 0 || m >= shot.count) return
     ;[lead, ...others].forEach((k, r) => {
       const o = recordAt(job, O, s, r) - at
       const blockAt = 2 * (1 + O) * RECORD + (s * (1 + O) + r) * BLOCK
-      put(words, u, o, blockAt, at, stepOf(shot.tracks[k]!, n, m))
+      writeRecord(words, u, o, blockAt, at, stepOf(shot.tracks[k]!, n, m))
     })
   })
   return words

@@ -9,7 +9,7 @@ import { windowMost } from '../../harness/windows.ts'
 import { wordsOf } from '../../src/gate/follows.ts'
 import { pairAt, REACH_WORDS } from '../../src/gate/seam.ts'
 import { meanOf } from '../../src/gate/order.ts'
-import { AUTO_CARRY, CELLS } from '../../src/gate/holds.ts'
+import { AUTO_CARRY, CELLS, jobAt, jobWords } from '../../src/gate/holds.ts'
 import { CALL_WORDS, MOST_CALLS } from '../../src/gate/drag.ts'
 import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
 import { H, W } from '../../src/host.ts'
@@ -2097,6 +2097,22 @@ const submitsOf = (calls: string[], from: number) => {
 }
 
 describe('(step 6) the proof on a made-up device', () => {
+  it('reuses the host position storage after writing each proof', async () => {
+    const { c, g, words } = await card(32, undefined, measured())
+    using writes = vi.spyOn(g.device.queue, 'writeBuffer')
+    try {
+      for (const n of [5, 6, 7]) {
+        fill(words, [true])
+        fillHold(words, 0)
+        await c.batch([carrying(n)])
+      }
+      const sources = writes.mock.calls.flatMap(([, at, data]) =>
+        at === 4 * jobAt(0, 0) && data instanceof Float32Array && data.length === jobWords(0) ? [data.buffer] : [])
+      expect(sources).toHaveLength(3)
+      expect(new Set(sources).size).toBe(1)
+    } finally { c.destroy() }
+  })
+
   it('weighs the most of a carried drawing by how far the lead carries the picture', async () => {
     const most = async (px: number, shot: Shot) => {
       const { c, words } = await card(32, undefined, measured())

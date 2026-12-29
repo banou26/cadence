@@ -40,7 +40,7 @@ import { twiddles } from '../seeds/transform.ts'
 import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, noiseOf, PAIRS, PEAK, RECORD, slotOf, sourceBand, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TEXTURED_PIXELS, TEXTURE_AT, TILE, TILES } from './drag.ts'
 import { holdsShader, tabTable } from './evidence.ts'
 import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, motionChecks, movingOf, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
-import { carriedAt, CARRY, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf, weightAt } from './holds.ts'
+import { carriedAt, CARRY, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, jobWords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf, weightAt } from './holds.ts'
 import { CH, CW, GRID, meanOf, OFF } from './order.ts'
 import { bandsOf, BAND_WORDS, filledPieces, foreseen, matchOf, readBands, REACH_WORDS } from './seam.ts'
 import { seamOn, seamPipes } from './seam-card.ts'
@@ -698,21 +698,22 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   // An interrupted proof can leave completion flags in the output mask.
   let dirty = true
   // Unlike the mask, these buffers belong only to the proof. Its plan grows with the number of other tracks.
-  let proof: { cells: GPUBuffer, grid: GPUBuffer, plan: GPUBuffer, table?: GPUBuffer, others: number } | undefined
+  let proof: { cells: GPUBuffer, grid: GPUBuffer, plan: GPUBuffer, table?: GPUBuffer, others: number, scratch: Float32Array } | undefined
   const proofRoom = (others: number) => {
     if (proof && others <= proof.others) return proof
     if (tab && !opt.repair) throw new Error('gate: a tab engine\'s proof needs the repair of its frames')
     const size = proofSizes(tab, others)
+    const scratch = new Float32Array(jobWords(others))
     const keep = proof
     const plan = device.createBuffer({ size: size.plan, usage })
     device.queue.writeBuffer(plan, IDENTITY_AT * 4, identityRecord())
     keep?.plan.destroy()
     holdBinds.clear()
     proof = keep
-      ? { ...keep, plan, others }
+      ? { ...keep, plan, others, scratch }
       : {
           cells: device.createBuffer({ size: size.cells, usage }), grid: device.createBuffer({ size: size.grid, usage }),
-          plan, others,
+          plan, others, scratch,
           ...(tab && { table: (() => { const t = tabTable(opt.repair!); const b = device.createBuffer({ size: t.byteLength, usage }); device.queue.writeBuffer(b, 0, t); return b })() }),
         }
     return proof
@@ -874,7 +875,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       }
       if (!written.has(u.hold!)) {
         written.add(u.hold!)
-        device.queue.writeBuffer(pr!.plan, jobAt(j, O) * 4, jobRecords(shot, lead, others, h.n, j))
+        // writeBuffer copies the host words before the next proof reuses them.
+        device.queue.writeBuffer(pr!.plan, jobAt(j, O) * 4, jobRecords(shot, lead, others, h.n, j, pr!.scratch))
       }
       const lead0 = recordAt(j, O, s, 0)
       const res = holdWordsAt(j)

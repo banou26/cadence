@@ -14641,3 +14641,32 @@ passes saved a median 5.8 ms in 16 pairs and improved in 14. All
 pairs. In five comparisons of six synthetic patterns on the Radeon
 the reversal passes improved by a median 2.3%. A flat tile can
 cost more because it needs all four strips and their barriers.
+
+## CPU layout of the colour and stationary grids, 29 December 2026
+
+A host replay of 16 recorded shots selected 1105 stationary proofs
+from 5139 output plans. Write each separable axis's three offset
+positions and its inside flag together. Use the common translation
+case only when scale and divisor both equal one. Write to the actual
+destination array and keep one scratch area for the card's next
+proof. A queue write copies its source before returning. The proof
+buffer can grow for more tracks. On a later smaller job, overwrite
+and upload only its used prefix, including holes in the records.
+
+In Node 26, 12 alternating pairs on each machine, the M6 spent a
+median 141.30 and 52.85 ms of thread time before and after across
+the set. The desktop Ryzen 7 9800X3D spent 243.95 and 116.64 ms.
+Paired savings were 62.51% and 52.00%, faster in all 12 on both.
+An unchanged copy gave 0.27% and 0.32%. All 223506432 output bytes
+matched. Breaking the axis into blocks of 128 and 512 entries did
+less than fusing its passes. The earlier test of fusion and direct
+writes without host storage reuse saved 60.18%, 50.56% and 50.07%
+on the M6, 9800X3D and Ryzen AI 9 HX 370 respectively.
+
+With the GPU running, in 24 pairs of 12 clips on each machine, all
+4476 output readings matched. Median decision time fell 15.00 ms
+on the M6 (14 wins) and 29.35 ms on the RTX desktop (15 wins).
+Moving the quarter-pixel addition past division failed on a column
+at 256. Omitting the clear failed on reused host storage. Giving
+the renderer a fresh source array for each write failed the test of
+three successive uploads.

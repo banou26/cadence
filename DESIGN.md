@@ -2179,6 +2179,14 @@ of the batch. Count each one against the 16 submissions until then.
 Without timestamps wait for every conversion batch before timing
 the checks by the wall clock.
 
+Build the three quarter-pixel sample positions and the inside flag
+in a single pass over each separable axis. Form each offset in the
+matrix before adding the scaled coordinate. Preserve normalization
+and float32 rounding. Write directly into the final position block.
+The stationary proof can reuse one host array after each queue write.
+Clear its used prefix, including absent sides and unused taps, and
+keep all block offsets relative to the destination on the device.
+
 Consecutive sections of a long shot in one scan can reuse the storage of
 released targets. Keep at most one window of float32 luma (168 frames)
 and one batch of expanded colour (24 frames). The next use writes every

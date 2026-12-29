@@ -7,10 +7,10 @@ import { farAt } from '../../src/gate/follows.ts'
 import { AUTO_CARRY, CARRY, carriedAt, carries, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, jobWords, othersOf, plainSides, recordAt, sidesOf, weightAt } from '../../src/gate/holds.ts'
 import { CARRIED } from '../../src/gate/moved.ts'
 import { CH, CW, finished, GRID } from '../../src/gate/order.ts'
-import { H, W } from '../../src/host.ts'
+import { H, unnormalized, W } from '../../src/host.ts'
 import { NEAR32 } from '../../src/render/host.ts'
 import { nearest } from '../../src/record/timeline.ts'
-import { curveOf, sample } from '../../src/record/track.ts'
+import { curveOf, mul, sample } from '../../src/record/track.ts'
 import { rectOf } from '../../src/render/host.ts'
 import { carriedOf, holdsOf } from './follows-model.ts'
 import { caseOf, GATE_CASES, tracksOfCase } from './gate-golden.ts'
@@ -232,6 +232,52 @@ describe('the records of a frame\'s proof (evidence.wgsl `plan`)', () => {
     { model: 'similarity', support: 0.3, size: [H, W], frames: 6, matrices: Float64Array.from({ length: 54 }, (_, i) => [1 + 0.01 * Math.floor(i / 9), 0.002 * Math.floor(i / 9), -3, -0.002 * Math.floor(i / 9), 1 + 0.01 * Math.floor(i / 9), 1, 0, 0, 1][i % 9]!) },
   ]
   const shot = { tracks, count: 6 }
+  it('writes each proof directly into the selected host window, clearing absent sides and old tracks', () => {
+    const memory = new Float32Array(jobWords(2) + 17).fill(37)
+    const spare = memory.subarray(9, 9 + jobWords(2))
+    for (const [n, more, job] of [[3, true, 2], [0, false, 0], [5, true, 1]] as const) {
+      const others = more ? [1] : []
+      const expected = jobRecords(shot, 0, others, n, job)
+      const got = jobRecords(shot, 0, others, n, job, spare)
+      expect(got.buffer === memory.buffer).toBe(true)
+      expect(got.byteOffset).toBe(spare.byteOffset)
+      expect(got.length).toBe(expected.length)
+      expect(got.every((v, i) => Object.is(v, expected[i]))).toBe(true)
+      expect(memory.subarray(0, 9).every(v => v === 37)).toBe(true)
+      expect(memory.subarray(9 + jobWords(1)).every(v => v === 37)).toBe(true)
+    }
+    expect(() => jobRecords(shot, 0, [1], 2, 1, spare.subarray(0, jobWords(1) - 1))).toThrow(/storage/)
+  })
+
+  it('retains the original matrix product and float rounding for all quarter-pixel offsets', () => {
+    const moves = [T(-0.5, 0.5), T(-0.4999999999999999, 1.49999999999999),
+      T(0.1162224859, -0.20600079),
+      [1, 0, 0.3281831, 0, 1, 0, 0, 0, 0.95],
+      [1, 0, 0, 0, 1, 0.04752324, 0, 0, 0.9],
+      [1.0008, 0, -0.09119, 0, 0.984, 0.07183, 0, 0, 1.00247],
+      [-0.75, 0, 1440, 0, -0.75, 810, 0, 0, 0.75]]
+    for (const a of moves) {
+      const matrices = Float64Array.from([...T(0, 0), ...a])
+      const track = { ...tracks[0]!, frames: 2, matrices }
+      const words = jobRecords({ tracks: [track], count: 2 }, 0, [], 0, 1)
+      const at = recordAt(1, 0, 1, 0) - jobAt(1, 0)
+      const offset = new Uint32Array(words.buffer)[at + 29]! - jobAt(1, 0)
+      const expected = new Float32Array(4 * (W + H))
+      for (const [k, delta] of [-0.25, 0, 0.25].entries()) {
+        const x = mul(T(delta, 0), a), y = mul(T(0, delta), a)
+        for (let i = 0; i < W; i++) expected[k * W + i] = unnormalized((x[0]! * i + x[2]!) / x[8]!, W)
+        for (let i = 0; i < H; i++) expected[3 * W + k * H + i] = unnormalized((y[4]! * i + y[5]!) / y[8]!, H)
+      }
+      for (const [size, scale, shift, index] of [[W, a[0]!, a[2]!, 0], [H, a[4]!, a[5]!, W]] as const) {
+        for (let i = 0; i < size; i++) {
+          const point = (scale * i + shift) / a[8]!
+          expected[3 * (W + H) + index + i] = Number(point >= -0.5 && point <= size - 0.5)
+        }
+      }
+      expect(expected.every((v, i) => Object.is(v, words[offset + i]))).toBe(true)
+    }
+  })
+
   it('the identity first, then per job and side the lead\'s step and each other\'s, each with its block where separable', () => {
     const id = identityRecord()
     const u = new Uint32Array(id.buffer)

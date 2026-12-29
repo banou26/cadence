@@ -36,7 +36,7 @@ import { renderShader } from '../render/shaders.ts'
 import dragWgsl from '../wgsl/drag.wgsl?raw'
 import fftWgsl from '../wgsl/fft.wgsl?raw'
 import { hann } from '../seeds/host.ts'
-import { permutation, twiddles } from '../seeds/transform.ts'
+import { twiddles } from '../seeds/transform.ts'
 import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, noiseOf, PAIRS, PEAK, RECORD, slotOf, sourceBand, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TEXTURED_PIXELS, TEXTURE_AT, TILE, TILES } from './drag.ts'
 import { holdsShader, tabTable } from './evidence.ts'
 import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, motionChecks, movingOf, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
@@ -498,7 +498,7 @@ export type Job = { plan: Plan, tau: number, base?: number, shot: Shot, k?: numb
 const dragSizes = () => ({
   ring: 3 * W * DETAIL_ROWS * 4, spectra: 2 * GROUP * SPECTRUM_BYTES, surfaces: GROUP * SURFACE_BYTES, blocks: GROUP * 256 * 3 * 8,
   records: MOST_CALLS * TILES * RECORD * 4,
-  tables: permutation(TILE).byteLength + twiddles(TILE).byteLength + hann(TILE).byteLength, uniforms: 32,
+  tables: twiddles(TILE).byteLength + hann(TILE).byteLength, uniforms: 32,
 })
 const proofSizes = (tab: boolean, others: number) => {
   return {
@@ -584,12 +584,12 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     throw err
   }) : undefined
   // (step 7) `dragged`'s buffers: the detail ring (three outputs' maps, DETAIL_ROWS rows each), GROUP tiles' two
-  // spectra sets and surfaces, each 16 x 16 block's tops, the tile records of MOST_CALLS calls, fft.wgsl's tables at
+  // spectra sets and surfaces, each 32 x 32 block's tops, the tile records of MOST_CALLS calls, fft.wgsl's tables at
   // TILE points and the shared batch uniform
   const dragBuffers = drags
     ? (() => {
         const size = dragSizes()
-        const table = (data: Uint32Array | Float32Array) => {
+        const table = (data: Float32Array) => {
           const b = device.createBuffer({ size: data.byteLength, usage })
           device.queue.writeBuffer(b, 0, data)
           return b
@@ -605,7 +605,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           surfaces: device.createBuffer({ size: size.surfaces, usage }),
           blocks: device.createBuffer({ size: size.blocks, usage }),
           records: device.createBuffer({ size: size.records, usage }),
-          perm: table(permutation(TILE)), tw: table(twiddles(TILE)), hann: table(hann(TILE)),
+          tw: table(twiddles(TILE)), hann: table(hann(TILE)),
           batch: uniform(device, batch),
         }
       })()
@@ -915,7 +915,6 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           const fft = ['dragRowsAB', 'dragRowsC', 'dragWithin', 'dragAcross', 'dragInverse'].includes(name)
           if (fft) {
             r[0] = b.batch
-            r[2] = b.perm
             r[3] = b.tw
             r[14] = b.spectra
           }

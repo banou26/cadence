@@ -216,6 +216,7 @@ const fftWords = async (g: Gpu, plant?: Plant) => {
     compare(out, 'rowsInverse', await readAll(device, surface, um.byteLength), um)
     for (const width of [480, 960]) await longRowWords(device, out, code, width)
     await scaleColumnWords(device, out, code)
+    await reversalWords(device, out, code, plant)
     return result(g, 'fft', out, { odd: await oddAgainstCR(g, plant) })
   } finally {
     for (const x of all) x.destroy()
@@ -252,6 +253,35 @@ const longRowWords = async (device: GPUDevice, out: Tally, code: string, w: numb
     compare(out, `rowsInverse ${w}`, await readAll(device, surface, real.byteLength), real)
   } finally {
     for (const buffer of [fb, ib, items, perm, tw, input, mean, hy, hx, spec, cross, surface]) buffer.destroy()
+  }
+}
+
+// The two complex lines in a workgroup occupy one pair of bins.
+// Compare the fused stages in both directions with the ordinary model.
+const reversalWords = async (device: GPUDevice, out: Tally, fft: string, plant?: Plant) => {
+  const code = fft + '\n' + text('drag.wgsl', plant) + `
+@compute @workgroup_size(64)
+fn checkTile(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let base = wg.x * TS + li;
+  var v: mat4x4f;
+  for (var k = 0u; k < 4u; k++) { v[k] = spec[base + k * LANES]; }
+  let values = tileTransform(li, v, wg.x % 2u == 1u);
+  for (var k = 0u; k < 4u; k++) { spec[base + k * LANES] = values[k]; }
+}`
+  const pipe = await pipeline(device, 'kernel words reversal', code, { N: TILE }, 'checkTile')
+  const n = 32, next = generator(TILE)
+  const values = Float32Array.from({ length: n * TILE * 4 }, () => drawn(next, -15, 3))
+  const tables = tablesOf(TILE)
+  const u = uniform(device, batchData(TILE, TILE, W, false)), tw = storage(device, tables.tw), span = storage(device, values)
+  try {
+    run(device, [[pipe, [u, undefined, undefined, tw, undefined, undefined, undefined, undefined, span], n]])
+    for (let i = 0; i < n; i++) {
+      const item = { map: 0, r0: 0, c0: 0, mean: 0, a: 0, b: 0, out: i }
+      M.cols([item], { h: TILE, w: 2, mapW: 2 }, tables, values, i % 2 === 1)
+    }
+    compare(out, 'reversal', await readAll(device, span, values.byteLength), values)
+  } finally {
+    for (const b of [u, tw, span]) b.destroy()
   }
 }
 

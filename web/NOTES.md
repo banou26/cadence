@@ -13971,3 +13971,20 @@ per clip and the same holds, complete decisions were about even on
 the M6 in Chromium 159 (11 of 24 faster, 3.8 ms slower at the paired
 median). Desktop Chrome 158 saved a paired median of 39 ms (15 of 24).
 The cost of motion alone does not predict the saving for a whole shot.
+
+## Four samples per lane in the reversal check, 29 December 2026
+
+Read four positions 64 pixels apart, combine the first two transform
+stages and return the final four values to the same lane. Only the
+forward rows still need a shared copy for the conjugate frequencies.
+Group neighbouring column pairs and reserve a separate strip for the
+last pair. Removing the permutation table saves 1024 bytes.
+
+On Radeon 890M the dense, source-band and sparse cases took 28.6%,
+26.7% and 26.4% less GPU time respectively. All 108 paired trials
+improved. After accounting for the layout, 28083927 words matched.
+In a full worker, 82 reversal checks on an 83-frame pan saved a paired
+median of 419 ms on the GPU in eight alternating pairs. The 208 output
+readings and 83 proofs matched. Whole-scene elapsed time on the busy
+laptop was inconclusive. All three Mac browsers matched the separate
+calculation of 32768 transform words. A swapped input changed 16384.

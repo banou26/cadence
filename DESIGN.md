@@ -1349,14 +1349,23 @@ means no peak can be judged. Omit both correlations for that tile. Overwrite
 every marker before reuse and require separate coverage of this count and
 every subsequent pass. Diagnostic reads still compute all tile records.
 
-For a reversal check, one workgroup owns two neighbouring columns of a tile,
-whose bins lie row after row. Keep the middle
-picture's spectrum for both correlations. Combine the other forward column
-transform, the normalized cross power and the inverse column transform without
-an intermediate dispatch. Each lane replaces only its own four permuted input
-rows, after reading them. Finish all reads of the shared line before replacing
-it. Count the forward transforms only for a complete width of 65 pairs of
-columns, the last of which holds the Nyquist frequency.
+For a reversal check each of 64 lanes reads four points of a 256-point
+line. Lane p takes points p, p + 64, p + 128 and p + 192. Reverse the
+eight bits of p to find the first position of its butterfly. Exchange
+the middle inputs and combine the first two stages before writing to
+workgroup memory. Keep the rounded operations and twiddle factors
+of every stage. Only forward rows need their neighbours' final values.
+For columns and inverse rows the last two stages can return the four
+results directly to the lane that read those positions.
+
+Each workgroup owns two neighbouring columns. Store two such pairs
+side by side down each tile and the pair containing Nyquist separately.
+Keep the middle picture's spectrum for both correlations. Combine the
+other forward column transform, the normalized cross power and the
+inverse column transform without an intermediate dispatch. A lane
+replaces only its four input rows after reading them. Finish every
+read of a shared line before replacing it. Count the forward transforms
+only for a complete width of 65 pairs of columns.
 
 For a drag check, merge the three strongest peaks of each half of a block as sorted
 triples. Order equal heights by the lower flat index. Keep the origin in this order,

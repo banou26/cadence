@@ -48,6 +48,7 @@ import { call, onBoth, openHarness, writeResult } from './rig.ts'
 
 type Plant = { file: string, from: string, to: string }
 const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
+  'fft-tile-order': { kernel: 'fft', file: 'drag.wgsl', from: 'halves(v[1], v[3], half, z)', to: 'halves(v[3], v[1], half, z)' },
   'fft-row-tail': { kernel: 'fft', file: 'fft.wgsl', from: 'g + 2u * stride < 2u * pairs()', to: 'g + 2u * stride < batch.bins' },
   'fft-row-order': { kernel: 'fft', file: 'fft.wgsl', from: 'mirroredAt(row, next, x + N / 4u)', to: 'mirroredAt(row, next, x + N / 2u)' },
   'scale-tail': { kernel: 'fft', file: 'fft.wgsl', from: 'let b = lines[y];', to: 'let b = lines[select(y, 0u, k == 4u)];' },
@@ -213,6 +214,7 @@ onBoth('the pinned kernels\' words', (power) => {
         expect(r.stages[`rowsForward ${w}`]).toMatchObject({ words: 3 * (w + 4), apart: 0 })
         expect(r.stages[`rowsInverse ${w}`]).toMatchObject({ words: 3 * w, apart: 0 })
       }
+      expect(r.stages.reversal).toMatchObject({ words: 32 * 256 * 4, apart: 0 })
       expect(r.stages.scaleColumns).toMatchObject({ words: 2 * 270 * 18 * 2, apart: 0 })
     }
     if (kernel === 'align') {

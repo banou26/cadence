@@ -72,9 +72,13 @@ struct Drag {
 
 // where tile t starts in a detail map (W floats a row): unfold's order, row major
 fn tileAt(t: u32) -> u32 { return (t / TCOLS) * STEP * W + (t % TCOLS) * STEP; }
-// row y of the bins 2 pair and 2 pair + 1 of tile j's spectrum in set s, row after row: with the columns end to end, as
-// fft.wgsl has a window's, the small AMD chip lost more in the rows than it gained in the columns
-fn pairAt(s: u32, j: u32, pair: u32, y: u32) -> u32 { return ((s * GROUP + j) * TS + y) * PAIRS + pair; }
+// Store two pairs of columns side by side so both directions have
+// nearby addresses. The pair containing Nyquist has a strip of its own.
+fn pairAt(s: u32, j: u32, pair: u32, y: u32) -> u32 {
+  let offset = (s * GROUP + j) * TS * PAIRS;
+  if (pair == PAIRS - 1u) { return offset + TS * (PAIRS - 1u) + y; }
+  return offset + ((pair / 2u) * TS + y) * 2u + pair % 2u;
+}
 
 // a row of tile j of the map at `map`, windowed (b * win, win = hann[:, None] * hann, each product rounded, ev:280-282)
 fn windowed(map: u32, y: u32, j: u32, x: u32) -> f32 {
@@ -82,17 +86,46 @@ fn windowed(map: u32, y: u32, j: u32, x: u32) -> f32 {
   return prod(detail[map + tileAt(drag.t0 + j) + y * W + x], prod(hannH[y], hannW[x], z), z);
 }
 
+// Lane p owns p, p + 64, p + 128 and p + 192. Reversing its eight
+// bits gives the first slot. The other two input bits exchange the
+// middle points. The final two stages return to the same lane.
+fn tileTransform(li: u32, v: mat4x4f, inverse: bool) -> mat4x4f {
+  let z = batch.zero;
+  let half = twiddle(STEP, inverse).y;
+  storeFour(reverseBits(li) >> 24u, 1u, halves(v[0], v[2], half, z), halves(v[1], v[3], half, z), 0u, inverse, z);
+  workgroupBarrier();
+  for (var m = 4u; m < LANES; m *= 4u) {
+    let j = li & (m - 1u);
+    let at = 4u * li - 3u * j;
+    let k = j * (LANES / m);
+    let w0 = twiddle(2u * k, inverse);
+    let a = halves(lines[at], turn(lines[at + m], w0, z), half, z);
+    let b = halves(lines[at + 2u * m], turn(lines[at + 3u * m], w0, z), half, z);
+    storeFour(at, m, a, b, k, inverse, z);
+    workgroupBarrier();
+  }
+  let w = twiddle(2u * li, inverse);
+  let a = halves(lines[li], turn(lines[li + LANES], w, z), half, z);
+  let b = halves(lines[li + 2u * LANES], turn(lines[li + 3u * LANES], w, z), half, z);
+  let x = halves(a.a, turn(b.a, twiddle(li, inverse), z), half, z);
+  let y = halves(a.b, turn(b.b, twiddle(li + LANES, inverse), z), half, z);
+  return mat4x4f(x.a, y.a, x.b, y.b);
+}
+
 // two real rows in one transform: row y0 of `map0` as the real part, row y1 of `map1` as the imaginary; bins 0 .. TILE / 2
 // of each (Z[k] + conj Z[-k]) / 2 and (Z[k] - conj Z[-k]) / 2i, into sets s0 and s1 (half the transforms of a row each).
 // The second line holds the rows y0 + 1 and y1 + 1.
 fn rowsOf(map0: u32, s0: u32, y0: u32, map1: u32, s1: u32, y1: u32, j: u32, li: u32) {
   let z = batch.zero;
-  for (var i = li; i < N; i += LANES) {
-    let x = perm[i];
-    lines[i] = vec4f(windowed(map0, y0, j, x), windowed(map1, y1, j, x), windowed(map0, y0 + 1u, j, x), windowed(map1, y1 + 1u, j, x));
+  var v: mat4x4f;
+  for (var k = 0u; k < 4u; k++) {
+    let x = li + k * LANES;
+    v[k] = vec4f(windowed(map0, y0, j, x), windowed(map1, y1, j, x), windowed(map0, y0 + 1u, j, x), windowed(map1, y1 + 1u, j, x));
   }
+  // Forward rows also need the conjugate bins from other lanes.
+  let values = tileTransform(li, v, false);
+  for (var k = 0u; k < 4u; k++) { lines[li + k * LANES] = values[k]; }
   workgroupBarrier();
-  transform(li, false);
   for (var i = li; i < 2u * PAIRS; i += LANES) {
     let below = i % 2u;
     let k = i - below;
@@ -159,12 +192,16 @@ fn dragRowsC(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) 
   if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_ROWS_C], 1u); }
 }
 
-// A lane owns the same four permuted storage rows throughout. No other lane can
-// read a replaced row. Barriers protect the workgroup lines shared by the FFTs.
-fn columns(s: u32, pair: u32, j: u32, li: u32) {
-  for (var i = li; i < N; i += LANES) { lines[i] = sp[pairAt(s, j, pair, perm[i])]; }
-  workgroupBarrier();
-  transform(li, false);
+// A lane replaces only its own four input rows. The shared lines must
+// be read in full before the next transform starts.
+fn columns(s: u32, pair: u32, j: u32, li: u32) -> mat4x4f {
+  var v: mat4x4f;
+  for (var k = 0u; k < 4u; k++) { v[k] = sp[pairAt(s, j, pair, li + k * LANES)]; }
+  return tileTransform(li, v, false);
+}
+
+fn storeColumns(s: u32, pair: u32, j: u32, li: u32, v: mat4x4f) {
+  for (var k = 0u; k < 4u; k++) { sp[pairAt(s, j, pair, li + k * LANES)] = v[k]; }
 }
 
 // a frequency of F(fb) conj(F(fa)) over its strength
@@ -178,50 +215,32 @@ fn normalized(fa: vec2f, fb: vec2f, z: f32) -> vec2f {
 fn crossColumns(pair: u32, j: u32, li: u32, across: bool) {
   let z = batch.zero;
   // Keep B locally for the first correlation and in set 1 for the second.
-  var bins: array<vec4f, 4>;
+  var bins: mat4x4f;
   if (!across) {
-    columns(1u, pair, j, li);
-    for (var k = 0u; k < 4u; k++) {
-      let y = perm[li + k * LANES];
-      bins[k] = lines[y];
-      sp[pairAt(1u, j, pair, y)] = bins[k];
-    }
+    bins = columns(1u, pair, j, li);
+    storeColumns(1u, pair, j, li, bins);
     workgroupBarrier();
   }
-  // Set 0 supplies A on the first call and C on the second. Normalization
-  // also puts the four products in the order needed for the inverse.
-  columns(0u, pair, j, li);
+  // Set 0 supplies A on the first call and C on the second.
+  let other = columns(0u, pair, j, li);
   for (var k = 0u; k < 4u; k++) {
-    let y = perm[li + k * LANES];
+    let y = li + k * LANES;
     if (across) { bins[k] = sp[pairAt(1u, j, pair, y)]; }
-    let side = lines[y];
-    let fa = select(side, bins[k], across);
-    let fb = select(bins[k], side, across);
+    let fa = select(other[k], bins[k], across);
+    let fb = select(bins[k], other[k], across);
     bins[k] = vec4f(normalized(fa.xy, fb.xy, z), normalized(fa.zw, fb.zw, z));
   }
   workgroupBarrier();
-  for (var k = 0u; k < 4u; k++) { lines[li + k * LANES] = bins[k]; }
-  workgroupBarrier();
-  transform(li, true);
-  for (var i = li; i < N; i += LANES) {
-    let y = perm[i];
-    sp[pairAt(0u, j, pair, y)] = lines[y];
-  }
+  storeColumns(0u, pair, j, li, tileTransform(li, bins, true));
   // After the second correlation B is no longer needed. Reuse its columns for the
   // part of that correlation below the Nyquist frequencies of the decoded picture.
   if (across && drag.bandX != 0u && 2u * pair <= drag.bandX) {
     workgroupBarrier();
     for (var k = 0u; k < 4u; k++) {
-      let i = li + k * LANES;
-      let y = perm[i];
-      lines[i] = select(vec4f(0.0), bins[k], min(y, TS - y) <= drag.bandY);
+      let y = li + k * LANES;
+      bins[k] = select(vec4f(0.0), bins[k], min(y, TS - y) <= drag.bandY);
     }
-    workgroupBarrier();
-    transform(li, true);
-    for (var i = li; i < N; i += LANES) {
-      let y = perm[i];
-      sp[pairAt(1u, j, pair, y)] = lines[y];
-    }
+    storeColumns(1u, pair, j, li, tileTransform(li, bins, true));
   }
 }
 
@@ -259,17 +278,17 @@ fn hermitian(s: u32, j: u32, y: u32, k: u32) -> vec2f {
 fn fourRows(y: u32) -> vec4u { return vec4u(y, y + STEP, y + 1u, y + 1u + STEP); }
 
 // One transform gives the two real rows y and y + TILE / 2 of the inverse, the second line's the two below them.
-fn inverseRows(s: u32, j: u32, y: u32, li: u32) {
-  for (var i = li; i < N; i += LANES) {
-    let k = perm[i];
+fn inverseRows(s: u32, j: u32, y: u32, li: u32) -> mat4x4f {
+  var v: mat4x4f;
+  for (var p = 0u; p < 4u; p++) {
+    let k = li + p * LANES;
     let a = hermitian(s, j, y, k);
     let b = hermitian(s, j, y + STEP, k);
     let c = hermitian(s, j, y + 1u, k);
     let d = hermitian(s, j, y + 1u + STEP, k);
-    lines[i] = pin4(vec4f(a, c) + vec4f(-b.y, b.x, -d.y, d.x), batch.zero);
+    v[p] = pin4(vec4f(a, c) + vec4f(-b.y, b.x, -d.y, d.x), batch.zero);
   }
-  workgroupBarrier();
-  transform(li, true);
+  return tileTransform(li, v, true);
 }
 
 var<workgroup> bandMax: array<vec2f, 64>;
@@ -278,14 +297,15 @@ var<workgroup> bandMax: array<vec2f, 64>;
 // as dragDecide. The first correlation has merged its blocks. dragSpan uses slot 0.
 fn bandRows(j: u32, y: u32, li: u32) {
   workgroupBarrier();
-  inverseRows(1u, j, y, li);
+  let values = inverseRows(1u, j, y, li);
   let peak = rec[drag.rec + (drag.t0 + j) * RECW + 21u];
   let rows = (fourRows(y) + TS + 1u - peak / TS) % TS;
   var best = vec2f(0.0);
-  for (var i = li; i < N; i += LANES) {
+  for (var k = 0u; k < 4u; k++) {
+    let i = li + k * LANES;
     let near = (i + TS + 1u - peak % TS) % TS < 3u;
     for (var e = 0u; e < 4u; e++) {
-      let v = vec2f(lines[i][e], 0.0);
+      let v = vec2f(values[k][e], 0.0);
       best = max(best, select(v, v.yx, near && rows[e] < 3u));
     }
   }
@@ -305,10 +325,11 @@ fn dragInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
   if (omit(wg.y, li, wg.x, W_INVERSE)) { return; }
   let y = 2u * wg.x;
   let j = wg.y;
-  inverseRows(0u, j, y, li);
+  let values = inverseRows(0u, j, y, li);
   let rows = j * TS + fourRows(y);
-  for (var i = li; i < N; i += LANES) {
-    for (var e = 0u; e < 4u; e++) { surf[rows[e] * TS + i] = prod(lines[i][e], batch.scale, batch.zero); }
+  for (var k = 0u; k < 4u; k++) {
+    let i = li + k * LANES;
+    for (var e = 0u; e < 4u; e++) { surf[rows[e] * TS + i] = prod(values[k][e], batch.scale, batch.zero); }
   }
   if (drag.bandX != 0u) { bandRows(j, y, li); }
   if (li == 0u && y == 0u) { atomicAdd(&dres[drag.at + W_INVERSE], 1u); }

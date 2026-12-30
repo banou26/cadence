@@ -11,7 +11,7 @@ import { gateOn } from '../src/gate/card.ts'
 import { H, unnormalized, W } from '../src/host.ts'
 import { pacer } from '../src/pace.ts'
 import { instantsOf, stepOf } from '../src/record/timeline.ts'
-import { curveOf, inv3, mul, sample, taps } from '../src/record/track.ts'
+import { curveOf, inv3, matrixOf, mul, sample, taps } from '../src/record/track.ts'
 import { BLUR_MODES, keptOf, moveOf, planOf, rgbOf, RING, shotOf, smearOf, sourcePlan, texelOf } from '../src/render/host.ts'
 import { directDrawer, displayEngine, drawer, engine, smearer, writeMove } from '../src/render/index.ts'
 import { zoomWeights } from '../src/render/weights.ts'
@@ -889,13 +889,33 @@ export const compareDisplayEdges = async (power: Power, depth: 8 | 10) => {
     size: [w, h], format: navigator.gpu.getPreferredCanvasFormat(), usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT,
   })
   const canvas = { getContext: () => ({ configure() {}, unconfigure() {}, getCurrentTexture: () => canvasFrame }) } as unknown as OffscreenCanvas
-  const staging = device.createBuffer({ size: pixels * 20, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const batch = 3, stride = pixels * 36 + 256
+  const staging = device.createBuffer({ size: batch * stride, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  type Snapshot = { words: Uint32Array, edge: boolean, projected: boolean }
   const render = async (compact: boolean) => {
-    const e = compact ? await displayEngine(g, size) : await engine(g, 'i420', units16(), 2, size)
+    // Observe the private display bindings in this harness only. The two guard
+    // buffers and the history are fixed for the lifetime of a display engine.
+    const borders = new WeakMap<GPUBuffer, { first: GPUBuffer, tally: GPUBuffer }>()
+    const capture = (d: GPUBindGroupDescriptor) => {
+      const entries = [...d.entries]
+      const buffer = (n: number) => (entries.find(e => e.binding === n)?.resource as GPUBufferBinding | undefined)?.buffer
+      const first = buffer(8), final = buffer(9), tally = buffer(10)
+      if (first && final && tally && final.size === pixels * 16) borders.set(final, { first, tally })
+      return device.createBindGroup({ ...d, entries })
+    }
+    const observed = new Proxy(device, {
+      get(target, key) {
+        if (key === 'createBindGroup') return capture
+        const value = Reflect.get(target, key, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+    const e = compact ? await displayEngine({ ...g, device: observed }, size) : await engine(g, 'i420', units16(), 2, size)
     const input = await cellsOn(g, depth, size, size)
     const draw = await directDrawer(g, canvas, size)
     const by = await smearer(g, size, 'prepared' in e ? e.prepared : e.sides.P)
-    const frames: Uint32Array[] = []
+    const frames: Snapshot[] = []
+    const queued: { edge: boolean, projected: boolean }[] = []
     try {
       const bytes = new Uint8Array(i420Layout(size, depth).bytes)
       const samples = depth === 8 ? bytes : new Uint16Array(bytes.buffer)
@@ -917,7 +937,12 @@ export const compareDisplayEdges = async (power: Power, depth: 8 | 10) => {
         const kept = { ...right, candidates: [], own: 15 }
         const openEdge = { ...left, candidates: [] }
         const mixed = { ...right, own: 3 }
-        const list = [left, kept, right, openEdge, mixed, { ...mixed, candidates: [] }, left, sourcePlan(2, size), right]
+        const a = [1.02, 0.002, -2.75, -0.001, 1.018, 1.25, 0.00005, -0.00004, 1]
+        const curves = [{ times: [2], values: [mul(inv3(a), matrixOf(track, 2))], plain: false, cs: [] }]
+        const projected = planOf({ ...model, curves }, 2.4, false, 3)
+        if (projected.rect || projected.lead.translation || !projected.candidates.length) throw new Error('Missing projected edge.')
+        const list = [left, kept, right, openEdge, mixed, { ...mixed, candidates: [] }, left, sourcePlan(2, size), right,
+          projected, { ...projected, candidates: [], own: 15 }, projected]
         for (const [k, plan] of list.entries()) {
           const encoder = device.createCommandEncoder()
           const prep = !k ? e.prepare(2, 0, keptOf(model, 2)) : undefined
@@ -930,12 +955,29 @@ export const compareDisplayEdges = async (power: Power, depth: 8 | 10) => {
           const way = k === 6 || k === 8 ? smearOf(model, plan.t, k === 6 ? 'light' : 'sphinx30') : undefined
           if ((k === 6 || k === 8) && !way) throw new Error('Missing shutter samples.')
           draw.encode(encoder, out, k % 2 ? 'bt601' : 'bt709', way && { ...way, by })
-          encoder.copyTextureToBuffer({ texture: canvasFrame }, { buffer: staging, bytesPerRow: w * 4 }, [w, h])
-          encoder.copyBufferToBuffer(out.sideN, 0, staging, pixels * 4, pixels * 16)
+          const at = queued.length * stride
+          encoder.copyTextureToBuffer({ texture: canvasFrame }, { buffer: staging, offset: at, bytesPerRow: w * 4 }, [w, h])
+          encoder.copyBufferToBuffer(out.sideN, 0, staging, at + pixels * 4, pixels * 16)
+          const box = plan.rect ?? plan.inner
+          const edge = !box || (box[1] - box[0]) * (box[3] - box[2]) < pixels
+          if (edge) {
+            const buffers = 'sides' in e ? { first: e.sides.v, tally: e.sides.tally } : borders.get(out.sideN)
+            if (!buffers || buffers.first.size !== pixels * 16 || buffers.tally.size < 20) throw new Error('Missing display guard bindings.')
+            encoder.copyBufferToBuffer(buffers.first, 0, staging, at + pixels * 20, pixels * 16)
+            encoder.copyBufferToBuffer(buffers.tally, 16, staging, at + pixels * 36, 4)
+          }
           device.queue.submit([encoder.finish()])
+          queued.push({ edge, projected: !plan.lead.translation })
+          if (queued.length < batch && k + 1 < list.length) continue
           await staging.mapAsync(GPUMapMode.READ)
-          try { frames.push(new Uint32Array(staging.getMappedRange()).slice()) }
-          finally { staging.unmap() }
+          try {
+            const bytes = staging.getMappedRange()
+            for (const [i, state] of queued.entries()) {
+              const words = new Uint32Array(bytes, i * stride, pixels * 9 + 1).slice()
+              frames.push({ words, ...state })
+            }
+          } finally { staging.unmap() }
+          queued.length = 0
         }
       }
       return frames
@@ -948,18 +990,48 @@ export const compareDisplayEdges = async (power: Power, depth: 8 | 10) => {
   }
   try {
     const original = await render(false), compact = await render(true)
-    let different = 0, changedGuards = 0
+    let different = 0, changedGuards = 0, firstWords = 0, flags = 0, refusals = 0
+    let edges = 0, projections = 0, refused = 0, cleared = 0
     const failed: number[] = []
     const unique = new Set<string>()
-    for (const [k, frame] of original.entries()) {
-      const now = compact[k]!
-      const start = different + changedGuards
-      for (let i = 0; i < pixels; i++) if (frame[i] !== now[i]) different++
-      for (let i = pixels; i < frame.length; i++) if (frame[i] !== now[i]) changedGuards++
-      if (different + changedGuards !== start) failed.push(k)
+    const compare = (frame: Uint32Array, now: Uint32Array, edge: boolean) => {
+      const changes = [0, 0, 0, 0, 0]
+      for (let i = 0; i < pixels; i++) if (frame[i] !== now[i]) changes[0]!++
+      for (let i = pixels; i < pixels * 5; i++) if (frame[i] !== now[i]) changes[1]!++
+      if (edge) {
+        for (let i = pixels * 5; i < pixels * 9; i++) if (frame[i] !== now[i]) changes[i % 4 === 3 ? 3 : 2]!++
+        if (frame[pixels * 9] !== now[pixels * 9]) changes[4]!++
+      }
+      return changes
+    }
+    if (original.length !== compact.length) throw new Error('Missing queued draw.')
+    for (const [k, { words: frame, edge, projected }] of original.entries()) {
+      const other = compact[k]!
+      if (edge !== other.edge || projected !== other.projected) throw new Error('Different display plans.')
+      const changes = compare(frame, other.words, edge)
+      if (changes.some(n => n > 0)) failed.push(k)
+      different += changes[0]!
+      changedGuards += changes[1]!
+      firstWords += changes[2]!
+      flags += changes[3]!
+      refusals += changes[4]!
+      if (edge) {
+        edges++
+        if (projected) projections++
+        if (frame[pixels * 9]) refused++
+        else if (k && original[k - 1]!.edge && original[k - 1]!.words[pixels * 9]) cleared++
+      }
       unique.add(await sha(new Uint8Array(frame.buffer, 0, pixels * 4)))
     }
-    return { frames: original.length, pixels: original.length * pixels, unique: unique.size, different, changedGuards, failed, uncaptured: [...g.uncaptured] }
+    // Each independent control changes one bit of one captured value.
+    const sample = original.find(f => f.projected && f.edge)!.words
+    const controls = [0, pixels, 5 * pixels, 5 * pixels + 3, 9 * pixels].map(index => {
+      const changed = sample.slice()
+      changed[index]! ^= 1
+      return compare(sample, changed, true)
+    })
+    return { frames: original.length, pixels: original.length * pixels, unique: unique.size, different, changedGuards,
+      firstWords, flags, refusals, edges, projections, refused, cleared, failed, controls, uncaptured: [...g.uncaptured] }
   } finally {
     staging.destroy()
     canvasFrame.destroy()

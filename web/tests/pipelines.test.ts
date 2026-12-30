@@ -10,7 +10,7 @@ import { exactOf } from '../src/link/exact.ts'
 import { tracksOn } from '../src/link/tracks.ts'
 import { engine } from '../src/render/index.ts'
 import { scout } from '../src/scout/index.ts'
-import { seedsOn } from '../src/seeds/index.ts'
+import { seedPipes, seedsOn } from '../src/seeds/index.ts'
 import { transformPipes } from '../src/seeds/transform.ts'
 import { units16 } from '../src/source/host.ts'
 import { cutInput } from '../src/source/i420.ts'
@@ -118,6 +118,33 @@ it.for(judging)('a live shot finds the pipelines of $name made ahead', async ({ 
   await r.rounds(compileAhead(r.device))
   const start = await ready(r)
   expect(await r.rounds(start())).toEqual([])
+})
+
+it('compiles the motion search without storage and shares it with the first shot', async () => {
+  const r = slowCard()
+  const before = r.made.length
+  const first = seedPipes(r.device)
+  expect(seedPipes(r.device)).toBe(first)
+  const rounds = await r.rounds(first)
+  expect(rounds.reduce((sum, n) => sum + n, 0)).toBe(46)
+  expect(Math.max(...rounds)).toBeLessThanOrEqual(4)
+  expect(r.made).toHaveLength(before)
+  const run = seedsOn(r.g)
+  expect(await r.rounds(run)).toEqual([])
+  await run
+})
+
+it('retries a failed early motion program only when the shot asks for it', async () => {
+  const r = slowCard()
+  r.failing.add('ranks')
+  const first = seedPipes(r.device)
+  const check = expect(first).rejects.toThrow('no ranks')
+  await r.rounds(first)
+  await check
+  r.failing.clear()
+  const run = seedsOn(r.g)
+  expect(await r.rounds(run)).toEqual([1])
+  await run
 })
 
 it('shares the five existing cut transforms with motion search on the same device', async () => {

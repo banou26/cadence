@@ -1136,7 +1136,13 @@ priority and optional SIMD comparison only after the format is accepted.
 While checking arithmetic, compile the cut, native input and identity
 programs for the first scan. Keep the per-device limit of four compiles.
 Allocate the scan window only after the arithmetic and programs are ready.
-Leave the stillness, search and later checks until requested.
+While playback is paused, a cut scan can start compiling the motion
+search once the current shot has four consecutive verified pictures
+and the latest pair supports a nonzero shift. Request it at most once
+per scan device. Do not allocate the search buffers or wait for the
+compilation here. Share any work in progress with the first search.
+A failed speculative request can be retried on demand. Defer the
+separate stillness test and the later checks until requested.
 
 When the host permits WebAssembly, the device check can compare the
 32400 affine grid cells in a small embedded module. This applies to

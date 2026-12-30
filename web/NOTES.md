@@ -16628,3 +16628,25 @@ the average of both controls. The 4K pan saved 3.62% and 3.66%.
 A clip using no intra filter, an AVC clip with filtering disabled
 and a 10-bit HEVC clip together took 0.22% more time in Chromium
 and 0.08% less in WebKit. The decoder grew by 3873 bytes.
+
+## Starting the motion search compiler during a paused scan, 30 December 2026
+
+Wait for at least four consecutive verified pictures and a shift
+supported by the cut scan, then start only the search programs.
+The same device still makes up to four programs at a time. Neither
+the sampling tables nor the search buffers are needed to compile.
+
+Against alpha.29 (51d0461c) on M6 Chromium 159, over 24 paired trials
+of twelve buffered 1080p AVC clips, scan time grew from 6.278 to
+6.540 seconds. Motion search including setup fell from 10.083 to
+9.185 seconds. The complete worker took 73.891 instead of 74.753
+seconds, faster in 18 pairs. On Radeon 890M Chrome 158 it took
+125.934 instead of 126.733 seconds over 16 pairs, faster in 11.
+All 15036 output checks agreed. These workers measured each stage.
+Playback was paused throughout.
+
+Starting on any fourth picture also made 40 extra programs on
+stationary colour bars. Requiring a supported shift kept the first
+decision at 20 programs, the same as alpha.29, in six pairs each of
+6, 72 and 144 pictures of bars and 24 black pictures on M6.
+The change does not alter which motion can qualify.

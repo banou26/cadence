@@ -39,9 +39,14 @@ const state = vi.hoisted(() => ({
   refuse: false, most: 6,
   read: undefined as ((first: number) => void) | undefined,
   compile: vi.fn(async () => {}),
+  seeds: vi.fn(async () => {}),
+  evidence: undefined as ((n: number) => { lead: number[], led: number } | null) | undefined,
 }))
 vi.mock('../../src/source/decode.ts', async (load) => ({
   ...await load<typeof import('../../src/source/decode.ts')>(), frameReader: state.reader,
+}))
+vi.mock('../../src/seeds/index.ts', async (load) => ({
+  ...await load<typeof import('../../src/seeds/index.ts')>(), seedPipes: state.seeds,
 }))
 vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: state.exact }) }))
 vi.mock('../../src/stages.ts', async (original) => ({
@@ -59,7 +64,7 @@ vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
       push: async () => {
         const n = at++
         if (state.fail) throw new Error('cut failure')
-        if (!state.cuts.has(n)) return { n }
+        if (!state.cuts.has(n)) return { n, pair: state.evidence?.(n) }
         const finished = end(n - 1)
         start = n
         whole = true
@@ -190,6 +195,8 @@ beforeEach(() => {
   state.reader.mockReset()
   state.buffers.mockReset()
   state.compile.mockReset()
+  state.seeds.mockReset()
+  state.evidence = undefined
   state.epoch = 0
   state.playing = true
   state.shifts = []
@@ -305,6 +312,54 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(decisions[1]?.shot).toBeDefined()
     await reader.destroy()
   })
+
+  it.for([true, false])('overlaps motion compilation only with a paused scan, playing %s', async (playing) => {
+    const { s, reader } = await setup()
+    state.playing = playing
+    state.evidence = () => ({ lead: [0, -1], led: 0.2 })
+    const order: string[] = []
+    state.seeds.mockImplementation(() => {
+      order.push('compile')
+      return new Promise(() => {})
+    })
+    state.search = () => { order.push('search'); return { searched: 0, searchMs: 0, verdict: 'stopped' } }
+    state.cuts.add(8)
+    append(s, group(0, 16), true)
+    await reader.scan(s.groups[0]!)
+    await reader.destroy()
+    expect(order).toEqual(playing ? ['search', 'search'] : ['compile', 'search', 'search'])
+    expect(state.compile).not.toHaveBeenCalled()
+  })
+
+  it('waits for a supported nonzero shift before warming a paused search', async () => {
+    const { s, reader } = await setup()
+    state.playing = false
+    state.evidence = n => n < 6 ? null : n < 12 ? { lead: [0, 0], led: 1 } : { lead: [1, 0], led: n < 18 ? 0 : 1 }
+    state.search = () => ({ searched: 0, searchMs: 0, verdict: 'stopped' })
+    append(s, [...group(0, 6), ...group(6, 6), ...group(12, 6), ...group(18, 6)], true)
+    for (const g of s.groups) {
+      await reader.scan(g)
+      expect(state.seeds).toHaveBeenCalledTimes(g.first < 18 ? 0 : 1)
+    }
+    await reader.destroy()
+  })
+
+  it('waits for four consecutive pictures and does not fail a scan on speculative compilation', async () => {
+    const { s, reader } = await setup()
+    state.playing = false
+    state.evidence = () => ({ lead: [-1, 0], led: 0.5 })
+    state.seeds.mockRejectedValueOnce(new Error('not ready'))
+    state.search = () => ({ searched: 0, searchMs: 0, verdict: 'stopped' })
+    state.cuts.add(3)
+    append(s, [...group(0, 6), ...group(6, 8)], true)
+    await reader.scan(s.groups[0]!)
+    expect(state.seeds).not.toHaveBeenCalled()
+    await reader.scan(s.groups[1]!)
+    expect(state.seeds).toHaveBeenCalledTimes(1)
+    await reader.destroy()
+    expect(state.live).toBe(0)
+  })
+
   it('asks for the programs of the later stages once, as the first shot that passes its search is linked', async () => {
     const { s, reader } = await setup()
     const order: string[] = []

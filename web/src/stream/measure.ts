@@ -19,6 +19,7 @@ import { pacer } from '../pace.ts'
 import { outputsIn } from '../record/index.ts'
 import { checkedAt, instantsOf, STEP, stepAt, takesFiner } from '../record/timeline.ts'
 import { scout } from '../scout/index.ts'
+import { seedPipes } from '../seeds/index.ts'
 import { frameReader } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
 import { i420Layout, sourceSize } from '../source/size.ts'
@@ -119,6 +120,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const saved = planeWindow(bytes, readers * 640 * 1024 * 1024, readers * 120, stream.planes ? undefined : LONG_PAN + 2 * AHEAD)
   const timing = timingFor(SUBMIT_MS)
   const price = prices(() => performance.now())
+  let warming = false
   let compiling: Promise<void> | undefined
   let next = -1
   let discardUntilCut = false
@@ -498,6 +500,10 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
               frame.destroy()
             } else {
               frames.push(frame)
+              if (!warming && frames.length >= 4 && v.pair?.led && v.pair.lead?.some(Boolean) && !hooks.head().playing) {
+                warming = true
+                void seedPipes(g.device).catch(() => { /* A search can retry on demand. */ })
+              }
               if (long) await advance(long, v.n)
             }
           }

@@ -16650,3 +16650,29 @@ stationary colour bars. Requiring a supported shift kept the first
 decision at 20 programs, the same as alpha.29, in six pairs each of
 6, 72 and 144 pictures of bars and 24 black pictures on M6.
 The change does not alter which motion can qualify.
+
+## Fully visible drawings with tiny cross terms, 30 December 2026
+
+After multiplying a matrix by its inverse, the two cross terms
+can still be nonzero. Bound the projected displacement from the
+actual float32 coefficients of the eight terms. Under 1e-8 pixels
+in both axes, the shader has almost a hundredfold margin before
+the 1e-6 visibility tolerance. Check the same history and secondary
+motions, including the layers that cannot contribute a border.
+
+Across 283 recorded paths on cc0d7f2e (after alpha.29), 6593 of
+22174 still jobs qualified. The float32 visibility check agreed on
+all 92195079 locations previously visited at the border. Replay
+kept 11656 stationary proofs and 25794 reversal checks. Masks and
+window passes each fell from 49674 to 43101. Separate detail passes
+rose from 10830 to 15300 as the remaining 2103 reused a previous map.
+
+Compared with alpha.29 (51d0461c) on twelve buffered 1080p clips,
+the change reduced the frame checks' readbacks from 69.60 to 64.67 MB
+on M6 Chromium 159 and from 69.56 to 64.63 MB on Radeon 890M Chrome 158
+over 24 paired trials on each device. All 17904 output checks matched.
+Only two clips used the new path. On those two, six trials per clip
+against cc0d7f2e on M6, checks took 22.039 instead of 22.929 seconds,
+faster in every pair. Complete analysis took 43.588 instead of 44.448
+seconds. The paired Radeon run had heavy competing load and gave
+mixed overall results.

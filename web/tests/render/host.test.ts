@@ -573,6 +573,31 @@ describe('a made-up shot of four tracks', () => {
     expect(near.positions!.xs).not.toEqual(identity!.xs)
   })
 
+  it('proves a roundoff-sized projection fully visible only for a live edge check', () => {
+    const plan = (xy: number, q = 0, measured = true, inspect = false) => {
+      const track = { ...s.tracks[1]!, matrices: Float64Array.from(translation(0, 0)) }
+      const curves = [motion.curveOf(track)]
+      track.matrices[4 * 9 + 1] = xy
+      track.matrices[4 * 9 + 6] = q
+      return planOf({ ...s, lead: 0, tracks: [track], curves, readingsOnly: true, measureEdge: measured }, 4.4, inspect, 5)
+    }
+    const live = plan(1e-15), display = plan(1e-15, 0, false)
+    expect(live.rect).toEqual([0, W, 0, H])
+    expect(live.inner).toBeUndefined()
+    expect(live.lead).toEqual(display.lead)
+    expect(live.readings).toEqual(display.readings)
+    expect(live.candidates).toEqual([])
+    expect(live.borderHistory?.map(c => c.m)).toEqual([5, 3, 6, 2, 7, 1, 8, 0, 9])
+    expect(display.rect).toBeUndefined()
+    expect(plan(1e-15, 0, true, true).candidates).toHaveLength(9)
+    // Both moves qualify as still translations, yet miss a pixel at the right edge.
+    for (const exposed of [plan(1e-9), plan(0, -1e-12)]) {
+      expect(exposed.lead.translation).toBe(true)
+      expect(exposed.rect).toBeUndefined()
+      expect(exposed.candidates).toHaveLength(9)
+    }
+  })
+
   it('defers single-use axes only in live checks and keeps existing cached candidates and exact identities', () => {
     const live = { ...s, readingsOnly: true }
     const first = planOf(live, 4.1, false, 4), last = planOf(live, 4.4, false, 5)

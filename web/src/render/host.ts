@@ -87,7 +87,7 @@ export type Plan = {
   sides?: Sides, sideMatrix?: Matrix
   /** where it is not (a zoom): output pixels it surely shows (`innerOf`), which the border's passes need not visit */
   inner?: Rect
-  /** Even if every exposed side keeps its own edge, the gate still checks these layers and the reach table. */
+  /** Layers still required by the gate when no side can request a fill. */
   borderHistory?: { m: number }[]
   candidates: Candidate[], readings: Reading[]
   kept?: Kept
@@ -313,6 +313,15 @@ const matrixAt = (tracks: Track[], curves: Curve[], t: number) => tracks.map((tr
 type Judged = Pick<Candidate, 'judge'> & Sampling
 const judgedOf = new WeakMap<Moved, { n: number, entries: Map<number, Judged>, identity?: Positions }>()
 
+// A matrix multiplied by its own inverse can retain tiny cross terms.
+// Bound both displaced() numerators using the shader's float32 coefficients.
+// This also bounds |q| by 1e-8, leaving a factor of 100 inside shows().
+const fullyVisible = ({ e }: Move, [h, w]: [number, number]) => {
+  const span = (i: number) => Math.abs(e[i]!) * w + Math.abs(e[i + 1]!) * h
+  const q = span(6)
+  return span(0) + Math.abs(e[2]!) + w * q < 1e-8 && span(3) + Math.abs(e[5]!) + h * q < 1e-8
+}
+
 /** Everything the card needs at shot-local time `t`. In live checks, giving the next output's drawing
  * (count at the end) lets the renderer write single-use grids straight into its upload table. */
 export const planOf = (s: Moved, t: number, keepAll = false, next?: number): Plan => {
@@ -330,7 +339,8 @@ export const planOf = (s: Moved, t: number, keepAll = false, next?: number): Pla
   const a = mul(source, inverses[lead]!)
   const move = moveOf(a)
   const rect = separable(a) ? rectOf(a, size) : undefined
-  const border = !rect || rect[0] !== 0 || rect[1] !== size[1] || rect[2] !== 0 || rect[3] !== size[0]
+  const full = direct && s.measureEdge && !rect && move.translation && fullyVisible(move, size)
+  const border = !full && (!rect || rect[0] !== 0 || rect[1] !== size[1] || rect[2] !== 0 || rect[3] !== size[0])
   const own = border && s.fill === 'own' ? ownMask(a, size) : 0
   // An exact translation can expose only the side in the direction of each nonzero offset.
   const ownOnly = s.readingsOnly && !keepAll && own && rect && a[0] === 1 && a[4] === 1 && a[8] === 1 &&
@@ -348,7 +358,7 @@ export const planOf = (s: Moved, t: number, keepAll = false, next?: number): Pla
     judgedOf.set(s, cache)
   }
   const candidates: Candidate[] = []
-  const borderHistory: Plan['borderHistory'] = ownOnly ? [] : undefined
+  const borderHistory: Plan['borderHistory'] = ownOnly || full ? [] : undefined
   for (const m of order) {
     const frame = frameOf(leadTrack, m)
     const am = mul(frame, inverses[lead]!)
@@ -403,9 +413,10 @@ export const planOf = (s: Moved, t: number, keepAll = false, next?: number): Pla
   // In every plan of frame n or in none, since what is prepared once a source frame depends on it.
   const kept = keptOf(s, n, t)
   for (const b of kept?.beside ?? []) b.move = moveOf(mul(frameOf(leadTrack, b.m), inverses[lead]!))
-  const inner = rect ? undefined : innerOf(a, size)
+  const inner = rect || full ? undefined : innerOf(a, size)
   return {
-    t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, own, measureEdge: s.measureEdge, rect,
+    t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, own, measureEdge: s.measureEdge,
+    rect: full ? [0, size[1], 0, size[0]] : rect,
     ...(rect && border && (direct ? { sideMatrix: a } : { sides: sidesOf(a, size) })), ...(inner && { inner }),
     candidates, ...(borderHistory && { borderHistory }), readings, ...(kept && { kept }), samples,
   }

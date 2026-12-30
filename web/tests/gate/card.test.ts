@@ -1468,6 +1468,28 @@ describe('the card on a made-up device', () => {
     await expect(c.batch([{ ...move(5.2), k: 2 }])).rejects.toThrow('covered 1023 rows of 1024')
   })
 
+  it('skips a numerically empty border and mask while checking detail and the full frame history', async () => {
+    const { c, e, calls, words } = await card(32, undefined, measured(), true, false, true, true)
+    const { shot, tau } = pan([0])(5)
+    const curves = shot.tracks.map(curveOf)
+    shot.tracks[0]!.matrices![5 * 9 + 1] = 1e-15
+    const plan = planOf({ ...shot, tau, curves, lead: 0, readingsOnly: true, measureEdge: true }, 5, false, 5)
+    const input = { plan, shot, tau, k: 0 }
+    const names = new Map([...ids(calls)].map(([name, id]) => [`  setPipeline #${id}`, name]))
+    try {
+      words[DETAIL] = DETAIL_ROWS
+      const start = calls.length
+      await expect(c.batch([input])).resolves.toHaveLength(1)
+      const passes = calls.slice(start).flatMap(s => names.get(s) ?? [])
+      expect(passes).toContain('gateDetail')
+      for (const name of ['borderA', 'judge', 'gateMasks', 'gatePatches']) expect(passes).not.toContain(name)
+      words[DETAIL] = DETAIL_ROWS - 1
+      await expect(c.batch([input])).rejects.toThrow('detail of output 0')
+      e.put(32, new Uint16Array(32))
+      await expect(c.batch([input])).rejects.toThrow('frame 0 is not in the store')
+    } finally { c.destroy(); e.destroy() }
+  })
+
   it('clears a live native mask only for an unchanged, fully visible bracketing drawing', async () => {
     const { c, words, calls } = await card(32, undefined, fast(), false, false, true, true)
     const move = pan([2])

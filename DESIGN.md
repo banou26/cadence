@@ -2918,6 +2918,15 @@ an unchanged drawing from a moved one and the two scratch orders of the proof.
 Replace the border binding on a new reach table and discard dependent bindings
 when the track or proof records grow. Never cache a caller's final output target.
 
+A live edge check can prove that a projected translation shows
+every pixel. Bound the absolute numerator of each displacement
+using the uploaded float32 coefficients and the raster dimensions,
+including both projective terms. Require both bounds below 1e-8.
+This also bounds the denominator's deviation from one and leaves
+ample room inside the 1e-6 visibility tolerance. Keep the actual
+motion and every candidate layer in the history. Apply the usual
+checks for secondary motion, graphics and detail independently.
+
 The gate validates every source layer even for an output with no border. Such an output
 needs only the lead transform and its header. Preparing a drawing without a graphic
 needs only the first four words. For an exposed edge upload all separable positions

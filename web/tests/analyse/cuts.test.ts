@@ -317,6 +317,34 @@ describe('the steady overlay of a trail', () => {
     expect(overlayOf(trail)).toEqual(expected)
     expect(backing).toEqual(original)
   })
+
+  it('leaves a refused overlay packed and expands all fifteen word boundaries without row wrap', () => {
+    const trail = Array.from({ length: REF.TRAIL }, (_, k) => make([2, 3], 0, k ? 0 : BLOCKS))
+    for (let i = 1; i < trail.length; i++) {
+      const offset = i % 4
+      trail[i]!.moved = new Uint8Array(BLOCKS + offset).subarray(offset)
+    }
+    let masks = 0
+    vi.stubGlobal('Uint8Array', new Proxy(Uint8Array, { construct(target, args) {
+      const result = Reflect.construct(target, args) as Uint8Array
+      if (result.length === BLOCKS) masks++
+      return result
+    } }))
+    try {
+      expect(overlayOf(trail)).toBeNull()
+      expect(masks).toBe(1)
+    } finally { vi.unstubAllGlobals() }
+    const expected = new Uint8Array(BLOCKS)
+    for (let i = 0; i < BLOCKS; i++) {
+      if (i % 32 !== 31 && i % 32 !== 0) continue
+      const y = Math.floor(i / 30), x = i % 30
+      trail[1 + (y % (REF.TRAIL - 1))]!.moved![i] = 1
+      for (let r = Math.max(0, y - 1); r <= Math.min(15, y + 1); r++) {
+        expected.fill(1, r * 30 + Math.max(0, x - 1), r * 30 + Math.min(30, x + 2))
+      }
+    }
+    expect(overlayOf(trail)).toEqual(expected)
+  })
 })
 
 it('reuses all nine shifts only for the same scale, with at least forty moving blocks', async () => {

@@ -17272,3 +17272,29 @@ kept all measured pairs and cuts. On another 5000 generated cases,
 peak votes, zoom choice, leading shifts, coverage, additional measurement
 requests and the input arrays matched. Tested unaligned masks, every
 single block position and refusal of each omitted neighbouring shift.
+
+## Keeping the overlay packed through coverage, 30 December 2026
+
+The first packed cut implementation (647d1528) took longer than
+ebfd3152 in Firefox 153 for sparse overlays. Gather four votes at
+a time into a word. At most twelve votes reach one byte. Add 126
+per byte, collect the high bits and turn the fifteen 32-bit words
+into sixteen rows of thirty bits. Pack the expanded rows back before
+counting. A refused overlay needs no output mask.
+
+On Ryzen AI 9 HX 370 the sixteen-row version reduced time for each
+of the aligned synthetic overlay cases by 44% to 64% in Firefox
+against 647d1528. In Chromium 151 a clustered overlay was within
+order variation, a sparse overlay took 12% less time. A second
+comparison used one DataView compressor for both flags and counts.
+Over 24 paired batches per case it reduced the median time to
+judge a pair from 3.46 to 3.19 microseconds in Chromium and 7.67
+to 7.00 in Firefox against the sixteen-row version. Keep typed
+array addition for aligned votes. It beat DataView for that loop
+on both browsers, though DataView was faster on unaligned masks
+the live trail does not produce.
+
+The independent scalar model agreed on 874 motion cases and 1719
+trails at both alignments in Node, Chromium and Firefox. The full
+reference replay also passed. These are isolated CPU measurements,
+excluding playback.

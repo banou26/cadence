@@ -1772,9 +1772,11 @@ winning motion for the trail.
 
 Count every vote for steady motion and use the reference's set order
 only to resolve a tie. With at most twelve votes per byte, four
-adjacent counts can share one addition. Expand each row of thirty
-blocks by one column and include its neighbours above and below.
-Clip at all four edges before the original rounded coverage test.
+adjacent counts can share one addition. To test each byte against
+the threshold, add 128 minus the threshold to each and collect the
+high bits. Expand each row of thirty blocks by one column and include
+its neighbours above and below. Clip at all four edges before the
+original rounded coverage test. Expand to bytes only on acceptance.
 
 A camera continuation needs at least 12 of the 48 colour cells to
 agree. In live decisions test this before measuring the zooms. Skip

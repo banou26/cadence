@@ -187,11 +187,21 @@ const nearRows = ({ ok, offered }: Zoomed, [row, col]: Shift) => {
   return combine(ok, rows)
 }
 
-const compress = (mask: Mask) => {
+// A flag is 0 or 1. A steady-motion count is at most twelve. Adding
+// the bias sets just the high bits of qualifying bytes, with no carry.
+// A little-endian load also handles unaligned slices. The product's
+// high byte then gathers the four flags in raster order.
+const compress = (mask: Mask, least = 1) => {
+  const data = new DataView(mask.buffer, mask.byteOffset, mask.byteLength)
+  const bias = (128 - least) * 0x01010101
   const packed = new Uint32Array(WORDS)
   for (let i = 0; i < WORDS; i++) {
     let word = 0
-    for (let j = 0; j < 32; j++) word |= mask[32 * i + j]! << j
+    for (let j = 0; j < 8; j++) {
+      const v = data.getUint32(32 * i + 4 * j, true)
+      const four = ((v + bias) >>> 7) & 0x01010101
+      word |= (Math.imul(four, 0x01020408) >>> 24) << (4 * j)
+    }
     packed[i] = word
   }
   return packed
@@ -408,34 +418,39 @@ export const overlayOf = (trail: Step[]): Mask | null => {
   if (!best || most < REF.STEADY) return null
   // The reference's set iteration order decides only ties. Repeated shifts still vote.
   if (tied) best = setOrder(shifts).find((q) => score(q) === most)!
-  // Four flags per word. At most twelve votes reach a byte, so a sum cannot carry to its neighbour.
+  // Four independent counts per addition. No byte can reach 256.
   const votes = new Uint32Array(BLOCKS / 4)
+  const hits = new Uint8Array(votes.buffer)
   for (const s of trail) {
     if (!near(s.shift, best)) continue
     const m = s.moved!
-    const row = m.byteOffset % 4 ? new Uint32Array(new Uint8Array(m).buffer) : new Uint32Array(m.buffer, m.byteOffset, votes.length)
-    for (let i = 0; i < votes.length; i++) votes[i]! += row[i]!
-  }
-  const hits = new Uint8Array(votes.buffer)
-  const mask = new Uint8Array(BLOCKS)
-  // Thirty columns fit in one word. Expand each row once, then combine it with its two neighbours.
-  let before = 0, here = 0, filled = 0
-  for (let y = 0; y <= GH; y++) {
-    let row = 0
-    if (y < GH) {
-      for (let x = 0; x < GW; x++) row |= Number(hits[y * GW + x]! >= REF.HITS) << x
-      row |= (row << 1) | (row >>> 1)
+    if (m.byteOffset % 4) {
+      for (let i = 0; i < BLOCKS; i++) hits[i]! += m[i]!
+    } else {
+      const row = new Uint32Array(m.buffer, m.byteOffset, votes.length)
+      for (let i = 0; i < votes.length; i++) votes[i]! += row[i]!
     }
-    if (y) {
-      const all = before | here | row
-      filled += bitsIn(all & ((1 << GW) - 1))
-      for (let x = 0; x < GW; x++) mask[(y - 1) * GW + x] = (all >>> x) & 1
-    }
-    before = here
-    here = row
   }
-  const share = mean(filled, BLOCKS)
-  return REF.COVER[0] <= share && share <= REF.COVER[1] ? mask : null
+  const found = compress(hits, REF.HITS)
+  // Each consecutive 32-bit word starts two columns farther into its row.
+  const rows = new Uint32Array(GH)
+  const valid = (1 << GW) - 1
+  for (let i = 0; i < WORDS; i++) {
+    rows[i]! |= (found[i]! << (2 * i)) & valid
+    rows[i + 1] = found[i]! >>> (GW - 2 * i)
+  }
+  for (let y = 0; y < GH; y++) {
+    const word = rows[y]!
+    rows[y] = (word | (word << 1) | (word >>> 1)) & valid
+  }
+  let lower = rows[0]! | rows[1]!
+  for (let i = 0; i < WORDS; i++) {
+    const upper = rows[i]! | rows[i + 1]! | (i + 2 < GH ? rows[i + 2]! : 0)
+    found[i] = (lower >>> (2 * i)) | (upper << (GW - 2 * i))
+    lower = upper
+  }
+  const share = mean(overlap(found), BLOCKS)
+  return REF.COVER[0] <= share && share <= REF.COVER[1] ? unpack(found) : null
 }
 
 /** The measurements the state needs, of frames named by their index in the range; each answers as the reference's

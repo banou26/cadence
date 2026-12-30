@@ -203,5 +203,12 @@ export const stamps = (device: GPUDevice, slots = 64, capacity = 1) => {
     next = (next + 1) % slots
     return slotOf(i)
   }
-  return { take, takeNow, together }
+  /** After the last submission, let outstanding reads unmap their slots before releasing the pool. */
+  const destroy = async () => {
+    await Promise.all(pending.filter((p) => p !== undefined))
+    for (const b of reads) b.destroy()
+    resolved.destroy()
+    querySet.destroy()
+  }
+  return { take, takeNow, together, destroy }
 }

@@ -80,7 +80,7 @@ beforeEach(() => {
   mock.device.mockImplementation(() => {
     const lost = Promise.withResolvers<void>()
     const id = mock.device.mock.calls.length
-    return Promise.resolve({ device: {
+    return Promise.resolve({ uncaptured: [] as string[], device: {
       lost: lost.promise, addEventListener: vi.fn(), destroy: () => { mock.destroyed(id); lost.resolve() },
     } })
   })
@@ -2235,6 +2235,10 @@ it.for(['draw', 'hide', 'close'])('gives display priority through a change of vi
   const waiting = hooks.yield().then(resumed)
   if (action === 'close') {
     fail(new Error('stopped'))
+    await expect(waiting).rejects.toThrow('Closed')
+    expect(resumed).not.toHaveBeenCalled()
+    expect(() => hooks.yield()).toThrow('Closed')
+    return
   } else {
     handle(clock(3, 0.2))
     await nextTurn()
@@ -2279,6 +2283,317 @@ it('holds the scan through a foreground draw queued behind an earlier picture', 
 })
 
 const pausedAt = (epoch: number, time: number): Clock => ({ ...clock(epoch, time, false), paused: true })
+
+it('uses a finished scan device only when the nearby paused pan starts', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const { handle, frames, sent } = setup(-9.5)
+    handle(pausedAt(1, 0))
+    handle(fragment(0, 24))
+    handle({ type: 'end' })
+    await nextTurn()
+    expect(mock.release).toHaveBeenCalledOnce()
+    expect(mock.destroyed).not.toHaveBeenCalled()
+    expect(mock.paint).not.toHaveBeenCalled()
+    handle(clock(1, 0.3))
+    await nextTurn()
+    expect(mock.device).toHaveBeenCalledOnce()
+    expect(mock.paint.mock.calls[0]![0]).toBe(mock.open.mock.calls[0]![0])
+    expect(frames().length).toBeGreaterThan(0)
+    vi.advanceTimersByTime(6000)
+    expect(mock.destroyed).not.toHaveBeenCalled()
+    handle({ ...clock(2, 0.5, false), background: true })
+    await nextTurn()
+    expect(mock.destroyed).toHaveBeenCalledExactlyOnceWith(1)
+    expect(sent.some((m) => m.type === 'original')).toBe(false)
+  } finally { vi.useRealTimers() }
+})
+
+it.for(['seek', 'hidden', 'end', 'dispose', 'timeout', 'original', 'stall'])('releases a finished scan device without a painter on %s', async (how) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const { handle } = setup(-9.5)
+    handle(pausedAt(1, 0))
+    handle(fragment(0, 24))
+    handle({ type: 'end' })
+    await nextTurn()
+    expect(mock.destroyed).not.toHaveBeenCalled()
+    if (how === 'seek') handle(pausedAt(2, 0.15))
+    if (how === 'hidden') handle({ ...pausedAt(1, 0), background: true })
+    if (how === 'end') handle({ ...pausedAt(1, 0), ended: true })
+    if (how === 'dispose') handle({ type: 'give-end', from: 0, to: 0 })
+    if (how === 'original') handle({ ...pausedAt(1, 0), mode: 'original', revision: 2 })
+    if (how === 'stall') handle(clock(1, 0, false))
+    if (how === 'timeout') vi.advanceTimersByTime(3000)
+    await nextTurn()
+    expect(mock.destroyed).toHaveBeenCalledExactlyOnceWith(1)
+    expect(mock.paint).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(6000)
+    expect(mock.destroyed).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally { vi.useRealTimers() }
+})
+
+it('does not hand off a finished scan device to a display that is opening', async () => {
+  const pending = Promise.withResolvers<void>(), cleanup = Promise.withResolvers<void>()
+  const open = mock.device.getMockImplementation()!
+  mock.device.mockImplementationOnce(open).mockImplementationOnce(async () => {
+    const result = await open()
+    await pending.promise
+    return result
+  })
+  mock.release.mockReturnValueOnce(cleanup.promise)
+  const { handle } = setup()
+  handle(clock(1, 0))
+  handle(fragment(0, 24))
+  handle({ type: 'end' })
+  await nextTurn()
+  expect(mock.device).toHaveBeenCalledTimes(2)
+  expect(mock.paint).not.toHaveBeenCalled()
+  handle(pausedAt(1, 0))
+  cleanup.resolve()
+  await nextTurn()
+  expect(mock.destroyed).toHaveBeenCalledExactlyOnceWith(1)
+  pending.resolve()
+  await nextTurn()
+  handle({ type: 'give-end', from: 0, to: 0 })
+  expect(mock.destroyed.mock.calls).toEqual([[1], [2]])
+})
+
+it.for(['idle', 'adopted'])('stops on a lost finished scan device while %s', async (when) => {
+  const lost = Promise.withResolvers<void>(), destroy = vi.fn()
+  mock.device.mockResolvedValueOnce({ uncaptured: [], device: { lost: lost.promise, destroy, addEventListener: vi.fn() } })
+  const { handle, sent } = setup()
+  handle(pausedAt(1, 0))
+  handle(fragment(0, 24))
+  handle({ type: 'end' })
+  await nextTurn()
+  if (when === 'adopted') handle(clock(1, 0))
+  await nextTurn()
+  lost.resolve()
+  await nextTurn()
+  handle(clock(2, 0.1))
+  await nextTurn()
+  expect(sent.filter((m) => m.type === 'original')).toEqual([{ type: 'original', reason: 'The graphics device was lost.' }])
+  expect(destroy).toHaveBeenCalledOnce()
+  expect(mock.device).toHaveBeenCalledOnce()
+})
+
+it('uses a fresh display for an approved pan after a scoped error during a buffered recheck', async () => {
+  const span = { frames: [24, 47] as [number, number], first: 60, outputs: 59 }
+  const linked = { tracks: [], lead: 0, tau: 0.02, kind: { native: true, format: 'I420', matrix: 'bt709' } as const }
+  const open = mock.open.getMockImplementation()!
+  mock.open.mockImplementationOnce(async (gpu, s, hooks) => {
+    const reader = await open(gpu, s, hooks)
+    return { ...reader, scan: async (g: Group, ...other: unknown[]) => {
+      await reader.scan(g, ...other)
+      if (!g.first) hooks.decision({ first: 24, last: 47, reason: 'layers',
+        deferred: { span, linked, share: 0.1, reason: 'layers' }, independentShare: 0.1 })
+    } }
+  })
+  mock.recheck.mockImplementationOnce(async (gpu) => { gpu.uncaptured.push('scoped validation error') })
+  const { handle, frames } = setup()
+  handle({ ...pausedAt(1, 0), mode: 'keep' })
+  handle(fragment(0, 73))
+  await nextTurn()
+  expect(mock.recheck).toHaveBeenCalledOnce()
+  handle(pausedAt(2, 0))
+  handle({ type: 'end' })
+  await nextTurn()
+  expect(mock.release).toHaveBeenCalledOnce()
+  handle(clock(2, 0))
+  await nextTurn()
+  expect(mock.paint).toHaveBeenCalledOnce()
+  expect(mock.paint.mock.calls[0]![0]).not.toBe(mock.recheck.mock.calls[0]![0])
+  expect(mock.destroyed).toHaveBeenCalledExactlyOnceWith(1)
+  expect(frames().length).toBeGreaterThan(0)
+  handle({ type: 'give-end', from: 0, to: 0 })
+})
+
+it('keeps the existing drawing claim across a finished scan device handoff', async () => {
+  const release = vi.fn(), take = vi.fn(() => ({ pictures: vi.fn() as unknown as Pictures, release }))
+  twoPans(take)
+  const { handle, frames } = setup()
+  handle(pausedAt(1, 0))
+  handle(fragment(0, 48))
+  handle({ type: 'end' })
+  await nextTurn()
+  expect(take).toHaveBeenCalledOnce()
+  handle(clock(1, 0))
+  await nextTurn()
+  expect(frames().length).toBeGreaterThan(0)
+  expect(mock.device).toHaveBeenCalledOnce()
+  expect(take).toHaveBeenCalledOnce()
+  expect(release).not.toHaveBeenCalled()
+  handle({ ...clock(2, 0.1, false), background: true })
+  await nextTurn()
+  expect(release).toHaveBeenCalledOnce()
+  expect(mock.close).toHaveBeenCalledBefore(release)
+})
+
+it.for(['distant', 'stall', 'original', 'interrupted'])('does not offer a finished scan device when %s', async (why) => {
+  const cleanup = Promise.withResolvers<void>()
+  mock.release.mockReturnValueOnce(cleanup.promise)
+  const { handle } = setup(why === 'distant' ? -7 : -10)
+  handle(why === 'stall' ? clock(1, 0, false) : { ...pausedAt(1, 0), mode: why === 'original' ? 'original' : 'auto' })
+  handle(fragment(0, 24))
+  handle({ type: 'end' })
+  await nextTurn()
+  if (why === 'interrupted') handle(pausedAt(2, 0.1))
+  cleanup.resolve()
+  await nextTurn()
+  expect(mock.destroyed).toHaveBeenCalledExactlyOnceWith(1)
+  expect(mock.paint).not.toHaveBeenCalled()
+})
+
+it.for([2999, 3000, 4150])('checks the age of a display offer before its timer runs after %i ms', async (elapsed) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const now = vi.spyOn(performance, 'now').mockReturnValue(100)
+  try {
+    const { handle } = setup()
+    handle(pausedAt(1, 0))
+    handle(fragment(0, 24))
+    handle({ type: 'end' })
+    await nextTurn()
+    expect(vi.getTimerCount()).toBe(1)
+    now.mockReturnValue(100 + elapsed)
+    handle(clock(1, 0))
+    await nextTurn()
+    expect(mock.device).toHaveBeenCalledTimes(elapsed < 3000 ? 1 : 2)
+    expect(mock.destroyed).toHaveBeenCalledTimes(elapsed < 3000 ? 0 : 1)
+    expect(vi.getTimerCount()).toBe(0)
+    handle({ type: 'give-end', from: 0, to: 0 })
+    expect(mock.destroyed).toHaveBeenCalledTimes(mock.device.mock.calls.length)
+  } finally {
+    now.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
+it.for([false, true])('keeps the finished scan device through the last queued pictures, late cleanup %s', async (late) => {
+  const cleanup = Promise.withResolvers<void>()
+  if (late) mock.release.mockReturnValueOnce(cleanup.promise)
+  const { handle, frames } = setup()
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await nextTurn()
+  handle({ type: 'end' })
+  await nextTurn()
+  expect(mock.release).toHaveBeenCalledOnce()
+  expect(mock.destroyed).not.toHaveBeenCalled()
+  for (const time of [0.23, 0.47, 0.71, 0.82, 0.93]) {
+    handle(clock(1, time))
+    await nextTurn()
+  }
+  expect(mock.close).toHaveBeenCalledOnce()
+  expect(frames().at(-1)?.to).toBeGreaterThan(0.93)
+  cleanup.resolve()
+  await nextTurn()
+  expect(mock.destroyed).not.toHaveBeenCalled()
+  handle(clock(1, 1))
+  await nextTurn()
+  expect(mock.destroyed).toHaveBeenCalledExactlyOnceWith(1)
+  handle({ type: 'give-end', from: 0, to: 0 })
+  expect(mock.destroyed.mock.calls).toEqual([[1], [2]])
+})
+
+it('waits to retire a finished scan device while a separate display is drawing', async () => {
+  const { handle, frames } = setup()
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await nextTurn()
+  expect(frames().length).toBeGreaterThan(0)
+  expect(mock.device).toHaveBeenCalledTimes(2)
+  handle({ type: 'end' })
+  await nextTurn()
+  expect(mock.release).toHaveBeenCalledOnce()
+  expect(mock.destroyed).not.toHaveBeenCalled()
+  handle(clock(1, 1.1))
+  await nextTurn()
+  expect(mock.destroyed).toHaveBeenCalledExactlyOnceWith(1)
+  expect(mock.display).not.toHaveBeenCalled()
+  handle({ type: 'give-end', from: 0, to: 0 })
+  expect(mock.destroyed.mock.calls).toEqual([[1], [2]])
+})
+
+it.for([
+  { time: 5, rate: 1, piece: false, held: true },
+  { time: 4, rate: 1, piece: false, held: true },
+  { time: 3.99, rate: 1, piece: false, held: false },
+  { time: 5, rate: 0.5, piece: false, held: false },
+  { time: 3, rate: 2, piece: false, held: true },
+  { time: 5, rate: 1, piece: true, held: false },
+])('bounds a finished scan device by the remaining pan at $time, rate $rate, section $piece', async ({ time, rate, piece, held }) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const cleanup = Promise.withResolvers<void>()
+    mock.release.mockReturnValueOnce(cleanup.promise)
+    eightSecondPan(undefined, piece)
+    const { handle } = setup()
+    handle({ ...clock(1, time), rate, pieces: piece })
+    handle(fragment(0, 240))
+    handle({ type: 'end' })
+    await nextTurn()
+    expect(mock.begin).toHaveBeenCalledOnce()
+    cleanup.resolve()
+    await nextTurn()
+    vi.advanceTimersByTime(60_000)
+    expect(mock.destroyed).toHaveBeenCalledTimes(held ? 0 : 1)
+    handle({ ...clock(1, 9.1), rate, pieces: piece })
+    await nextTurn()
+    expect(mock.destroyed.mock.calls.filter(([id]) => id === 1)).toHaveLength(1)
+    handle({ type: 'give-end', from: 0, to: 0 })
+    expect(mock.destroyed.mock.calls).toEqual([[1], [2]])
+  } finally { vi.useRealTimers() }
+})
+
+it.for(['pause', 'seek', 'hidden', 'stop', 'lost', 'past', 'rate'])('releases a finished scan device on %s even during a draw', async (how) => {
+  const blocked = Promise.withResolvers<void>(), lost = Promise.withResolvers<void>()
+  const open = mock.device.getMockImplementation()!
+  mock.device.mockImplementationOnce(open).mockResolvedValueOnce({ device: {
+    lost: lost.promise, addEventListener: vi.fn(), destroy: () => mock.destroyed(2),
+  } })
+  eightSecondPan(() => blocked.promise)
+  const { handle, sent } = setup()
+  handle(clock(1, 5))
+  handle(fragment(0, 240))
+  handle({ type: 'end' })
+  await nextTurn()
+  expect(mock.draw).toHaveBeenCalled()
+  expect(mock.release).toHaveBeenCalledOnce()
+  expect(mock.destroyed).not.toHaveBeenCalled()
+  if (how === 'pause') handle(pausedAt(1, 5))
+  if (how === 'past') handle(clock(1, 9.1))
+  if (how === 'rate') handle({ ...clock(1, 5), rate: 0.5 })
+  if (how === 'seek') handle(clock(2, 5.1))
+  if (how === 'hidden') handle({ ...pausedAt(1, 5), background: true })
+  if (how === 'stop') handle({ type: 'give-end', from: 0, to: 0 })
+  if (how === 'lost') {
+    lost.resolve()
+    await nextTurn()
+    expect(sent.filter((m) => m.type === 'original')).toEqual([{ type: 'original', reason: 'The graphics device was lost.' }])
+  }
+  expect(mock.destroyed.mock.calls.filter(([id]) => id === 1)).toHaveLength(1)
+  blocked.resolve()
+  await nextTurn()
+  handle({ type: 'give-end', from: 0, to: 0 })
+  expect(mock.destroyed.mock.calls).toEqual([[1], [2]])
+})
+
+it('releases a finished scan device only once if disposal wins the cleanup race', async () => {
+  const cleanup = Promise.withResolvers<void>()
+  mock.release.mockReturnValueOnce(cleanup.promise)
+  const { handle } = setup()
+  handle(pausedAt(1, 0))
+  handle(fragment(0, 24))
+  handle({ type: 'end' })
+  await nextTurn()
+  expect(mock.release).toHaveBeenCalledOnce()
+  handle({ type: 'give-end', from: 0, to: 0 })
+  cleanup.resolve()
+  await nextTurn()
+  expect(mock.destroyed).toHaveBeenCalledExactlyOnceWith(1)
+})
 
 it('gives back spare picture buffers once a pause finds the scan waiting for more video', async () => {
   const { handle } = setup()

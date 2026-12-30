@@ -366,12 +366,17 @@ export const transformOn = async (device: GPUDevice) => {
     slots: storage(device, 112 * 16),
   })
 
+  const lineItems = new Map<number, GPUBuffer>()
   /** Lines of n complex points transformed in place, forward or inverse: for the transform's own test. `count` pairs of
    * them, one after another, a pair's lines point by point beside each other. */
   const lines = (n: number, count: number, data: GPUBuffer, inverse: boolean): Job => {
     const t = tables.get(n)!
     const u = batch(n, 2, 0, inverse)
-    const list = items(device, Array.from({ length: count }, (_, i) => ({ map: 0, r0: 0, c0: 0, mean: 0, a: 0, b: 0, out: i })))
+    let list = lineItems.get(count)
+    if (!list) {
+      list = items(device, Array.from({ length: count }, (_, i) => ({ map: 0, r0: 0, c0: 0, mean: 0, a: 0, b: 0, out: i })))
+      lineItems.set(count, list)
+    }
     return (pass) => dispatch(pass, pipes.cols[n]!, [u, list, t.perm, t.tw, undefined, undefined, undefined, undefined, data], 1, count)
   }
 
@@ -390,5 +395,15 @@ export const transformOn = async (device: GPUDevice) => {
     return { frame, jobs }
   }
 
-  return { reuse, levels, means3, zoomed, frame, frameUnits, pair, pairUnits, halves, surfaces, lines, peakJobs, work }
+  /** Release this transform's tables and scratch. Frame and surface buffers belong to their callers. */
+  const destroy = () => {
+    fixed = undefined
+    for (const t of tables.values()) for (const b of Object.values(t)) b.destroy()
+    for (const b of [
+      ...Object.values(work), places, sizes.full, sizes.half, sizes.quarter, ...zoomOne,
+      ...batchOf.values(), ...peaksOf.values(), ...lineItems.values(), ...frameItems.map((item) => item.list),
+      quarterItem, ...pairItems, zoomItems, zoomPeakItems, ...surfacePeakItems,
+    ]) b?.destroy()
+  }
+  return { reuse, levels, means3, zoomed, frame, frameUnits, pair, pairUnits, halves, surfaces, lines, peakJobs, work, destroy }
 }

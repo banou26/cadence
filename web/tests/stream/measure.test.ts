@@ -40,6 +40,7 @@ const state = vi.hoisted(() => ({
   refuse: false, most: 6,
   read: undefined as ((first: number) => void) | undefined,
   compile: vi.fn(async () => {}),
+  closeScout: vi.fn(async () => {}),
   seeds: vi.fn(async () => {}),
   evidence: undefined as ((n: number) => { lead: number[], led: number } | null) | undefined,
 }))
@@ -115,6 +116,7 @@ vi.mock('../../src/source/index.ts', () => ({
   },
 }))
 vi.mock('../../src/scout/index.ts', () => ({ scout: async (_g: Gpu, pace: Pace) => ({
+  destroy: state.closeScout,
   run: async (_frames: unknown, _bound: unknown, o: { deferStill: boolean, closer?: Links }) => {
     expect(o.deferStill).toBe(true)
     state.closer.push(o.closer)
@@ -200,6 +202,7 @@ beforeEach(() => {
   state.reader.mockReset()
   state.buffers.mockReset()
   state.compile.mockReset()
+  state.closeScout.mockReset()
   state.seeds.mockReset()
   state.evidence = undefined
   state.epoch = 0
@@ -226,6 +229,23 @@ beforeEach(() => {
 })
 
 describe('a fresh analysis of the player’s stream', () => {
+  it('finishes the scout before freeing the open shot or lending the device', async () => {
+    const { s, reader } = await setup()
+    append(s, [...group(0, 24), ...group(24, 24)])
+    await reader.scan(s.groups[0]!)
+    expect(state.live).toBe(24)
+    const pause = Promise.withResolvers<void>()
+    const entered = Promise.withResolvers<void>()
+    state.closeScout.mockImplementationOnce(() => { entered.resolve(); return pause.promise })
+    const done = reader.destroy()
+    try {
+      expect(await Promise.race([done.then(() => 'closed'), entered.promise.then(() => 'closing')])).toBe('closing')
+      expect(state.live).toBe(24)
+    } finally { pause.resolve(); await done }
+    expect(state.closeScout).toHaveBeenCalledOnce()
+    expect(state.live).toBe(0)
+  })
+
   it('keeps an in-flight check and the remaining sections of that pan on the same measured grid', async () => {
     state.playing = false
     state.pieces = true

@@ -579,6 +579,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const destroy = async () => {
     pause()
     await find.idle()
+    await sc.destroy()
     release()
     saved.clear()
     find.destroy()

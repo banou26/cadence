@@ -454,3 +454,31 @@ it.for(['ok', 'mapping', 'range'] as const)('keeps every reserved slot busy unti
   expect(unmap).toHaveBeenCalledTimes(end === 'mapping' ? 0 : 1)
   expect(pool.takeNow()).toBeDefined()
 })
+
+it('lets a delayed timestamp mapping unmap even after another read fails', async () => {
+  const r = recorder({ timestamps: true })
+  const buffers: GPUBuffer[] = []
+  const create = r.g.device.createBuffer.bind(r.g.device)
+  r.g.device.createBuffer = (d) => {
+    const b = create(d)
+    if (d.usage & GPUBufferUsage.MAP_READ) buffers.push(b)
+    return b
+  }
+  const pool = stamps(r.g.device, 2)
+  const gate = Promise.withResolvers<undefined>()
+  using _fail = vi.spyOn(buffers[0]!, 'mapAsync').mockRejectedValueOnce(new Error('interrupted'))
+  using _delay = vi.spyOn(buffers[1]!, 'mapAsync').mockReturnValueOnce(gate.promise)
+  const failed = pool.takeNow()!.read(), last = pool.takeNow()!.read()
+  const closing = pool.destroy()
+  await expect(failed).rejects.toThrow('interrupted')
+  expect(r.made.every((b) => !b.destroyed)).toBe(true)
+  gate.resolve(undefined)
+  await expect(last).resolves.toEqual([0n, 0n])
+  await closing
+  expect(r.made.every((b) => b.destroyed)).toBe(true)
+  const unmapped = r.calls.findIndex((s) => s.startsWith('unmap '))
+  expect(unmapped).toBeGreaterThanOrEqual(0)
+  expect(unmapped).toBeLessThan(r.calls.findIndex((s) => s.startsWith('destroy ')))
+  const query = r.calls.find((s) => s.startsWith('createQuerySet '))!.split(' ')[1]!
+  expect(r.calls).toContain(`destroy ${query}`)
+})

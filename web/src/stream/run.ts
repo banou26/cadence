@@ -262,7 +262,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   const foreground = () => hidden?.promise
   // Returning to the foreground can start a draw in the very same clock update.
   const yieldToDisplay = (): Promise<void> | undefined => {
-    if (closed || clock.ended) return
+    if (closed) throw new Error('Closed')
+    if (clock.ended) return
     return (hidden ?? urgent)?.promise.then(yieldToDisplay)
   }
   const devices = new Set<Gpu>()
@@ -366,6 +367,20 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     p.revision = clock.revision
     changed = true
   }
+  let displayOffer: { gpu: Gpu, plan: Plan, expires: number, timer: ReturnType<typeof setTimeout> } | undefined
+  const releaseOffer = (take?: Plan) => {
+    if (!displayOffer) return
+    const { gpu, plan, expires, timer } = displayOffer
+    displayOffer = undefined
+    clearTimeout(timer)
+    if (take === plan && performance.now() < expires && !gpu.uncaptured.length) return gpu
+    retire(gpu)
+  }
+  let retiring: { device: GPUDevice, start: number, end: number } | undefined
+  const finishRetirement = () => {
+    retiring?.device.destroy()
+    retiring = undefined
+  }
   const dispose = () => {
     closed = true
     dropProbe()
@@ -376,7 +391,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     analyst?.pause()
     current?.source.close()
     painter?.destroy()
+    releaseOffer()
+    finishRetirement()
     for (const g of devices) g.device.destroy()
+    devices.clear()
   }
   const fail = (error: unknown, final?: true) => {
     if (closed) return
@@ -385,6 +403,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     post({ type: 'original', reason, ...(final && { final }) })
   }
   const device = async () => {
+    releaseOffer()
+    finishRetirement()
     const g = await open(tapPower())
     if (tapOn()) tapStage('adapter', { asked: tapPower(), info: g.info, features: g.features, timestamps: g.timestamps, limits: g.limits })
     if (closed) { g.device.destroy(); throw new Error('Closed') }
@@ -465,6 +485,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       previous = p
     }
   }
+  const upcoming = (base: number, lead: number) => plans.find((p) => p.selected && p.sent !== clock.epoch &&
+    p.first >= base && p.end > clock.time && p.start < clock.time + lead)
   const render = task(async (s) => {
     const { time, epoch, rate, mode, revision } = clock
     const base = firstReadable(s)
@@ -475,10 +497,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     const away = clock.background || clock.ended
     const large = largePicture(displaySize(s.track.config))
     const prepare = clock.paused && large
-    const next = (clock.playing || prepare) && !away && mode !== 'original'
-      ? plans.find((x) => x.selected && x.sent !== epoch && x.first >= base && x.end > time && x.start < time + lead)
-      : undefined
-    const plan = next && (clock.playing || next.start >= time) ? next : undefined
+    const next = (clock.playing || prepare || displayOffer) && !away && mode !== 'original' ? upcoming(base, lead) : undefined
+    if (displayOffer && displayOffer.plan !== next) releaseOffer()
+    const plan = next && (clock.playing || (prepare && next.start >= time)) ? next : undefined
     if (current && (current.epoch !== epoch || current.plan !== plan)) {
       const before = current.plan
       const unsent = current.prepared?.[0]?.start ?? (before.selected && intervalOf(s, current.k, before.selected.step)?.from) ?? Infinity
@@ -551,7 +572,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         painter = undefined
       }
       if (!painter) {
-        display ??= await device()
+        display ??= releaseOffer(plan) ?? await device()
         if (closed) return
         const size = displaySize(s.track.config)
         void compileCells(display.device, sourceSize(s.track.config), size, s.track.depth).catch(() => { /* The reader tries again on demand. */ })
@@ -693,6 +714,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     urgent = undefined
   })
   const finishScan = async () => {
+    const epoch = clock.epoch
     // Device and pipeline setup may have finished after the video ended.
     // A replay still needs the first group, including the choice of reader.
     scanned = next > 0
@@ -700,8 +722,29 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     ahead = undefined
     await analyst?.destroy()
     analyst = undefined
-    retire(scanning)
+    const gpu = scanning
     scanning = undefined
+    if (!closed && gpu && scanned && stream && epoch === clock.epoch && !clock.ended && !clock.background && clock.mode !== 'original') {
+      // A display request owns its slot before its await assigns display.
+      if (clock.paused && !display && !urgent && !gpu.uncaptured.length && !largePicture(displaySize(stream.track.config))) {
+        const plan = upcoming(firstReadable(stream), displayLead(clock.rate, stream.track))
+        if (plan) {
+          const ttl = 1000 * displayLead(1, stream.track)
+          displayOffer = { gpu, plan, expires: performance.now() + ttl, timer: setTimeout(() => releaseOffer(), ttl) }
+        }
+      }
+      // The page can still be displaying the pan after its last drawing
+      // has been queued. Use its media interval, not the worker's cursor.
+      if (clock.playing && display) {
+        const pan = plans.find(p => !p.piece && p.start <= clock.time && clock.time < p.end &&
+          (p.sent === epoch || (p === current?.plan && current.epoch === epoch)))
+        if (pan && pan.end - clock.time <= 5 * clock.rate) {
+          devices.delete(gpu)
+          retiring = { device: gpu.device, start: pan.start, end: pan.end }
+        }
+      }
+    }
+    if (gpu && !displayOffer && !retiring) retire(gpu)
     if (!scanned && stream) {
       stream.planes = undefined
       displayDecoder = undefined
@@ -1008,6 +1051,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           plans.some((p) => p.missed || (p.deferred && independentLimit(message.mode) !== undefined)))
         // The scan may already be waiting for more video, with nothing else to wake it during the pause.
         const pausing = !!analyst && !!message.paused && !clock.paused
+        if (displayOffer && (message.epoch !== clock.epoch || message.ended || message.background ||
+          message.mode === 'original' || (!message.playing && !message.paused))) releaseOffer()
+        if (retiring && (message.time < retiring.start || message.time >= retiring.end ||
+          message.epoch !== clock.epoch || !message.playing || message.ended || message.background ||
+          message.mode === 'original' || message.rate !== clock.rate)) finishRetirement()
         clock = message
         clockAt = performance.now()
         if (clock.background || clock.ended) dropProbe()

@@ -6,13 +6,14 @@ import type { Submitter } from '../../src/submit.ts'
 import { storage } from '../../src/device.ts'
 import { pacer } from '../../src/pace.ts'
 import { IDENTITY_MATRIX, translation } from '../../src/seeds/host.ts'
-import { seedsOn } from '../../src/seeds/index.ts'
+import { samplePositions, seedsOn } from '../../src/seeds/index.ts'
 import { submitter, tally } from '../../src/submit.ts'
 import { recorder } from '../render/recorder.ts'
 
 it.for([false, true])('shares ranges and keeps only final cells through a pruning retry (keep %s)', async (keep) => {
   const { g, calls, made } = recorder()
-  const engine = await seedsOn(g)
+  const positions = samplePositions(g.device)
+  const engine = await seedsOn(g, positions)
   const frames = [storage(g.device, 16), storage(g.device, 16)]
   const before = made.length
   let pass = 0
@@ -33,6 +34,10 @@ it.for([false, true])('shares ranges and keeps only final cells through a prunin
   expect(result[0]).toHaveLength(2)
   // Three candidates reached the last cover. Pruning can only reduce that count.
   expect(cells?.[0]?.size).toBe(keep ? 3 * 32400 * 4 : undefined)
+  engine.destroy()
+  expect(made.filter((b) => !b.destroyed)).toHaveLength(keep ? 4 : 3)
+  expect(made[0]!.destroyed).toBe(false)
+  positions.destroy()
   cells?.[0]?.destroy()
 
   const names = new Map<string, string>()

@@ -212,5 +212,11 @@ export const alignOn = async (device: GPUDevice) => {
     for (const b of made.splice(0)) b.destroy()
   }
 
-  return { everywhere, chosen, union, lists, loadJobs, storeJobs, release }
+  /** Retire the alignment workspace after the last batch. */
+  const destroy = () => {
+    release()
+    partial.destroy()
+    none.destroy()
+  }
+  return { everywhere, chosen, union, lists, loadJobs, storeJobs, release, destroy }
 }

@@ -50,6 +50,9 @@ it('makes the lists of the still test only for a run that tests stillness, and o
   expect((await s.run(frames)).verdict).toBe('still')
   expect(lists()).toHaveLength(2)
   expect(lists().some((m) => m.destroyed)).toBe(false)
+  await s.destroy()
+  expect(made.filter((m) => !m.destroyed)).toHaveLength(frames.length)
+  for (const frame of frames) frame.destroy()
 })
 
 // Pairs four pictures apart over a shot of 120. The first 20 are at rest, so 80 of its 119 steps are.
@@ -136,8 +139,8 @@ it('shares only the fixed thresholds across successive shots and binds the full 
   expect(stale).toEqual([])
 })
 
-it('keeps one identity grid when motion search starts and isolates a diagnostic threshold', async () => {
-  const { g, made, stale } = recorder()
+it.for([false, true])('keeps one identity grid when motion search starts and isolates a diagnostic threshold, timestamps %s', async (timestamps) => {
+  const { g, made, stale } = recorder({ timestamps, rate: () => 1 })
   const { device } = g
   const create = device.createBuffer.bind(device)
   using writes = vi.spyOn(device.queue, 'writeBuffer')
@@ -157,5 +160,64 @@ it('keeps one identity grid when motion search starts and isolates a diagnostic 
     new DataView(data).getFloat32(0, true) === Math.fround(0.123))
   expect(diagnostic).toHaveLength(1)
   expect(made.find(b => b.id === (diagnostic[0]![0] as GPUBuffer & { id: number }).id)?.destroyed).toBe(true)
+  expect(made.filter((b) => !b.destroyed && b.bytes > 20_000_000)).toHaveLength(2)
+  await scan.destroy()
+  expect(made.filter((b) => !b.destroyed)).toEqual(made.slice(0, frames.length))
+  for (const frame of frames) frame.destroy()
   expect(stale).toEqual([])
+})
+
+it('waits for a search whose first submission callback asks the scout to close', async () => {
+  const { g, made, stale } = recorder()
+  const frames = Array.from({ length: 6 }, () => storage(g.device, 16))
+  const pause = Promise.withResolvers<void>()
+  let closing: Promise<void> | undefined
+  const scan = await scout(g, undefined, () => {
+    if (closing) return
+    closing = scan.destroy()
+    return pause.promise
+  }, true)
+  const running = scan.run(frames, undefined, { deferStill: true })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  try {
+    expect(closing).toBeDefined()
+    expect(made.some(b => b.destroyed)).toBe(false)
+  } finally {
+    pause.resolve()
+    await running
+    await closing
+    for (const frame of frames) frame.destroy()
+  }
+  expect(stale).toEqual([])
+  expect(made.every(b => b.destroyed)).toBe(true)
+})
+
+it.for([false, true])('finishes the active scout before releasing its own buffers, interrupted %s', async (interrupted) => {
+  const { g, made, stale } = recorder()
+  const frames = Array.from({ length: 5 }, () => storage(g.device, 16))
+  const next = await scout(g, undefined, undefined, true)
+  const before = made.length
+  const pause = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const scan = await scout(g, undefined, () => { entered.resolve(); return pause.promise }, true)
+  const running = scan.run(frames, undefined, { deferStill: true })
+  await entered.promise
+  const closed = scan.destroy()
+  expect(scan.destroy()).toBe(closed)
+  await expect(scan.run(frames)).rejects.toThrow('Closed scout')
+  expect(made.slice(before).some((b) => b.destroyed)).toBe(false)
+  if (interrupted) {
+    pause.reject(new Error('interrupted'))
+    await expect(running).rejects.toThrow('interrupted')
+  } else {
+    pause.resolve()
+    expect((await running).bound?.source).toBe('free')
+  }
+  await closed
+  expect(made.slice(before).every((b) => b.destroyed)).toBe(true)
+  expect((await next.run(frames, undefined, { deferStill: true })).bound?.source).toBe('free')
+  await next.destroy()
+  expect(made.filter((b) => !b.destroyed)).toEqual(made.slice(0, frames.length))
+  expect(stale).toEqual([])
+  for (const frame of frames) frame.destroy()
 })

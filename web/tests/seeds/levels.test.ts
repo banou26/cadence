@@ -149,6 +149,19 @@ it('uses two large buffers for all cross powers, window surfaces and zoom maps',
   expect(large.every((b) => !b.destroyed)).toBe(true)
 })
 
+it('reuses and releases the diagnostic line indices without taking the caller’s data', async () => {
+  const { g, made } = recorder()
+  const t = await transformOn(g.device)
+  const data = storage(g.device, 4 * 960 * 16)
+  const before = made.length
+  encode(g, t.lines(960, 2, data, false), t.lines(960, 2, data, true), t.lines(480, 4, data, false))
+  expect(made.slice(before).filter(b => b.bytes === 64 || b.bytes === 128).map(b => b.bytes)).toEqual([64, 128])
+  t.destroy()
+  expect(made.filter(b => !b.destroyed)).toHaveLength(1)
+  data.destroy()
+  expect(made.every(b => b.destroyed)).toBe(true)
+})
+
 it('uses only two frames of scratch storage for neighbouring, disjoint and reversed pairs', async () => {
   const { g, made } = recorder()
   const engine = await seedsOn(g)

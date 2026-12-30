@@ -224,6 +224,6 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
    * pieces may hold, so that a fast device gets few large dispatches and a slow one small ones. */
   const fits = (name: string) => pace.size(name, Number.MAX_SAFE_INTEGER)
 
-  return { group, fixed, readBack, settle, submit, fits, series }
+  return { group, fixed, readBack, settle, submit, fits, series, destroy: stamp?.destroy }
 }
 export type Submitter = ReturnType<typeof submitter>

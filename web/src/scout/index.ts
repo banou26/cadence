@@ -79,7 +79,6 @@ export const scoutPipes = (device: GPUDevice) => {
  * With deferStill, wait for a request for the luma still test before compiling its pipelines. */
 export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit, deferStill = false) => {
   const { device } = g
-  const sub = submitter(g, pace, before)
   const make = (code: string, entry: string) => pipeline(device, entry, arithmetic + '\n' + code, {}, entry)
   const stillPipes = () => allOf({
     samples: make(intervalWgsl + '\n' + stillWgsl, 'samples'),
@@ -88,6 +87,7 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit,
     choose: make(selectWgsl, 'choose'),
   })
   const [still, identity] = await Promise.all([deferStill ? undefined : stillPipes(), scoutPipes(device)])
+  const sub = submitter(g, pace, before)
   const pipes = { still, ...identity }
   const xs = samplePositions(device)
   const stillTest = (programs: Awaited<ReturnType<typeof stillPipes>>) => ({
@@ -116,6 +116,8 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit,
     if (n > LONGEST) return { ...base, verdict: 'passed' }
     const test = options.deferStill ? undefined : (pipes.still ??= await stillPipes())
     const t0 = performance.now()
+    const made: GPUBuffer[] = []
+    let found: Found | undefined
     return scoped(device, 'scout', async () => {
       const still = test && (saved ??= stillTest(test))
       const stillPairs = still ? linspaceLong(n - 2, 8) : []
@@ -128,7 +130,7 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit,
         ints.forEach((v, i) => data.setUint32(4 * (values.length + i), v, true))
         return uniform(device, new Uint8Array(data.buffer))
       }
-      const made: GPUBuffer[] = [m4s]
+      made.push(m4s)
       const keep = (b: GPUBuffer) => (made.push(b), b)
 
       // phase 1: the still test's eight 30th percentiles, and m4 of every threshold pick
@@ -196,10 +198,10 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit,
       let mean = 0
       for (const c of bCounts) mean += share(c, POINTS)
       mean /= Math.max(1, linked)
-      for (const b of made) b.destroy()
+      for (const b of made.splice(0)) b.destroy()
       let verdict: Verdict = isStill ? 'still' : ended(m4, mean) ? 'bound' : 'goes on'
       if (tapOn()) tapStage('scout', { n, verdict, picks, m4, free, tauS, still: stillCounts, bound: bound ? { tau: bound.tau, stride: bound.stride, counts: bCounts, mean, fails: failCounts } : null })
-      let found: Found | undefined, searchMs: number | undefined
+      let searchMs: number | undefined
       if (verdict === 'goes on' && options.seeds) {
         seeds ??= await seedsOn(g, xs)
         const began = performance.now()
@@ -228,6 +230,10 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit,
         longestGpu: settled.longestGpu,
         longestJob: settled.longestJob,
       }
+    }).catch((error: unknown) => {
+      for (const b of made) b.destroy()
+      for (const cell of found?.cells ?? []) cell?.destroy()
+      throw error
     })
   }
 
@@ -255,5 +261,26 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit,
     }
   })
 
-  return { run, reading, identity: IDENTITY }
+  const pending = new Set<Promise<unknown>>()
+  let closing: Promise<void> | undefined
+  const track = <A extends unknown[], T>(operation: (...args: A) => Promise<T>) => (...args: A) => {
+    if (closing) return Promise.reject<T>(new Error('Closed scout.'))
+    const result = operation(...args)
+    pending.add(result)
+    const done = () => { pending.delete(result) }
+    void result.then(done, done)
+    return result
+  }
+  /** Let active reads finish and release this scout's storage without closing its device. */
+  const destroy = () => closing ??= Promise.resolve().then(async () => {
+    // A submission callback can request closure before its call returns the promise to track.
+    await Promise.allSettled(pending)
+    seeds?.destroy()
+    xs.destroy()
+    pickSettings?.destroy()
+    boundSettings?.destroy()
+    if (saved) for (const b of [saved.keys, saved.hist, saved.state, ...saved.rounds]) b.destroy()
+    await sub.destroy?.()
+  })
+  return { run: track(run), reading: track(reading), identity: IDENTITY, destroy }
 }

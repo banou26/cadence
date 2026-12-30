@@ -16926,3 +16926,69 @@ Across 204 damaged input trials the second and third modules agreed
 on errors, 935 returned pictures and 816 pictures on clean restarts.
 The test module checks 4868 predictions and 25 reasons to use the
 original path per seed. The 4096-case module fails the count check.
+
+## Finishing a scan during playback, 30 December 2026
+
+The first candidate 85e73c76 passed the desktop player group
+with three scenes retried at half speed. Another comparison at
+normal speed ran four clips four times each. On a busy RTX 5090
+desktop there was one late start with alpha.29 and three interrupted
+pans with the candidate. In a second run the counts were zero and
+four misses. An interruption with pictures arriving on time can
+follow a player reset. Two traces showed the queue emptied when the
+clock stopped playing. A separate gap of 712.6 ms between page
+refreshes overlapped a 717.9 ms display wait after the last scan.
+
+Compared disposal timing on the same candidate with the earlier
+paused colour sample from 7447f7e3. Logged the page's refresh times,
+video events, GPU device requests, disposal and worker posts
+in separate bounded arrays. The test collected the timing records
+only after playback. Tested a twelve-second diagnostic
+delay and a separate handoff to the next display if it was still
+unopened. At other times that handoff variant released the device
+immediately. All cases ran at normal speed.
+
+Across 108 desktop plays in two balanced runs, counted refresh gaps
+over 150 ms starting from 16 ms before to 100 ms after the last
+scan finished. Ten occurred in the 60 immediate releases, none in
+the 36 delayed releases or 12 handoffs. In the two active pans
+most affected, four of 36 immediate releases had interruptions
+and all 18 delayed plays were continuous. Two other interruptions
+on the stepped pan came much later. All 18 M6 controls passed.
+The diagnostic delay exceeded the remaining pan. In the worker,
+wait only for the last five seconds of a whole pan already playing,
+including its final queued pictures. Earlier completion or a player
+interruption can free everything immediately.
+
+The paused handoff also avoids a new device. Median time from play
+until display setup on a pan after a blank lead fell from 276 ms
+to 157 ms on desktop. Colour confirmation still determined the
+first post, 563 and 560 ms respectively. On 6b50e203 the scanner
+still owned 135 or 136 requested buffers when it gave up the
+device. In a four-scene instrumented M6 comparison the new cleanup
+released all of them, about 48.25 MiB before handing off or waiting.
+This counts explicit releases. The driver determines when their
+physical memory is reclaimed.
+
+## Other measured options, 30 December 2026
+
+Preparing motion votes with whole-buffer bindings and a separate
+translation case on three fixed grids reduced CPU instructions
+by 9.12% over 7447f7e3 in a four-search replay of 48 scenes on
+Ryzen AI 9 HX 370. On the 13842910 worker, M6 chain and track
+times rose 0.10% and 0.76% across 36 buffered pairs, with the
+same 13428 picture checks. Kept the original binding path.
+
+Packing opposite frequencies before the last reversal transform
+reduced explicit source reads. No layout consistently beat the
+unchanged control across M6 and Radeon 890M. Each matched 709632
+words over twelve controlled inputs. Kept the existing transforms.
+
+In a stationary comparison, a native identity sample can often
+use the integer three by three range with a rounding margin.
+The most promising version saved 4.89% of translated lighting
+time on M6 and 3.92% on RTX 5090 versus 6b50e203. The larger
+1080p AVC runs had 48 pairs on M6 and 96 on the desktop, including
+the desktop repeat in reverse order. Whole analysis took 0.12%
+less time on M6 and 1.09% more on desktop. All 17904 and 35808
+picture checks matched. Kept the full range.

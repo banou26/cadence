@@ -624,5 +624,16 @@ export const seedsOn = async (g: Gpu, samples?: GPUBuffer) => {
     return { noise: nz, stride, pairs, allows, searched, cells }
   }
 
-  return { run, seedsFor, noise, bounds, pairsPasses }
+  /** Release the search workspace after its last run. Supplied positions and returned cells stay with the caller. */
+  const destroy = () => {
+    t.destroy()
+    al.destroy()
+    if (!samples) xs.destroy()
+    for (const b of [dummy, keys, hist, ...rounds]) b.destroy()
+    for (const level of work) {
+      level.half.destroy()
+      level.quarter.destroy()
+    }
+  }
+  return { run, seedsFor, noise, bounds, pairsPasses, destroy }
 }

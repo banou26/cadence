@@ -3800,8 +3800,26 @@ packet origin by the number of packets omitted at the start. Keep all public
 picture numbers and the reader's original window. Use an existing verified
 shot first. Long-shot sections keep the sliding reader. Closing the display
 reader interrupts outstanding waits and terminates its worker.
-The last scan releases its device and decoders while the player can still show or revisit checked shots
-in the remaining window.
+On the last scan, let active scout calls and their timestamp mappings
+finish. Release the scout's private sampling, transform and alignment
+buffers before releasing the open shot, decoder and cut detector.
+The caller still owns the source frames and any returned cell grids.
+Keep the remaining checked shots available for display and replay.
+Release the scan device too, with these limits on a brief delay.
+During a visible pause through 1080p, an approved pan within display
+range can use that device if no display is open or opening and no
+GPU errors were recorded. Reserve it only for the same pan and clock
+epoch, for less than three seconds. Check its age and errors again
+when claiming it, even if the expiry callback was delayed.
+Take it only at display startup and cancel the expiry before use.
+If a separate display is drawing a whole pan with at most five seconds
+left at the current rate, retire the scan device from the session and
+wait for the media clock to leave that pan before destroying it.
+The page can still have pictures waiting after the last draw.
+Never carry the wait over a section, pause or rate change.
+End the wait on interruption, shutdown or another device request.
+Closing the worker also cancels a scan blocked on a hidden tab
+or a pending draw. A cancelled wait cannot submit to a closed device.
 
 When the page is hidden or the video is in native picture-in-picture, the scanner accepts incoming
 compressed data but waits before further work. On return, give any draw started by that same

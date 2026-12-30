@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vite-plus/test'
 import { AHEAD, cutScan, cutsOn } from '../../src/analyse/cuts-gpu.ts'
 import { storage } from '../../src/device.ts'
 import * as scouting from '../../src/scout/index.ts'
-import { frameReader, I420_BYTES } from '../../src/source/decode.ts'
+import { frameReader, I420_BYTES, readerLife } from '../../src/source/decode.ts'
 import { repairOf, UNIT } from '../../src/source/host.ts'
 import { measureOn, recheck } from '../../src/stream/measure.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
@@ -29,6 +29,249 @@ it('omits the RGBA table for native scans and rejects other inputs before taking
   expect(table()).toBe(true)
   general.destroy()
   writes.mockRestore()
+})
+
+it.for([1, 3, AHEAD])('maps the submitted prefix of a native cut batch once (%i frames)', async count => {
+  const { g, made, calls, stale } = recorder()
+  const scan = await cutsOn(g, false, 'planes')
+  const create = g.device.createBuffer.bind(g.device)
+  const words = 624 + 456 + 148 * 15
+  using _create = vi.spyOn(g.device, 'createBuffer').mockImplementation(d => {
+    const b = create(d)
+    if (d.usage & GPUBufferUsage.MAP_READ) {
+      const read = b.getMappedRange.bind(b)
+      b.getMappedRange = () => {
+        const raw = read()
+        const data = new Uint32Array(raw)
+        for (let i = 0; i < count; i++) {
+          data[i * words] = i + 1
+          data[(i + 1) * words - 1] = 0x80000000 + i
+          data[i * words + 624] = 148
+        }
+        return raw
+      }
+    }
+    return b
+  })
+  try {
+    const { end } = scan.frameGroup(AHEAD)!
+    const answers = []
+    for (let i = 0; i < count; i++) {
+      scan.send(i, { kind: 'planes', encode: () => {} })
+      answers.push(scan.ops.frame(i).then(mask => [mask[0], scan.last.measured?.ok.at(-1)]))
+      expect(scan.stats.submits).toBe(i + 1)
+    }
+    const maps = () => calls.filter(s => s.startsWith('mapAsync '))
+    expect(maps()).toHaveLength(count === AHEAD ? 1 : 0)
+    end()
+    end()
+    const result = await Promise.all(answers)
+    expect(result.map(r => r[0])).toEqual(Array.from({ length: count }, (_, i) => i + 1))
+    if (count > 1) expect(result.at(-1)?.[1]).toBe(0x80000000 + count - 1)
+    expect(maps()).toHaveLength(1)
+    expect(scan.stats.reads).toBe(1)
+    const copies = calls.filter(s => s.startsWith('copyBufferToBuffer '))
+    for (let i = 0; i < count; i++) {
+      const first = i * words * 4
+      expect(copies.slice(3 * i, 3 * i + 3).map(s => s.split(' ').slice(-2).map(Number))).toEqual([
+        [first, 624 * 4], [first + 624 * 4, 456 * 4], [first + (624 + 456) * 4, 148 * 15 * 4],
+      ])
+    }
+    expect(stale).toEqual([])
+  } finally { scan.destroy() }
+  expect(made.filter(b => !b.destroyed)).toEqual([])
+})
+
+it.for(['throw', 'reject', 'range'])('rejects every cut verdict when a shared mapping fails at %s', async where => {
+  const { g, made } = recorder()
+  const scan = await cutScan(g, false, undefined, 'planes', true)
+  const create = g.device.createBuffer.bind(g.device)
+  const error = new Error('lost frame batch')
+  const fail = (): never => { throw error }
+  using _create = vi.spyOn(g.device, 'createBuffer').mockImplementation(d => {
+    const b = create(d)
+    if (d.usage & GPUBufferUsage.MAP_READ) {
+      if (where === 'range') b.getMappedRange = fail
+      else b.mapAsync = where === 'throw' ? fail : () => Promise.reject(error)
+    }
+    return b
+  })
+  try {
+    const { end } = scan.frameGroup(AHEAD)!
+    const pending = Promise.allSettled(Array.from({ length: AHEAD }, () => scan.push({ kind: 'planes', encode: () => {} })))
+    end()
+    await scan.idle()
+    expect(scan.waiting()).toBe(0)
+    expect(await pending).toEqual(Array(AHEAD).fill({ status: 'rejected', reason: error }))
+  } finally { scan.destroy() }
+  expect(made.filter(b => !b.destroyed)).toEqual([])
+  const raw = await cutsOn(g, false, 'planes')
+  try {
+    const { end } = raw.frameGroup(AHEAD)!
+    const rows = Array.from({ length: AHEAD }, (_, n) => {
+      raw.send(n, { kind: 'planes', encode: () => {} })
+      return raw.ops.frame(n)
+    })
+    end()
+    const settled = vi.fn()
+    void Promise.allSettled(rows).then(settled)
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(Array(AHEAD).fill({ status: 'rejected', reason: error })))
+  } finally { raw.destroy() }
+  expect(made.filter(b => !b.destroyed)).toEqual([])
+})
+
+it('discards an unfinished standalone cut group without requesting a map', async () => {
+  const { g, calls, made } = recorder()
+  const raw = await cutsOn(g, false, 'planes')
+  raw.frameGroup(AHEAD)
+  raw.send(0, { kind: 'planes', encode: () => {} })
+  const pending = Promise.allSettled([raw.ops.frame(0)])
+  raw.destroy()
+  expect(await pending).toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }])
+  expect(calls.some(s => s.startsWith('mapAsync '))).toBe(false)
+  expect(made.filter(b => !b.destroyed)).toEqual([])
+})
+
+it.for(['discard', 'refuse', 'mapping', 'queue done'])('settles an interrupted cut batch without waiting on unrelated GPU work (%s)', async how => {
+  const { g, made } = recorder()
+  const read = Promise.withResolvers<void>()
+  const queue = Promise.withResolvers<void>()
+  const entered = vi.fn(), mapped = vi.fn(() => read.promise), accessed = vi.fn()
+  using fence = vi.spyOn(g.device.queue, 'onSubmittedWorkDone').mockImplementation(() => queue.promise)
+  const create = g.device.createBuffer.bind(g.device)
+  using _create = vi.spyOn(g.device, 'createBuffer').mockImplementation(d => {
+    const b = create(d)
+    if (d.usage & GPUBufferUsage.MAP_READ) {
+      b.mapAsync = mapped
+      const data = b.getMappedRange.bind(b)
+      b.getMappedRange = () => { accessed(); return data() }
+    }
+    return b
+  })
+  const stream = windowOf({
+    id: 1, timescale: 90000, config: { codec: 'avc1.640028', codedWidth: 128, codedHeight: 96 },
+    defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4,
+  }, 0)
+  append(stream, Array.from({ length: AHEAD + 1 }, (_, i) => ({ time: i / 24, key: i === 0 || i === AHEAD, data: Uint8Array.of(i) })))
+  stream.planes = () => {
+    const { untilClosed, abort } = readerLife()
+    return {
+      close: abort, untilClosed,
+      range: async (first, last, take) => {
+        const full = how === 'mapping' || how === 'queue done'
+        for (let n = first; n <= (full ? last : first); n++) {
+          await take(n, new Uint8Array(128 * 96 * 3 / 2), [0, 0, 0], { native: true, matrix: 'bt709', format: 'I420' })
+        }
+        entered()
+        if (how === 'discard') await untilClosed(queue.promise)
+        return { verdict: full ? 'frames' : 'refused', passes: 1, failed: full ? [] : [1], rejected: [], flushed: [] }
+      },
+    }
+  }
+  const scanner = await measureOn(g, stream, {
+    active: () => true, yield: () => undefined, decision: vi.fn(),
+    head: () => ({ time: 0, playing: false, epoch: 1, mode: 'auto', rate: 1 }),
+  })
+  const result = Promise.allSettled([scanner.scan(stream.groups[0]!)])
+  let retiring: Promise<void> | undefined
+  try {
+    await vi.waitFor(() => expect(entered).toHaveBeenCalledOnce())
+    if (how !== 'discard') {
+      expect(fence).toHaveBeenCalled()
+      expect(mapped).toHaveBeenCalledOnce()
+    }
+    if (how === 'queue done') {
+      queue.resolve()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+    const failed = vi.fn()
+    void result.then(([outcome]) => failed(outcome!.status))
+    scanner.pause('dispose')
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledWith('rejected'))
+    const done = vi.fn()
+    retiring = scanner.destroy().then(done)
+    if (how === 'discard') expect(mapped).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(done).toHaveBeenCalledOnce())
+    expect(made.filter(b => !b.destroyed)).toEqual([])
+  } finally {
+    queue.resolve()
+    if (how === 'queue done') read.resolve()
+    else read.reject(new Error('late device reply'))
+    await Promise.allSettled([read.promise, result])
+    await (retiring ?? scanner.destroy())
+  }
+  expect(accessed).not.toHaveBeenCalled()
+})
+
+it('maps one decision buffer per live decode batch including the short tail', async () => {
+  const { g, made, calls, stale } = recorder({ timestamps: true, rate: () => 100 })
+  const create = g.device.createBuffer.bind(g.device)
+  const words = 624 + 456 + 148 * 15
+  const sizes: number[] = []
+  using _create = vi.spyOn(g.device, 'createBuffer').mockImplementation(d => {
+    const b = create(d)
+    if ((d.usage & GPUBufferUsage.MAP_READ) && d.size % (words * 4) === 0) {
+      sizes.push(d.size / (words * 4))
+      const read = b.getMappedRange.bind(b)
+      b.getMappedRange = () => {
+        const raw = read()
+        const u = new Uint32Array(raw)
+        for (let i = 624; i < u.length; i += words) u[i] = 1
+        return raw
+      }
+    }
+    return b
+  })
+  const count = 2 * AHEAD + 2
+  const source = windowOf({
+    id: 1, timescale: 90000, config: { codec: 'avc1.640028', codedWidth: 128, codedHeight: 96 },
+    defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4,
+  }, 0)
+  const bytes = 128 * 96 * 3 / 2
+  const frames = planeWindow(bytes)
+  for (let i = 0; i < count; i++) frames.put(i, new Uint8Array(bytes).fill(i))
+  source.planes = frames.take(0, count - 1)!.pictures(0)
+  append(source, Array.from({ length: count + 1 }, (_, i) => ({ time: i / 24, key: i === 0 || i === count, data: Uint8Array.of(i) })))
+  const seen: number[] = []
+  const scanner = await measureOn(g, source, {
+    active: () => true, yield: () => undefined, decision: vi.fn(), sample: (_, data) => { seen.push(data[0]!) },
+    head: () => ({ time: 0, playing: false, epoch: 1, mode: 'auto', rate: 1 }),
+  })
+  calls.length = 0
+  try {
+    await scanner.scan(source.groups[0]!)
+    expect(seen).toEqual(Array.from({ length: count }, (_, n) => n))
+    expect(sizes).toEqual([AHEAD, AHEAD, 2])
+    expect(calls.filter(s => s.startsWith('mapAsync '))).toHaveLength(3)
+    expect(calls.filter(s => s.startsWith('submit '))).toHaveLength(count)
+    expect(stale).toEqual([])
+  } finally { await scanner.destroy() }
+  expect(made.filter(b => !b.destroyed)).toEqual([])
+})
+
+it('keeps submitted results when a later cut writer fails and the batch closes early', async () => {
+  const { g, made, calls } = recorder()
+  const scan = await cutScan(g, false, undefined, 'planes', true)
+  const input = { kind: 'planes', encode: () => {} } as const
+  try {
+    expect(() => scan.frameGroup(AHEAD + 1)).toThrow(/batch/)
+    const { end } = scan.frameGroup(AHEAD)!
+    const first = scan.push(input)
+    expect(() => scan.frameGroup(2)).toThrow(/batch/)
+    expect(() => scan.push({ kind: 'planes', encode() { throw new Error('upload refused') } })).toThrow(/upload refused/)
+    end()
+    await expect(first).resolves.toMatchObject({ n: 0 })
+    scan.restart(31)
+    const { end: next } = scan.frameGroup(AHEAD)!
+    end()
+    const later = scan.push(input)
+    expect(calls.filter(s => s.startsWith('mapAsync '))).toHaveLength(1)
+    await scan.idle()
+    next()
+    await expect(later).resolves.toMatchObject({ n: 31 })
+    expect(scan.stats.reads).toBe(2)
+  } finally { scan.destroy() }
+  expect(made.filter(b => !b.destroyed)).toEqual([])
 })
 
 it('observes every failed read even if an earlier failure stops ordered judgment', async () => {

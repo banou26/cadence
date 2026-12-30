@@ -25,6 +25,8 @@ export type Options = ReadOptions & {
   /** Submit this frame through the cut detector synchronously. A cut read
    * makes half precision luma and never materializes the full RGB picture. */
   onCut?: (n: number, encode: CutWriter, kind: Kind) => void
+  /** Group consecutive cut results. End on a short decode, cancel on a failed read. */
+  groupCuts?: (count: number, signal?: AbortSignal) => { end: () => void, cancel: (reason: unknown) => void } | undefined
   /** Unused full precision luma buffers on this device. A linking read takes ownership
    * of each buffer it removes and overwrites every pixel before handing it on. */
   spareLuma32?: GPUBuffer[]
@@ -177,6 +179,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
       since = performance.now()
     }
     let read
+    const group = onCut && options.groupCuts?.(last - first + 1, signal)
     try {
       read = await reader.range(first, last, async (n, bytes, row, kind, slot) => {
         signal?.throwIfAborted()
@@ -229,12 +232,14 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
         t.luma += performance.now() - start
         options.onCard?.(n, pixels, kind)
       }, t)
+      group?.end()
       if (!queued || read.verdict !== 'frames') {
         const l0 = performance.now()
         await reader.untilClosed(onSubmittedWorkDone(device.queue))
         t.luma += performance.now() - l0
       } else if (upload && displayDue()) await displayTurn()
     } catch (error) {
+      group?.cancel(error)
       drop()
       throw error
     }

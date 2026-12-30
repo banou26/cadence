@@ -2018,6 +2018,16 @@ of the batch. The native cut detector needs neither RGBA input program
 nor its conversion table. Keep the motion and zoom programs available.
 
 A live cut scan reads the decision without collecting GPU timestamps.
+Submit each verified picture before the next upload. In a native
+decode batch of up to six pictures, copy each frame's measurements
+to its own range in a shared read buffer. Map it once after the last
+submission. If a reader refuses a range, map the verified prefix
+before waiting for the queue. On failure or disposal cancel the
+pending reads, releasing the buffer without waiting for a mapping
+or starting one for a discarded prefix. Each verdict receives only
+its own bytes, in source order. A failed mapping rejects every
+outstanding read in the batch. Keep separate mappings for timed
+and diagnostic scans and for additional questions about a cut.
 Release the temporary cut read buffer on a synchronous encoding,
 submission or mapping failure. A failed submission cannot take a frame slot.
 Observe each submitted read and verdict immediately, including reads

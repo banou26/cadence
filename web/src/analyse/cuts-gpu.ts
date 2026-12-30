@@ -219,6 +219,58 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes', hold?: ()
     run(pass, pipes.blockScores, paramsOf(a, b, m), Math.ceil(BLOCKS / 64), MOST)
   }
 
+  const frameBytes = (INFO + OFFER + MOST * 15) * 4
+  const usage = GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+  type Answer = PromiseWithResolvers<ArrayBuffer>
+  let batch: { buffer: GPUBuffer, count: number, answers: Answer[], end: () => void, cancel: (error: unknown) => void } | undefined
+
+  /** Keep one submission per input. The last submission starts the shared read.
+   * End a shorter group before waiting for the queue. Cancel discarded reads
+   * without starting a new map or relying on a pending one to complete. */
+  const frameGroup = (count: number, signal?: AbortSignal) => {
+    signal?.throwIfAborted()
+    if (batch || closed || !Number.isInteger(count) || count < 1 || count > AHEAD) throw new Error('Unexpected cut batch.')
+    if (!source || clock || debug) return
+    const buffer = device.createBuffer({ size: count * frameBytes, usage })
+    const answers: Answer[] = []
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      if (batch?.buffer === buffer) batch = undefined
+      signal?.removeEventListener('abort', abort)
+      buffer.destroy()
+    }
+    const cancel = (error: unknown) => {
+      for (const answer of answers) answer.reject(error)
+      release()
+    }
+    const abort = () => cancel(signal!.reason)
+    const read = async () => {
+      try {
+        if (!answers.length) return
+        await mapAsync(buffer, device.queue, GPUMapMode.READ)
+        if (released) return
+        const data = buffer.getMappedRange()
+        stats.reads++
+        for (let i = 0; i < answers.length; i++) answers[i]!.resolve(data.slice(i * frameBytes, (i + 1) * frameBytes))
+      } catch (error) {
+        cancel(error)
+      } finally {
+        release()
+      }
+    }
+    const end = () => {
+      if (batch?.buffer !== buffer) return
+      batch = undefined
+      void read()
+    }
+    batch = { count, buffer, answers, end, cancel }
+    signal?.addEventListener('abort', abort, { once: true })
+    return { end, cancel }
+  }
+  const flushFrames = () => batch?.end()
+
   /** One submit made at once (no wait before it: a timestamp slot still being read leaves it untimed); its read-back
    * (or its work done) and its times taken in the background: the answer's promise. */
   const send = (kind: string, encode: (pass: GPUComputePassEncoder, encoder: GPUCommandEncoder) => void, reads: [GPUBuffer, number, number][], slot = clock?.takeNow()): Promise<ArrayBuffer> => {
@@ -230,11 +282,13 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes', hold?: ()
     pass.end()
     slot?.encode(encoder)
     const size = reads.reduce((s, [, , n]) => s + n, 0)
-    const staging = size ? device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : undefined
+    const group = kind === 'frame' ? batch : undefined
+    if (group && size !== frameBytes) throw new Error('Unexpected cut result size.')
+    const staging = group?.buffer ?? (size ? device.createBuffer({ size, usage }) : undefined)
     let times: Promise<[bigint, bigint]> | undefined
     let answer: Promise<ArrayBuffer>
     try {
-      let at = 0
+      let at = group ? group.answers.length * frameBytes : 0
       for (const [b, offset, n] of reads) {
         encoder.copyBufferToBuffer(b, offset, staging!, at, n)
         at += n
@@ -242,7 +296,12 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes', hold?: ()
       device.queue.submit([encoder.finish()])
       stats.submits++
       times = slot?.read()
-      answer = staging
+      if (group) {
+        const result = Promise.withResolvers<ArrayBuffer>()
+        answer = result.promise
+        group.answers.push(result)
+        if (group.answers.length === group.count) group.end()
+      } else answer = staging
         ? mapAsync(staging, device.queue, GPUMapMode.READ).then(() => {
           const data = staging.getMappedRange().slice(0)
           stats.reads++
@@ -250,7 +309,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes', hold?: ()
         }).finally(() => staging.destroy())
         : onSubmittedWorkDone(device.queue).then(() => new ArrayBuffer(0))
     } catch (error) {
-      staging?.destroy()
+      if (!group) staging?.destroy()
       throw error
     }
     return answer.then(async (data) => {
@@ -512,6 +571,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes', hold?: ()
   const destroy = () => {
     if (closed) return
     closed = true
+    batch?.cancel(new DOMException('Closed', 'AbortError'))
     sent.clear()
     groups.clear()
     for (const b of Object.values(buf)) for (const x of Array.isArray(b) ? b : [b]) x?.destroy()
@@ -519,7 +579,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes', hold?: ()
     // A timed standalone scan can close with a query still mapped. The pool waits for it.
     void clock?.destroy()
   }
-  return { ops, give, send: sendFrame, forget, destroy, stats, last, peek, largest }
+  return { ops, give, frameGroup, flushFrames, send: sendFrame, forget, destroy, stats, last, peek, largest }
 }
 
 
@@ -584,8 +644,8 @@ export const cutScan = async (g: Gpu, debug = false, hold?: () => Promise<void> 
     return judged
   }
   /** every frame given judged */
-  const idle = async () => { await chain.catch(() => undefined) }
+  const idle = async () => { on.flushFrames(); await chain.catch(() => undefined) }
   /** the shot open when the reading stops at frame `last` (the file's end): whole only if the file ends there */
   const end = (last: number): Verdict['finished'] => (open === undefined ? undefined : { frames: [open.at, last], whole: open.whole })
-  return { push, restart, idle, end, waiting: () => waiting, stats: on.stats, last: on.last, largest: on.largest, destroy: on.destroy }
+  return { push, frameGroup: on.frameGroup, restart, idle, end, waiting: () => waiting, stats: on.stats, last: on.last, largest: on.largest, destroy: on.destroy }
 }

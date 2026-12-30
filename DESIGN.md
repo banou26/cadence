@@ -1148,19 +1148,32 @@ packets from the highest requested decode slot, including that slot.
 At least 48 more must be available from the reader's current cursor.
 This leaves both decode limits unchanged, even after reordering.
 Use only verified pictures from the closed group. Another six arrivals
-can expose another batch. Leave the outer cursor at the group's key
-and keep cuts and active reading time across these advances. Stop
+can expose another batch. If playback interrupted a batch, a later
+pause can use the remaining input without a new append. Leave the
+outer cursor at the group's key and keep cuts and active reading
+time across these advances. Stop
 at 360 pictures or when playback resumes. The scan of the remainder
 starts with the first unread picture. A refusal involving a flush
 must await normal readiness or a true end before applying the final
 batch rule. A fragment boundary alone never ends a shot.
 
-On playback end or eviction of the first group, interrupt its partial
-reader and release retained pictures once active work settles. On
-replay, recover the cut history from the retained packets. A shot that
-was already reported does not need another judgment. Continue with
-the first unreported shot. A hidden tab without an end can resume
-with its cut state and verified pictures intact.
+Interrupt an active scan at playback end, and an opening scan when
+its partial group is evicted. Release retained pictures once active
+work settles. A finished decode group can still contain an open shot,
+even if no cut was seen. Only a scan through the final input is complete.
+On replay, recover the cut history from the retained packets, starting
+no earlier than the last jump made to keep up with playback. Do not
+skip ahead within earlier decisions or report a shot twice. Continue
+with the first unreported shot. If only shots left for lack of time
+need another look, reuse the decoder choice without repeating the scan.
+Keep the portable reader available to retained plans before reopening
+analysis. A change to Auto during a pause can use the buffered opening.
+For a retained long section, keep its overlap for the next core without
+repeating motion search or output checks.
+If the start of a long shot was evicted or section analysis is now off,
+finish any unreported remainder as an original section.
+A hidden tab without an end can resume with its cut state and verified
+pictures intact.
 
 Through 1080p the first scan may take the verified probe picture and
 continue with the same decoder. The group, configuration and timestamps

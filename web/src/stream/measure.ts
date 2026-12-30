@@ -124,8 +124,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const price = prices(() => performance.now())
   let warming = false
   const visiblePause = () => {
-    const { paused, playing, background, ended } = hooks.head()
-    return paused && !playing && !background && !ended
+    const { paused, playing, background, ended, mode } = hooks.head()
+    return paused && !playing && !background && !ended && mode !== 'original'
   }
   let compiling: Promise<void> | undefined
   let next = -1
@@ -340,7 +340,20 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     }
   }
   const finishRange = async (range: NonNullable<Verdict['finished']>, part?: Piece) => {
-    if (!part && range.frames[0] < (hooks.reported ?? 0)) {
+    const reported = hooks.reported ?? 0
+    if (part && long && part.core[1] < reported && !tapOn()) {
+      // Keep the overlap for the next core without judging this one again.
+      long.done++
+      drop(part)
+      saved.advance(long.from)
+      return
+    }
+    if (!part && range.frames[0] < reported) {
+      // A replay can lose the start of a sectioned shot to eviction
+      // or have sections disabled. Preserve the undecided remainder.
+      if (range.frames[1] >= reported && hooks.active()) {
+        hooks.decision({ first: reported, last: range.frames[1], reason: 'partial shot' })
+      }
       release()
       saved.advance(range.frames[1] + 1)
       return
@@ -558,6 +571,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       if (early) {
         prefix = { epoch, reading }
         if (!paused && hooks.active()) idle = src
+        // A later pause can use batches already in this feed. Only
+        // wait for more packets if the decoder reached its limit.
+        if (!visiblePause()) return 'interrupted' as const
         return
       }
       // Ignore a read spanning a clock change, including a hidden tab.

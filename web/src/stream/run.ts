@@ -24,7 +24,7 @@ import { decoderFrom, packetReaders } from './decoder.ts'
 import { measureOn, recheck } from './measure.ts'
 import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
-import { coreOf, heldAtJoint, jointOf, pendingAt, tailOf, type Piece } from './pieces.ts'
+import { coreOf, heldAtJoint, jointOf, pendingAt, tailOf } from './pieces.ts'
 import { displayChoice, independentLimit, playbackShot, selectionOf } from './selection.ts'
 import { surfaceGrid, swatchOf } from './swatches.ts'
 import { UnverifiedPictures } from './unverified.ts'
@@ -33,7 +33,7 @@ import { append, appendEnd, bufferedEnd, connectDisplay, displayLead, feedOf, fr
 type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = {
   first: number, start: number, end: number, standard?: Shot, checked?: Checked,
-  piece?: Piece, core?: Shot, tail?: 'wait' | 'draw' | 'cut', disputedHead?: boolean,
+  piece?: Decision['piece'], core?: Shot, tail?: 'wait' | 'draw' | 'cut', disputedHead?: boolean,
   autoReason: string, reason: string, independentShare?: number, pictureRate: PictureRate,
   selected?: PlaybackShot, revision?: number, pixels?: Retained, claim?: Claim, sent?: number,
   deferred?: Deferred, reducedUntil?: number, selectedEpoch?: number, lateEpoch?: number,
@@ -226,6 +226,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let stream: Window | undefined
   let decoderUrl: string | undefined
   let preferredDecoder: Promise<Portable> | undefined
+  let decoder: Portable | undefined
+  const readers = (d: Portable) => packetReaders(d.module, d.description, d.hevc, d.depth)
   let offset = 0, next = 0, closed = false, scanned = false
   let clock: Clock = { type: 'clock', epoch: 0, time: 0, playing: false, rate: 1, mode: 'auto', revision: 0 }
   let clockAt = 0
@@ -236,8 +238,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let sampleAt = 0, samples = 0
   let ahead: ReturnType<typeof decodeAhead> | undefined
   let triedAt = -1, evictedAt = -1
-  let prefixPackets = 0, reported = 0
-  let retiringPrefix = false
+  let prefixPackets: number | undefined
+  let reported = 0, restart = 0
+  let interrupting = false
   let opening: { group: Group, controller: AbortController, prefix: boolean } | undefined
   let probed: { group: Group, reader: FrameReader } | undefined
   const dropProbe = () => {
@@ -268,7 +271,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   // Returning to the foreground can start a draw in the very same clock update.
   const yieldToDisplay = (): Promise<void> | undefined => {
     if (closed) throw new Error('Closed')
-    if (clock.ended || retiringPrefix) return
+    if (clock.ended || interrupting) return
     return (hidden ?? urgent)?.promise.then(yieldToDisplay)
   }
   const devices = new Set<Gpu>()
@@ -726,11 +729,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     urgent?.resolve()
     urgent = undefined
   })
-  // A partial opening scan can own a decoder, queued pictures and a
-  // cut history after the probe has already handed them off.
-  const stopPrefix = () => {
-    if (!(prefixPackets || reported && clock.ended) || !analyst || retiringPrefix) return
-    retiringPrefix = true
+  // A scan can own a decoder, queued pictures and a cut history even
+  // when no shot has been reported yet.
+  const interruptScan = () => {
+    if (!analyst || interrupting) return
+    interrupting = true
     analyst.pause('dispose')
     // Wake waits belonging to this scan. A new scan must still yield
     // to any display work that has not finished.
@@ -745,17 +748,15 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   }
   const finishScan = async () => {
     const epoch = clock.epoch
-    // Device and pipeline setup may have finished after the video ended.
-    // A replay still needs the first group, including the choice of reader.
-    // A reported opening can end in the middle of an unfinished shot,
-    // even after the first decode group has been consumed.
-    scanned = next > 0 && (!reported || !!stream?.complete && next === stream.next)
-    if (!scanned) next = 0
-    prefixPackets = 0
+    // The decoder may have finished a group without reaching a cut.
+    // Only a completed final scan has consumed the open shot as well.
+    scanned = next > 0 && !!stream?.complete && next === stream.next
+    if (!scanned) next = restart
+    prefixPackets = undefined
     ahead?.close()
     ahead = undefined
     await analyst?.destroy()
-    retiringPrefix = false
+    interrupting = false
     analyst = undefined
     const gpu = scanning
     scanning = undefined
@@ -780,10 +781,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       }
     }
     if (gpu && !displayOffer && !retiring) retire(gpu)
-    if (!scanned && stream) {
-      stream.planes = undefined
-      displayDecoder = undefined
-    }
+    // Drop pooled instances, but keep the verified decoder choice.
+    // A retained plan can start drawing before analysis reopens.
+    if (!scanned && stream && decoder) stream.planes = readers(decoder)
   }
   // A setting change can make an earlier refusal eligible. Run its remaining checks
   // between scan groups, never alongside another shot's linking or output checks.
@@ -861,8 +861,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   const following = (s: Window) => {
     const group = s.groups.find((g) => g.first >= next)
     const { time, rate, playing } = clock
-    // Once a prefix has been read, a skip from this key could overlap its decisions.
-    if (prefixPackets && group?.first === 0) return group
+    // Recover the cut history through earlier decisions before pricing
+    // a skip. Part of the first group may still be in the reader.
+    if (group && (group.first < reported || prefixPackets !== undefined && group.first === 0)) return group
     const lead = group && playing ? analyst?.lead() : undefined
     if (!group || !lead) return group
     const start = group.times[0]!, needed = lead.pan / 1000 * rate, missing = time + needed - start
@@ -877,20 +878,27 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     plans.push({ pictureRate: s.pictureRate, first: group.first, start: plans.at(-1)?.end ?? s.groups[0]!.times[0]!, end: landing.times[0]!, autoReason: SKIPPED, reason: SKIPPED })
     render()
     next = landing.first
+    reported = next
+    // A skip resets the cut detector. Replaying across it would join
+    // the next partial shot to pictures left out of the first scan.
+    restart = next
     return landing
   }
   const advanceScan = async (s: Window) => {
-    if (retiringPrefix) await finishScan()
+    if (interrupting) await finishScan()
     if (closed || hidden) return
-    if (scanned) return checkBuffered(s)
     if (clock.ended) {
       // Playback can end before the first probe finishes, even with every
       // packet buffered. A replay can still start that scan.
       if (analyst) await finishScan()
       return
     }
-    if (!analyst) {
-      const initial = s.groups.find((g, i) => i > 0 || g.samples[0]!.n === g.first)
+    // A completed scan may have left shots for lack of time. Reopen
+    // just the analysis device on replay and retain the decoder choice.
+    const waiting = () => plans.some((p) => p.missed && p.first >= firstReadable(s))
+    if (!analyst && scanned && !waiting()) return checkBuffered(s)
+    if (!analyst && !scanned && !decoder) {
+      const initial = s.groups.find((g, i) => g.first >= next && (i > 0 || g.samples[0]!.n === g.first))
       if (!initial && s.complete) throw new Error('No complete video group was available.')
       const { config, depth } = s.track
       const large = largePicture(sourceSize(config))
@@ -959,12 +967,16 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (closed || clock.ended) return
       if (portable) {
         const d = portable
-        s.planes = packetReaders(d.module, d.description, d.hevc, d.depth)
-        if (spawn) {
-          ahead = decodeAhead(s, () => spawn(d), navigator.hardwareConcurrency >= 6 ? 2 : 1)
-          if (large) displayDecoder = () => spawn(d)
-          ahead.advance(next)
-        }
+        decoder = d
+        s.planes = readers(d)
+        if (large && spawn) displayDecoder = () => spawn(d)
+      }
+    }
+    if (!analyst) {
+      const d = decoder
+      if (d && spawn && !scanned) {
+        ahead = decodeAhead(s, () => spawn(d), navigator.hardwareConcurrency >= 6 ? 2 : 1)
+        ahead.advance(next)
       }
       try {
         scanning = await device()
@@ -985,10 +997,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (clock.ended) return finishScan()
       analyst = await measureOn(scanning, s, {
         // Hosts that supply no WASM decoder can keep a JavaScript-only worker policy.
-        simd: !portable && !!decoderUrl,
+        simd: !s.planes && !!decoderUrl,
         probe: takeProbe,
         reported,
-        active: () => !closed && !clock.ended && !retiringPrefix,
+        active: () => !closed && !clock.ended && !interrupting,
         head: () => clock,
         yield: yieldToDisplay,
         sample: (time, bytes) => {
@@ -1005,9 +1017,19 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           if (sample) post({ ...sample, matrix: matrixOf(s) }, [sample.codes.buffer])
         },
         decision: (d) => {
-          if (retiringPrefix || d.first < reported) return
+          if (interrupting || d.last < reported) return
+          if (d.first < reported) d = { first: reported, last: d.last, reason: 'partial shot' }
           const start = timeAt(s, d.first), last = timeAt(s, d.last)
           if (closed || start === undefined || last === undefined) return
+          // Finish an interrupted long shot with an original section so
+          // the previous core can release its pending last drawing.
+          const previous = plans.at(-1)?.piece
+          if (previous && !previous.final && !d.piece && !d.shot && previous.core[1] + 1 === d.first) {
+            d = { ...d, piece: {
+              shot: previous.shot, shotStart: previous.shotStart, index: previous.index + 1,
+              frames: [d.first, d.last], core: [d.first, d.last], final: true, end: s.complete && d.last === s.next - 1,
+            } }
+          }
           const end = timeAt(s, d.last + 1) ?? last + s.steps[0]!
           const core = d.piece && d.shot ? coreOf(d.shot, d.piece, frameOffset(s)) : d.shot
           const pictureRate = d.pictureRate ?? s.pictureRate
@@ -1026,19 +1048,19 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           if ((d.late || d.closer) && !plan.piece) plan.missed = { last: d.last, closer: d.closer }
           keep(plan, s, d)
           plans.push(plan)
-          if (prefixPackets || reported) reported = d.last + 1
+          reported = d.last + 1
           render()
         },
       })
-      if (!closed && !clock.ended) post({ type: 'ready', decoder: s.planes ? 'wasm' : 'webcodecs' })
+      if (!closed && !clock.ended && !scanned) post({ type: 'ready', decoder: s.planes ? 'wasm' : 'webcodecs' })
     }
-    while (!closed && !hidden && !clock.ended && !retiringPrefix) {
+    while (!closed && !hidden && !clock.ended && !interrupting) {
       if (independentLimit(clock.mode) !== undefined) {
         await checkBuffered(s)
         if (closed || hidden || clock.ended) break
       }
       if (await secondChance(s)) continue
-      if (retiringPrefix) break
+      if (interrupting) break
       const group = following(s)
       if (!group || !ready(s, group)) {
         // The earliest possible last decode slot of the first batch
@@ -1046,9 +1068,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         const packets = s.next + s.pending.length
         if (group?.first === 0 && clock.paused && !clock.playing && clock.mode !== 'original' && !tapOn() &&
           s.fromStart && !s.planes && s.groups.length === 1 && !largePicture(sourceSize(s.track.config)) &&
-          packets >= Math.max(2 * LEAD - 1, prefixPackets) + AHEAD && prefixReady(s, group)) {
+          packets >= Math.max(2 * LEAD - 1, prefixPackets ?? 0) + AHEAD && prefixReady(s, group)) {
           prefixPackets = packets
-          await analyst.scan(group, undefined, group.last, true)
+          if (await analyst.scan(group, undefined, group.last, true) === 'interrupted') prefixPackets = 0
           continue
         }
         // The search from picture to picture costs a few times as much, so it takes only time that nothing else needs.
@@ -1058,14 +1080,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       ahead?.advance(next, analyst.loans)
       const end = scanEnd(s, group)
       await analyst.scan(group, ahead?.forGroup(group), end)
-      if (retiringPrefix) break
-      prefixPackets = 0
+      if (interrupting) break
+      prefixPackets = undefined
       next = end + 1
     }
     // A pause or a jump back can still give a shot its time, for as long as its packets are there.
-    const waiting = () => plans.some((p) => p.missed && p.first >= firstReadable(s))
     const through = s.complete && next === s.next
-    if (!closed && (retiringPrefix || clock.ended || (through && !waiting()))) await finishScan()
+    if (!closed && (interrupting || clock.ended || (through && !waiting()))) await finishScan()
     else if (!closed && !hidden) {
       ahead?.advance(next, analyst.loans)
       if (clock.paused || through) {
@@ -1078,7 +1099,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     try {
       await advanceScan(s)
     } catch (error) {
-      if (!retiringPrefix || !(error instanceof Error && error.name === 'AbortError')) throw error
+      if (!interrupting || !(error instanceof Error && error.name === 'AbortError')) throw error
       await finishScan()
     }
   })
@@ -1114,7 +1135,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         const resume = !!hidden || clock.ended || (message.epoch !== clock.epoch &&
           plans.some((p) => p.missed || (p.deferred && independentLimit(message.mode) !== undefined)))
         // The scan may already be waiting for more video, with nothing else to wake it during the pause.
-        const pausing = !!analyst && !!message.paused && !clock.paused
+        const pausing = !!analyst && !!message.paused && (!clock.paused || clock.mode === 'original' && message.mode !== 'original')
         if (displayOffer && (message.epoch !== clock.epoch || message.ended || message.background ||
           message.mode === 'original' || (!message.playing && !message.paused))) releaseOffer()
         if (retiring && (message.time < retiring.start || message.time >= retiring.end ||
@@ -1123,7 +1144,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         clock = message
         clockAt = performance.now()
         if (clock.background || clock.ended) dropProbe()
-        if (clock.ended) stopPrefix()
+        if (clock.ended) interruptScan()
         deliver(current)
         if (clock.background && !clock.ended) {
           if (!hidden) analyst?.pause()
@@ -1146,9 +1167,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           append(stream, samples, message.type === 'end')
           if (message.type === 'fragment') post({ type: 'received', bytes: message.data.byteLength })
         }
-        if (prefixPackets && stream.groups[0]?.first !== 0) {
+        if (prefixPackets !== undefined && stream.groups[0]?.first !== 0) {
           evictedAt = stream.next + stream.pending.length
-          stopPrefix()
+          interruptScan()
         }
         const group = opening?.group ?? probed?.group
         // A stalled prefix cannot hold up a full read or choose the fallback.

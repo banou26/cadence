@@ -7,6 +7,9 @@ import { MAX_BYTES } from '../../src/stream/window.ts'
 
 const mock = vi.hoisted(() => ({
   packet: new Uint8Array(1),
+  cut: 48, extraCuts: [] as number[], keys: [] as number[],
+  scouted: 0,
+  onPicture: undefined as ((n: number) => void) | undefined,
   live: { decoders: 0, pictures: 0, luma: 0 },
 }))
 
@@ -15,8 +18,8 @@ vi.mock('../../src/stream/mp4.ts', () => ({
     config: { codec: 'avc1.640028', codedWidth: 8, codedHeight: 8, hardwareAcceleration: 'prefer-software' },
     timescale: 90000,
   }),
-  videoSamples: (_: unknown, data: ArrayBuffer) => [...new Uint8Array(data)].map(n => ({
-    time: n / 24, key: n === 0 || n === 140 || (n === 180 && mock.packet.length > 1), data: mock.packet,
+  videoSamples: (_: unknown, data: ArrayBuffer) => [...new Uint16Array(data)].map(n => ({
+    time: n / 24, key: mock.keys.length ? mock.keys.includes(n) : n === 0 || n === 140 || (n === 180 && mock.packet.length > 1), data: mock.packet,
   })),
 }))
 vi.mock('../../src/device.ts', async original => ({
@@ -43,11 +46,12 @@ vi.mock('../../src/completion.ts', () => ({ checkCompletion: async () => {} }))
 vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: true }) }))
 vi.mock('../../src/analyse/compile.ts', () => ({ compileScan: async () => {} }))
 vi.mock('../../src/scout/index.ts', () => ({ scout: async () => ({
-  run: async () => ({ verdict: 'still' }), destroy: async () => {},
+  run: async () => { mock.scouted++; return { verdict: 'still' } }, destroy: async () => {},
 }) }))
-vi.mock('../../src/source/i420.ts', () => ({ cutInput: async () => ({
-  prepare: (bytes: Uint8Array) => bytes[0], destroy() {},
-}) }))
+vi.mock('../../src/source/i420.ts', () => ({
+  cutInput: async () => ({ prepare: (bytes: Uint8Array) => bytes[0]! + 256 * bytes[1]!, destroy() {} }),
+  i420On: async () => ({ convert() {}, destroy() {} }),
+}))
 vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
   AHEAD: 6,
   cutScan: async () => {
@@ -56,7 +60,8 @@ vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
     return {
       restart: (first: number, full: boolean) => { start = first; whole = full },
       push: async ({ encode: n }: { encode: number }) => {
-        if (n !== 48 || n === start) return { n }
+        mock.onPicture?.(n)
+        if (n === start || n !== mock.cut && !mock.extraCuts.includes(n)) return { n }
         const finished = end(n - 1)
         start = n
         whole = true
@@ -69,20 +74,20 @@ vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
 
 const released = { decoders: 0, pictures: 0, luma: 0 }
 
-const open = (stall?: 'copy' | 'second copy' | 'queue') => {
+const open = (stall?: 'copy' | 'second copy' | 'queue' | 'first batch' | 'second chance', packets = 165) => {
   mock.live = { ...released }
   const pending = Promise.withResolvers<void>()
-  let stalled = false
+  let stalled = false, opened = 0
   vi.stubGlobal('GPUBufferUsage', { STORAGE: 128, COPY_DST: 8, COPY_SRC: 4 })
   vi.stubGlobal('EncodedVideoChunk', function (chunk: EncodedVideoChunkInit) { return chunk })
   vi.stubGlobal('VideoDecoder', Object.assign(function ({ output }: VideoDecoderInit) {
     mock.live.decoders++
-    const block = stall
-    stall = undefined
+    const block = stall === 'second chance' ? ++opened === 2 ? 'copy' : undefined : stall
+    if (stall !== 'second chance') stall = undefined
     const decoder = {
       state: 'configured', decodeQueueSize: 0, addEventListener() {}, configure() {}, flush: async () => {},
       decode({ timestamp }: EncodedVideoChunk) {
-        const n = Math.round(timestamp * 24 / 1e6)
+        const n = timestamp < 4096 ? timestamp : Math.round(timestamp * 24 / 1e6)
         if (block === 'queue' && n >= 8) {
           if (++decoder.decodeQueueSize === 8) stalled = true
           return
@@ -93,8 +98,10 @@ const open = (stall?: 'copy' | 'second copy' | 'queue') => {
           timestamp, format: 'I420', colorSpace: { matrix: 'bt709', fullRange: false },
           visibleRect: { width: 8, height: 8 }, displayWidth: 8, displayHeight: 8,
           copyTo: async (bytes: Uint8Array, { layout }: VideoFrameCopyToOptions) => {
+            if (n === 2 && block === 'first batch') { stalled = true; await pending.promise }
             if (n === 8 && (block === 'copy' || block === 'second copy' && ++copies === 2)) { stalled = true; await pending.promise }
             bytes.fill(n)
+            bytes[1] = n >>> 8
             return layout
           },
           close: () => { mock.live.pictures-- },
@@ -107,19 +114,21 @@ const open = (stall?: 'copy' | 'second copy' | 'queue') => {
   const sent: Output[] = []
   const { handle } = session(m => sent.push(m))
   let epoch = 0
-  const clock = ({ background, ended, playing = false }: Partial<Clock> = {}) => handle({
-    type: 'clock', epoch: ++epoch, time: ended ? 188 / 24 : 0, playing, paused: !playing && !ended,
-    rate: 1, mode: 'auto', sampleColour: false, revision: 1, background, ended,
+  const clock = ({ background, ended, playing = false, time, pieces }: Partial<Clock> = {}) => handle({
+    type: 'clock', epoch: ++epoch, time: time ?? (ended ? 188 / 24 : 0), playing, paused: !playing && !ended,
+    rate: 1, mode: 'auto', sampleColour: false, revision: 1, background, ended, pieces,
   })
   const append = (first: number, length: number) => handle({
-    type: 'fragment', data: Uint8Array.from({ length }, (_, i) => first + i).buffer,
+    type: 'fragment', data: Uint16Array.from({ length }, (_, i) => first + i).buffer,
   })
   const end = () => handle({ type: 'end' })
   const finish = () => { append(165, 23); end() }
-  const shots = () => {
+  const shots = (field: 'reason' | 'converted' = 'reason') => {
     expect(sent.filter(m => m.type === 'original')).toEqual([])
-    return sent.filter(m => m.type === 'shot').map(m => [Math.round(m.start * 24), Math.round(m.end * 24) - 1, m.reason])
+    return sent.filter(m => m.type === 'shot').map(m => [Math.round(m.start * 24), Math.round(m.end * 24) - 1, m[field]])
   }
+  const decisions = () => sent.filter(m => m.type === 'plans').at(-1)?.decisions.map(d =>
+    [Math.round(d.start * 24), Math.round(d.end * 24) - 1, d.reason])
   const close = async () => {
     handle({ type: 'give-end', from: 0, to: 0 })
     pending.resolve()
@@ -127,13 +136,18 @@ const open = (stall?: 'copy' | 'second copy' | 'queue') => {
   }
   handle({ type: 'start', init: new ArrayBuffer(0), pts: 0, from: 0 })
   clock()
-  append(0, 165)
-  return { clock, append, end, finish, shots, close, stalled: () => stalled, unblock: pending.resolve }
+  append(0, packets)
+  return { clock, append, end, finish, shots, decisions, close, stalled: () => stalled, unblock: pending.resolve }
 }
 
 afterEach(() => {
   vi.unstubAllGlobals()
   mock.packet = new Uint8Array(1)
+  mock.cut = 48
+  mock.scouted = 0
+  mock.extraCuts = []
+  mock.keys = []
+  mock.onPicture = undefined
 })
 
 const complete = [[0, 47, 'still'], [48, 187, 'still']]
@@ -193,21 +207,190 @@ it.for(['copy', 'second copy', 'queue'] as const)('ends playback with a stalled 
   } finally { await run.close() }
 })
 
-it('replays the open shot when playback ended after the first group but before the next one', async () => {
+it('uses the remaining buffered batches on a second pause without another append', async () => {
+  const run = open('first batch')
+  try {
+    await nextTurn()
+    expect(run.stalled()).toBe(true)
+    run.clock({ playing: true })
+    run.unblock()
+    await nextTurn()
+    expect(run.shots()).toEqual([])
+    run.clock()
+    await nextTurn()
+    expect(run.shots()).toEqual(complete.slice(0, 1))
+    run.finish()
+    await nextTurn()
+    expect(run.shots()).toEqual(complete)
+    expect({ ...mock.live }).toEqual(released)
+  } finally { await run.close() }
+})
+
+it.for([165, 188].flatMap(packets => [48, 170].flatMap(cut => [true, false].map(playing => ({ cut, packets, playing })))))(
+  'replays the open shot after the first group (cut at $cut, $packets packets, playing $playing)', async ({ cut, packets, playing }) => {
+    mock.cut = cut
+    const run = open(undefined, packets)
+    const expected = [[0, cut - 1, cut >= 140 && playing ? 'already playing' : 'still'], [cut, 187, 'still']]
+    try {
+      await nextTurn()
+      if (packets === 165) run.append(165, 23)
+      await nextTurn()
+      expect(run.shots()).toEqual(cut < 140 ? expected.slice(0, 1) : [])
+      run.clock({ background: true })
+      run.end()
+      run.clock({ ended: true })
+      await nextTurn()
+      expect({ ...mock.live }).toEqual(released)
+      run.clock({ playing })
+      await nextTurn()
+      expect(run.shots()).toEqual(expected)
+      if (playing && cut >= 140) {
+        run.clock()
+        await nextTurn()
+        expect(run.shots()).toEqual(expected)
+      }
+      expect({ ...mock.live }).toEqual(released)
+    } finally { await run.close() }
+  })
+
+it.for([false, true])('accounts for the partial shot after a forward skip (replay %s)', async replay => {
+  mock.keys = [0, 61, 122, 183]
+  mock.extraCuts = [200]
+  let now = 0
+  vi.stubGlobal('performance', { now: () => now })
+  mock.onPicture = () => { now += 50 }
+  const run = open(undefined, 109)
+  const retained = [[0, 47, 'still'], [48, 121, 'skipped to keep up']]
+  try {
+    await nextTurn()
+    expect(run.shots()).toEqual([[0, 47, 'still']])
+    run.clock({ playing: true, time: 3 })
+    run.append(109, 122)
+    await nextTurn()
+    expect(run.decisions()).toEqual(retained)
+    if (replay) {
+      run.clock({ background: true })
+      run.end()
+      run.clock({ ended: true })
+      await nextTurn()
+      expect({ ...mock.live }).toEqual(released)
+      run.clock()
+    } else {
+      run.clock()
+      run.end()
+    }
+    await nextTurn()
+    const following = [[122, 199, 'partial shot'], [200, 230, 'still']]
+    expect(run.decisions()).toEqual([...retained, ...following])
+    expect(run.shots()).toEqual([[0, 47, 'still'], ...following])
+    expect({ ...mock.live }).toEqual(released)
+  } finally { await run.close() }
+})
+
+it.for(['pause', 'end', 'cancel'])('keeps a second chance for a late first shot (%s)', async action => {
+  const run = open(action === 'cancel' ? 'second chance' : undefined, 0)
+  try {
+    run.clock({ playing: true })
+    run.append(0, 188)
+    run.end()
+    await nextTurn()
+    const first = [[0, 47, 'already playing'], [48, 187, 'still']]
+    expect(run.shots()).toEqual(first)
+    expect(run.decisions()).toEqual(first)
+    if (action === 'cancel') {
+      run.clock()
+      await nextTurn()
+      expect(run.stalled()).toBe(true)
+    }
+    if (action !== 'pause') {
+      run.clock({ ended: true })
+      await nextTurn()
+      expect({ ...mock.live }).toEqual(released)
+    }
+    run.clock()
+    await nextTurn()
+    expect.soft(run.decisions()).toEqual(complete)
+    run.unblock()
+    await nextTurn()
+    expect(run.decisions()).toEqual(complete)
+    expect(run.shots()).toEqual(first)
+    expect({ ...mock.live }).toEqual(released)
+  } finally { await run.close() }
+})
+
+it.for([false, true])('continues with the partial shot left by eviction (replay %s)', async replay => {
+  mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 180))
+  mock.extraCuts = [160]
   const run = open()
   try {
     await nextTurn()
-    run.append(165, 23)
-    await nextTurn()
     expect(run.shots()).toEqual(complete.slice(0, 1))
-    run.clock({ background: true })
+    run.append(165, 16)
+    await nextTurn()
+    expect({ ...mock.live }).toEqual(released)
+    if (replay) run.clock({ background: true })
+    run.append(181, 47)
+    run.end()
+    if (replay) {
+      run.clock({ ended: true })
+      await nextTurn()
+      run.clock()
+    }
+    await nextTurn()
+    const retained = [[140, 159, 'partial shot'], [160, 227, 'still']]
+    expect(run.shots()).toEqual([[0, 47, 'still'], ...retained])
+    expect(run.decisions()).toEqual(retained)
+    expect({ ...mock.live }).toEqual(released)
+  } finally { await run.close() }
+})
+
+it.for(['copy', 'queue'] as const)('can interrupt an ordinary scan before its first decision (%s)', async stall => {
+  const run = open(stall, 188)
+  try {
+    await nextTurn()
+    expect(run.stalled()).toBe(true)
+    expect(run.shots()).toEqual([])
     run.end()
     run.clock({ ended: true })
     await nextTurn()
     expect({ ...mock.live }).toEqual(released)
-    run.clock({ playing: true })
+    run.clock()
     await nextTurn()
     expect(run.shots()).toEqual(complete)
+    run.unblock()
+    await nextTurn()
+    expect(run.shots()).toEqual(complete)
+    expect({ ...mock.live }).toEqual(released)
+  } finally { await run.close() }
+})
+
+it.for(['unchanged', 'disabled', 'evicted', 'evicted and disabled'])('settles the retained long shot on replay (%s)', async action => {
+  const evicted = action.startsWith('evicted'), pieces = !action.endsWith('disabled')
+  mock.cut = -1
+  mock.keys = evicted ? [0, 61, 122, 183, 244, 305, 366] : [0, 366]
+  // Packet 415 evicts only the first 61, keeping the second core and its left margin.
+  if (evicted) mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 414))
+  const run = open(undefined, 0)
+  const before = [[0, 119, false], [120, 239, false]]
+  const last = evicted ? 436 : 413
+  try {
+    run.clock({ pieces: true })
+    run.append(0, 414)
+    await nextTurn()
+    expect(run.shots('converted')).toEqual(before)
+    expect(mock.scouted).toBe(2)
+    run.clock({ pieces: true, background: true })
+    if (evicted) run.append(414, 23)
+    run.end()
+    run.clock({ pieces: true, background: true, ended: true, time: (last + 1) / 24 })
+    await nextTurn()
+    expect({ ...mock.live }).toEqual(released)
+    run.clock({ pieces })
+    await nextTurn()
+    const tail = pieces && !evicted ? [[240, 359, false], [360, last, false]] : [[240, last, false]]
+    expect(run.shots('converted')).toEqual([...before, ...tail])
+    expect(mock.scouted).toBe(pieces && !evicted ? 4 : 2)
+    expect(run.decisions()?.map(d => d.slice(0, 2))).toEqual([...before.slice(Number(evicted)), ...tail].map(d => d.slice(0, 2)))
     expect({ ...mock.live }).toEqual(released)
   } finally { await run.close() }
 })

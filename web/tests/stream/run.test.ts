@@ -1104,6 +1104,82 @@ it('releases an opening scan waiting for a display draw at playback end', async 
   }
 })
 
+it('does not skip backwards through retained decisions on a slow replay', async () => {
+  mock.gop = 61
+  const replay: number[] = []
+  mock.open.mockImplementation(async (_g, _s, hooks) => ({
+    destroy: mock.release, pause: mock.pause, trimSpare: mock.trimSpare,
+    lead: () => replay.length === 1 ? { read: 50, pan: 1000 } : undefined,
+    scan: async (g: Group, _prepared: unknown, end: number, early?: boolean) => {
+      if (hooks.reported) replay.push(g.first)
+      if (early) hooks.decision({ first: 0, last: 5, reason: 'still' })
+      if (end === 182) hooks.decision({ first: 6, last: 182, reason: 'still' })
+      if (end === 244) hooks.decision({ first: 183, last: 244, reason: 'still' })
+    },
+  }))
+  const { handle, sent } = setup()
+  const decisions = () => sent.filter(m => m.type === 'plans').at(-1)?.decisions.map(d =>
+    [Math.round(d.start * 24), Math.round(d.end * 24), d.reason])
+  try {
+    handle({ ...clock(1, 0, false), paused: true })
+    handle(fragment(0, 105))
+    await nextTurn()
+    handle(fragment(105, 140))
+    await nextTurn()
+    expect(decisions()).toEqual([[0, 6, 'still'], [6, 183, 'still']])
+    handle({ ...clock(2, 3, false), background: true })
+    handle({ type: 'end' })
+    handle({ ...clock(3, 11, false), ended: true })
+    await nextTurn()
+    handle(clock(4, 3))
+    await nextTurn()
+    expect(decisions()).toEqual([[0, 6, 'still'], [6, 183, 'still'], [183, 245, 'still']])
+    expect(replay).toEqual([0, 61, 122, 183])
+  } finally { handle({ type: 'give-end', from: 0, to: 0 }) }
+})
+
+it('starts the buffered opening when leaving Original without another append', async () => {
+  mock.gop = 140
+  const { handle } = setup()
+  try {
+    handle({ ...clock(1, 0, false), paused: true, mode: 'original' })
+    handle(fragment(0, 165))
+    await nextTurn()
+    expect(mock.scan).not.toHaveBeenCalled()
+    handle({ ...clock(2, 0, false), paused: true })
+    await nextTurn()
+    expect(mock.scan.mock.calls).toEqual([[0, 139, true]])
+  } finally { handle({ type: 'give-end', from: 0, to: 0 }) }
+})
+
+it('keeps the portable decoder for an approved pan on replay of an unfinished scan', async () => {
+  const probe = Promise.withResolvers<boolean>()
+  mock.native.mockResolvedValueOnce(false).mockReturnValueOnce(probe.promise)
+  const { handle, sent } = setup(-10, '/decoder.wasm')
+  try {
+    handle({ ...clock(1, 0, false), paused: true })
+    handle(fragment(0, 73))
+    await nextTurn()
+    expect(sent).toContainEqual({ type: 'ready', decoder: 'wasm' })
+    expect(sent.filter(m => m.type === 'shot')).toHaveLength(1)
+    handle({ ...clock(2, 3, false), background: true })
+    handle({ type: 'end' })
+    handle({ ...clock(3, 3, false), ended: true })
+    await nextTurn()
+    handle(clock(4, 0))
+    await nextTurn()
+    expect(mock.begin).toHaveBeenCalledOnce()
+    expect(mock.begin.mock.calls[0]![0].planes).toBeTypeOf('function')
+    expect(mock.paint.mock.calls[0]![3]).toBe(false)
+    expect(mock.native).toHaveBeenCalledOnce()
+    expect(mock.portable).toHaveBeenCalledOnce()
+    expect(sent.filter(m => m.type === 'original')).toEqual([])
+  } finally {
+    probe.resolve(false)
+    handle({ type: 'give-end', from: 0, to: 0 })
+  }
+})
+
 it('limits additional opening scans to complete batches of incoming packets', async () => {
   mock.gop = 140
   const { handle, sent } = setup()

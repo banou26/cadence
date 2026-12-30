@@ -3416,6 +3416,13 @@ Replacing a delayed report before confirming its drawing resets the consecutive
 match count used for recovery.
 This wait never extends the time to enter a shot or cross a cut.
 
+The compositor and media clock can report the same time while the
+worker's boundary is a rounding step later. Within a continuous
+run containing a copy, apply the same two confirmations up to the
+existing 1.1 ms tolerance. A report behind the clock cannot advance
+it. A boundary already reached needs no surface read. Equality alone
+never turns an ordinary pose at the end of the queue into a gap.
+
 An absent copy leaves a gap. Opening and trailing holds use the underlying
 video. A shot with every output held stays original. Recompute the
 set of copies on each mode change from that mode's measured flags. This leaves

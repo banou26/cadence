@@ -437,14 +437,16 @@ export const attachCadence = ({
     if (!report) return raw
     const wasWaiting = report.awaitingCopy
     report.awaitingCopy = false
-    if (canvas.hidden || report.pts <= raw) return raw
+    if (canvas.hidden || report.pts < raw) return raw
     if (report.checked !== undefined) return Math.max(raw, report.checked)
     let through = to, copy = sourceOnly
     for (const p of queue) {
       if (p.join.shot !== joined || p.notBefore !== lastStart || p.from > through || through > report.pts + 0.0011) break
       copy ||= !!p.sourceOnly
       if (Math.abs(through - report.pts) <= 0.0011) {
-        if (!copy || !step) return raw
+        // A remuxed boundary can be just beyond the identical clock and
+        // compositor timestamps. The surface must still confirm the copy.
+        if (!copy || !step || (report.pts === raw && through <= raw)) return raw
         // Only this uninterrupted run can wait. Recheck it on the next
         // refresh because the clock may have passed the copy in the meantime.
         if (report.delayedUntil !== undefined && wall + 1 < report.delayedUntil) {
@@ -462,7 +464,7 @@ export const attachCadence = ({
       }
       through = p.to
     }
-    return through <= report.pts + 0.0011 ? undefined : raw
+    return report.pts > raw && through <= report.pts + 0.0011 ? undefined : raw
   }
   const draw = (wall: number) => {
     cancelEntryCheck()

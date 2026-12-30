@@ -16744,3 +16744,25 @@ thin left edge beside an open bottom edge. It caught six changes
 on Radeon 890M, including skipping the zoom and retaining stale
 refusals. The unchanged test also passed on M6 in Chromium, WebKit
 and Firefox.
+
+## The clock at a rounded copy boundary, 30 December 2026
+
+A copy ending at 2.2940000000000005 seconds could be retired by a
+presentation and media clock both at 2.294. The next pose had to
+wait for the exact boundary, hiding the canvas between two pictures
+that were present. Let the existing surface check confirm this handoff
+when the report is due and the media clock equals its timestamp.
+
+Replayed 45 complete desktop queues with 225 arrivals each. The example
+clients of alpha.29 and the alpha.30 candidate (85e73c76) were identical
+for this path. The replay reproduced all 9713 transfers and 11352 queue
+depths. Moving one tick to the due presentation timestamp at 73 eligible
+boundaries hid the canvas in all 69 trials where the end of the worker's
+slot was one or two representable values later. The fix kept all 69
+visible. Four exact boundaries were already correct. Separate controls
+check the expiry of a delayed report, gaps and cuts, unequal surfaces,
+and both sides of the 1.1 ms tolerance.
+
+This reproduces one timing error. A recorded gap starting at 2.0022
+seconds ended at 2.4062. A forced tie close to it recovered much sooner.
+A long delay delivering pictures is a separate failure.

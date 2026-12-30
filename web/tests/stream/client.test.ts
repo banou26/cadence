@@ -590,6 +590,97 @@ describe('Cadence attached to a host player', () => {
       r.c.destroy()
     })
 
+  it.for(['visible', 'queued', 'next copy', 'old surface', 'exact boundary'])(
+    'checks a copy when the clock and compositor agree on a rounded picture time (%s)', (kind) => {
+      const r = rig()
+      const close = vi.fn()
+      vi.stubGlobal('VideoFrame', function () { return { timestamp: kind === 'old surface' ? 258_000 : 300_000, close } })
+      r.start()
+      r.enter(0.26)
+      const join = { shot: 0, pts: null }
+      const end = kind === 'exact boundary' ? 0.3 : 0.1 + 0.2
+      const last = r.picture(0.28, end, { join, sourceOnly: true })
+      const next = r.picture(end, 0.32, { join, holdEnd: end, sourceOnly: kind === 'next copy' })
+      if (kind !== 'queued') {
+        r.tick(0.293, 293)
+        expect(r.receive).toHaveBeenLastCalledWith(last)
+      }
+      expect(r.present(0.3, 300)).toBe(true)
+      r.tick(0.3, 300)
+      expect(r.canvas.hidden).toBe(kind === 'old surface')
+      if (kind === 'old surface') expect(r.receive).not.toHaveBeenCalledWith(next)
+      else expect(r.receive).toHaveBeenLastCalledWith(next)
+      expect(close).toHaveBeenCalledTimes(kind === 'exact boundary' ? 0 : 1)
+      r.c.destroy()
+    })
+
+  it.for(['near', 'outside', 'stale', 'gap', 'cut'])(
+    'keeps the presentation checks when the media clock equals the report (%s)', (kind) => {
+      const r = rig()
+      const close = vi.fn()
+      vi.stubGlobal('VideoFrame', function () { return { timestamp: 300_000, close } })
+      r.start()
+      r.enter(0.26)
+      const join = { shot: 0, pts: null }
+      const end = kind === 'outside' ? 0.3012 : 0.301
+      const copy = r.picture(0.28, end, { join, sourceOnly: true })
+      r.tick(0.293, 293)
+      expect(r.receive).toHaveBeenLastCalledWith(copy)
+      const next = r.picture(kind === 'gap' ? 0.303 : end, 0.32, {
+        join: kind === 'cut' ? { shot: 7, pts: null, cut: end } : join,
+        notBefore: kind === 'cut' ? end : 0, holdEnd: end,
+      })
+      expect(r.present(0.3, kind === 'stale' ? 255 : 300)).toBe(true)
+      r.tick(0.3, 300)
+      if (kind === 'near') expect(r.receive).toHaveBeenLastCalledWith(next)
+      else expect(r.receive).not.toHaveBeenCalledWith(next)
+      expect(close).toHaveBeenCalledTimes(kind === 'near' ? 1 : 0)
+      r.c.destroy()
+    })
+
+  it('keeps the last checked pose through a rounded presentation with no copy or successor', () => {
+    const r = rig()
+    r.start()
+    r.enter(0.26)
+    const pose = r.picture(0.28, 0.1 + 0.2, { join: { shot: 0, pts: null } })
+    r.tick(0.293, 293)
+    expect(r.receive).toHaveBeenLastCalledWith(pose)
+    expect(r.present(0.3, 300)).toBe(true)
+    r.tick(0.3, 300)
+    expect(r.canvas.hidden).toBe(false)
+    r.tick(0.301, 301)
+    expect(r.canvas.hidden).toBe(true)
+    r.c.destroy()
+  })
+
+  it.for(['visible', 'queued', 'expired'])('waits for a delayed report at a rounded copy boundary (%s)', (kind) => {
+    let now = 300
+    vi.stubGlobal('performance', { now: () => now })
+    const close = vi.fn()
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 300_000, close } })
+    const r = rig()
+    r.start()
+    r.enter(0.27)
+    const join = { shot: 0, pts: null }
+    const end = 0.1 + 0.2
+    const last = r.picture(0.29, end, { join, sourceOnly: true })
+    const next = r.picture(end, 0.32, { join, holdEnd: end })
+    r.tick(kind === 'queued' ? 0.288 : 0.293, 255)
+    if (kind === 'queued') expect(r.receive).not.toHaveBeenCalledWith(last)
+    expect(r.present(0.3, 273, 310)).toBe(true)
+    r.tick(0.3, 273)
+    expect(r.receive).toHaveBeenLastCalledWith(last)
+    expect(r.canvas.hidden).toBe(false)
+    expect(close).not.toHaveBeenCalled()
+    now = kind === 'expired' ? 333 : 310
+    r.tick(0.3, 310)
+    expect(r.canvas.hidden).toBe(kind === 'expired')
+    if (kind !== 'expired') expect(r.receive).toHaveBeenLastCalledWith(next)
+    else expect(r.receive).not.toHaveBeenCalledWith(next)
+    expect(close).toHaveBeenCalledTimes(kind === 'expired' ? 0 : 1)
+    r.c.destroy()
+  })
+
   it.for(['next shot', 'last copy', 'same shot'])('respects the exact drawing at a coarse-clock boundary (%s)', (where) => {
     const r = rig()
     vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_000_000, close: vi.fn() } })

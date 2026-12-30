@@ -219,7 +219,7 @@ describe('packed cut evidence', () => {
     }
     const tells = new Uint8Array(BLOCKS + 2).fill(1).subarray(1, -1)
     const first = { ...layer([2, 4], [0, 31], [], [31]), tells }
-    const zooms = [first, layer([5, -4], [32], [17, 64]), layer([8, 9], [63, 479, 17]), layer([8, 10], [32, 63]), layer([2, 4], [])]
+    const zooms = [first, layer([5, -4], [32], [17, 64]), layer([8, 9], [0, 479, 17]), layer([8, 10], [32, 63]), layer([2, 4], [])]
     const two = new Uint8Array(BLOCKS)
     for (const bit of [0, 31, 32, 63, 64, 479]) two[bit] = 1
     const before = zooms.map(z => z.ok.slice())

@@ -1861,6 +1861,34 @@ it.for([false, true])('gives a confirmed join the same presentation intervals as
   }
 })
 
+it.for([0.002, 0.012])('keeps the join deadline and reader when the outgoing draw finishes %s s into the next section', async lag => {
+  const release = Promise.withResolvers<void>(), blocked = vi.fn()
+  const follow = vi.fn((shot: PlaybackShot) => { painting!.shot = shot; return true })
+  const open = mock.begin.getMockImplementation()!
+  mock.begin.mockImplementation(async (...args) => ({ ...await open(...args), follow }))
+  const closed = vi.fn()
+  mock.draw.mockImplementation(async (k: number) => {
+    const interval = painted(k)
+    if (k === 98) { blocked(); await release.promise }
+    return interval && { ...interval, image: { k, close: k === 98 ? closed : vi.fn() } }
+  })
+  const r = await twoCores(1.25, false)
+  const join = 40 / 24
+  try {
+    await vi.waitFor(() => expect(blocked).toHaveBeenCalledOnce())
+    expect(painted(98)!.until).toBeCloseTo(join + 1 / 120)
+    r.tick(join + lag)
+    expect(mock.paint.mock.calls[0]![6]()).toBe(lag < 1 / 120)
+  } finally { release.resolve() }
+  await vi.waitFor(() => expect(r.frames().some(p => p.from >= 1.75)).toBe(true))
+  const delivered = r.frames().filter(p => 'k' in p.image && p.image.k === 98)
+  expect(delivered).toHaveLength(lag < 1 / 120 ? 1 : 0)
+  expect(closed).toHaveBeenCalledTimes(lag < 1 / 120 ? 0 : 1)
+  expect(follow).toHaveBeenCalledOnce()
+  expect(mock.begin).toHaveBeenCalledOnce()
+  expect(mock.close).not.toHaveBeenCalled()
+})
+
 it('carries the verified display reader across adjacent sections of a pan', async () => {
   const follow = vi.fn(() => true)
   mock.begin.mockImplementation(async () => ({ close: mock.close, draw: mock.draw, prime: mock.prime, resume: mock.resume, follow }))

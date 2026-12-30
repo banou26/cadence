@@ -489,8 +489,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   }
   const upcoming = (base: number, lead: number) => plans.find((p) => p.selected && p.sent !== clock.epoch &&
     p.first >= base && p.end > clock.time && p.start < clock.time + lead)
-  const drawing = () => !closed && clock.playing && !clock.background && !clock.ended && clock.mode !== 'original' &&
-    current?.epoch === clock.epoch && clock.time < current.plan.end
+  const presenting = () => !closed && clock.playing && !clock.background && !clock.ended && clock.mode !== 'original' && current?.epoch === clock.epoch
+  // An approved join can extend the last picture into the next section.
+  // An expired picture must still let that section inherit the reader.
+  const drawing = () => presenting() && !!current && clock.time < (current.plan.selected?.continues ?? current.plan.end)
   const render = task(async (s) => {
     const { time, epoch, rate, mode, revision } = clock
     const base = firstReadable(s)
@@ -609,7 +611,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         current.colourBy ??= time + 0.8 * Math.min(1, rate)
         if (clock.time < current.colourBy) return
       }
-      while (current.k < until && drawing()) {
+      while (current.k < until && presenting()) {
         const k = current.k
         const slot = intervalOf(s, k, shot.step)
         const queue = queueTime(clock, plan), target = clock.time + queue
@@ -706,7 +708,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         } else post(output, [picture.image])
       }
       // The page already has the tail of this shot. Use the same lookahead to prepare the next one.
-      if (current.k >= until && !current.prepared?.length && plan.tail !== 'wait' && drawing()) {
+      if (current.k >= until && !current.prepared?.length && plan.tail !== 'wait' && presenting()) {
         plan.sent = epoch
         render()
       }

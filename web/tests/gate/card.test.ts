@@ -2937,6 +2937,25 @@ describe('(step 6) the proof on a made-up device', () => {
     } finally { c.destroy() }
   })
 
+  it('measures the carry distance again only for a nonzero patch', async () => {
+    using weight = vi.spyOn(await import('../../src/gate/holds.ts'), 'weightAt')
+    const { c, e, words } = await card(32, undefined, measured())
+    const shot = { ...SHOT, carry: AUTO_CARRY }
+    const at = (n: number) => ({
+      ...carrying(n), shot, plan: { ...translation(n), samples: [[1, 0, 2 * n - 1, 0, 1, 0, 0, 0, 1]] },
+    })
+    try {
+      fill(words, [true, true])
+      fillHold(words, 0)
+      fillHold(words, 1)
+      words[RESULT_WORDS + MOST + MASK.carried] = 17
+      const reads = await c.batch([at(5), at(6)])
+      expect(reads.map(r => r.carriedMost)).toEqual([0, 51])
+      expect(c.stats.proofs).toBe(2)
+      expect(weight).toHaveBeenCalledOnce()
+    } finally { c.destroy(); e.destroy() }
+  })
+
   it('weighs the most of a carried drawing by how far the lead carries the picture', async () => {
     const most = async (px: number, shot: Shot) => {
       const { c, words } = await card(32, undefined, measured())

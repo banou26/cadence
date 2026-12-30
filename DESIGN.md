@@ -3143,8 +3143,14 @@ Build the pass list in order until the first output that cannot fit.
 Always take the first output, even if it needs several submissions.
 A deferred plan from the same immutable shot can reuse displacement tests,
 its drawing kind, bracketing frames and the translations of its neighbours.
+Keep one job per planned output while it awaits acceptance. Compute its
+frame bounds over every candidate or border history item, reading,
+kept neighbour and valid adjacent drawing. Release the job when accepted.
 Reconsider the proof and follow passes against the last completed batch.
 Read the current cost histories for every new budget.
+For a zero carried peak the weighted result is zero at either distance.
+Skip just the second projection for that weight. Still require all
+proofs, completion flags and the original threshold test.
 
 Keep a slot's bindings across outputs only while their buffers match. Distinguish
 an unchanged drawing from a moved one and the two scratch orders of the proof.

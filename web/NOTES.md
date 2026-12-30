@@ -17407,3 +17407,27 @@ unfiltered second noise read when the first was filtered.
 A small learned ranker and the fixed middle strip found the same
 twelve positive results with each show held out in turn. Keep the
 fixed strip. A 16-row central band missed two of the twelve.
+
+## Reusing output jobs and weighting only positive peaks, 31 December 2026
+
+An output can be offered many times before the previous batch finishes.
+On 283 recorded attempts with the accepted count limited in turn to one,
+two, three and four, 26255 batches offered 618801 output positions.
+The old loop created 618801 jobs, the new one 65193. It clears each
+accepted slot. All five batch schedules agreed on the ranges, offsets,
+indices and selection order. A further 10000 generated plans matched.
+
+Compared with 725a7a18, which has the same two loops as alpha.31,
+the scheduling change saved a paired median 7.44% of main-thread CPU
+time in 18 comparisons of the attempt on 14 recorded shots with fixed
+card replies. The identical-copy control saved 1.17%. All 2974 outputs,
+28005 offers, 45 holds and 14 decisions matched. Node 26.14 on the
+Ryzen AI 9 HX 370. This includes making plans and checking the replies.
+
+Separately, skip weighting a zero carried peak. Over 65193 recorded
+outputs at the reference three-pixel floor, the unpacking and validation
+loop saved a median 19.20% of CPU time in twelve paired trials on that
+machine. Second projections fell from 6216 to 3993. In six trials with
+every eligible peak positive the change cost 4.24%. All four input
+distributions agreed, including seven injected faults. The live half-pixel
+floor can give different peak counts. Neither replay times actual playback.

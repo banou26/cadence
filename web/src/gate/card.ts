@@ -1510,10 +1510,11 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         if (opt.readingsOnly && w[TEXTURE_AT] !== TILES) throw new Error(`gate: the dragged call of output ${k} of the batch: its texture ran ${w[TEXTURE_AT]} of ${TILES}`)
         drag = [w[DRAGGED_AT]!, w[JUDGED_AT]!]
       }
+      const carried = o[MOST + MASK.carried]!
       read.push({
         bad: o[COUNT + MASK.bad]!, ghost: o[COUNT + MASK.ghost]!, apart: o[COUNT + MASK.apart]!, stuck: o[COUNT + MASK.stuck]!, torn: o[COUNT + MASK.torn]!, carried: o[COUNT + MASK.carried]!,
         badMost: o[MOST + MASK.bad]!, ghostMost: o[MOST + MASK.ghost]!, stuckMost: o[MOST + MASK.stuck]!, tornMost: o[MOST + MASK.torn]!,
-        carriedMost: o[MOST + MASK.carried]! * (reads[k]!.carried ? weightAt(shot, outputs[k]!.plan) : 1),
+        carriedMost: carried && reads[k]!.carried ? carried * weightAt(shot, outputs[k]!.plan) : carried,
         bare: [o[MOST + MASK.bare]!, o[COUNT + MASK.bare]!, o[BLOCK_DEPTH]!],
         ...(outputs[k]!.plan.kept && { doubtMost: o[MOST + MASK.ghost]! }),
         ...(seam && { pieces: fills[k]!.map((p) => matchOf(readings, outputs[k]!.plan.n, p)) }),

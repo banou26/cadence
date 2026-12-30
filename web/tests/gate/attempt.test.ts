@@ -43,6 +43,7 @@ const ZERO: Read = { bad: 0, ghost: 0, apart: 0, stuck: 0, torn: 0, carried: 0, 
 type Script = {
   /** outputs a batch takes at most */
   take?: number
+  offered?: (job: Job) => void
   /** the read of output k (its counts); a dragged pair is added where a call closes */
   readOf?: (k: number) => Partial<Read>
   /** outputs whose call gives no pair, or that get a pair where none closes */
@@ -71,6 +72,7 @@ const madeUp = (shot: MovedShot, script: Script = {}) => {
     const stats = { batches: 0, outputs: 0, submits: 0, waitMs: 0, longestGpu: 0, longestWall: 0, ms: {}, pieces: {}, encoded: {}, longestOf: {}, proofs: 0, calls: 0 }
     const batch = async (jobs: Job[]) => {
       await opts?.pace?.()
+      if (script.offered) jobs.forEach(script.offered)
       asked.push(jobs.map((j) => j.k!))
       const staging = g.device.createBuffer({ size: 16, usage: 1 | 8 })
       staging.destroy()
@@ -127,6 +129,16 @@ const run = async (shot: MovedShot, script: Script = {}, opt: Options = {}, refu
   const alive = r.made.filter((x) => !x.destroyed)
   return { a, r, asked: m.asked, edges: m.edges, measuring: m.measuring, calls: m.calls, ranges: p.ranges, made: r.made.length, alive }
 }
+
+it('reuses deferred jobs as the store advances through partial batches', async () => {
+  const shot = shotOf(41)
+  const jobs = new Set<Job>()
+  const { a, asked } = await run(shot, { take: 1, offered: job => jobs.add(job) })
+  expect(a.stage).toBe('judged')
+  expect(asked.flat().length).toBeGreaterThan(shot.instants.length)
+  expect(jobs.size).toBe(shot.instants.length)
+  expect(a.outputs.map(o => o.k)).toEqual(shot.instants.map((_, k) => k))
+})
 
 it.for([1, 3, 18])('keeps picture positions through a partial final batch with up to %i reads', async (take) => {
   const instants = instantsOf(24053, 60132, 357, [2, 5])

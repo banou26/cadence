@@ -167,9 +167,16 @@ const said = (x: unknown) => (x instanceof Error ? x.message : typeof x === 'str
 /** The frames an output's plan reads, lowest and highest: frame n, the fill's candidates, the readings' frames, and
  * frame n's neighbours in the shot, which its follows and its proof read. */
 export const framesOf = (plan: Plan, count: number) => {
-  const all = [plan.n, ...(plan.borderHistory ?? plan.candidates).map((c) => c.m), ...plan.readings.map((r) => r.frame),
-    ...(plan.kept?.beside ?? []).map((b) => b.m), ...[plan.n - 1, plan.n + 1].filter((m) => m >= 0 && m < count)]
-  return [Math.min(...all), Math.max(...all)] as const
+  let lo = plan.n, hi = plan.n
+  const include = (m: number) => {
+    lo = Math.min(lo, m)
+    hi = Math.max(hi, m)
+  }
+  for (const { m } of plan.borderHistory ?? plan.candidates) include(m)
+  for (const { frame } of plan.readings) include(frame)
+  if (plan.kept) for (const { m } of plan.kept.beside) include(m)
+  for (const m of [plan.n - 1, plan.n + 1]) if (m >= 0 && m < count) include(m)
+  return [lo, hi] as const
 }
 /** No output at t or after reads a frame under this (render/host.ts planOf: candidates within FAR of t, the brackets,
  * frame n's neighbours). */
@@ -310,13 +317,13 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
           ask()
         },
       })
-      const plans = new Map<number, { plan: Plan, lo: number, hi: number }>()
+      const plans: ({ job: Job, lo: number, hi: number } | undefined)[] = []
       const planAt = (j: number) => {
-        let p = plans.get(j)
+        let p = plans[j]
         if (!p) {
           const plan = planOf(moved, instants[j]!, false, ns[j + 1] ?? count)
           const [lo, hi] = framesOf(plan, count)
-          plans.set(j, p = { plan, lo, hi })
+          plans[j] = p = { job: { plan, tau, shot: g, k: j }, lo, hi }
         }
         return p
       }
@@ -352,7 +359,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
           if (j > k && opt.cut?.(k, j)) break
           const p = planAt(j)
           if (p.hi >= L || p.lo < L - LAYERS) break
-          jobs.push({ plan: p.plan, tau, shot: g, k: j })
+          jobs.push(p.job)
         }
         const reads = await card.batch(jobs, uploading)
         if (!reads.length || reads.length > jobs.length) throw new Error(`gate: a batch of ${jobs.length} outputs gave ${reads.length}`)
@@ -385,7 +392,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
           stopped = s.feed(fed as Output[])
           if (all !== s) all.feed(fed as Output[])
         }
-        for (let j = k; j < k + reads.length; j++) plans.delete(j)
+        for (let j = k; j < k + reads.length; j++) plans[j] = undefined
         await opt.seen?.({ k0: k, reads, card, engine: e })
         if (stopped && stopping) break
       }

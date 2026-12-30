@@ -1299,7 +1299,9 @@ Playback can cross the cut without a new clock epoch. Once it reaches
 the end of the shot, do not start another draw of that shot.
 An approved join is inside a shot. Honour its continued last picture
 until the connected interval ends. Even if that picture expires, let
-the next section take the verified reader.
+the next section take the verified reader. Never reduce the output
+rate on account of a section that has ended. Recheck the warm-up
+deadline after opening and after filling the display history.
 Prefer a fractional instant on that same drawing. A whole instant can skip
 the motion and border passes that the first visible picture needs.
 The actual output still requires a current clock, interval and display colour.

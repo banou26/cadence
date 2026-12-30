@@ -489,10 +489,12 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   }
   const upcoming = (base: number, lead: number) => plans.find((p) => p.selected && p.sent !== clock.epoch &&
     p.first >= base && p.end > clock.time && p.start < clock.time + lead)
-  const presenting = () => !closed && clock.playing && !clock.background && !clock.ended && clock.mode !== 'original' && current?.epoch === clock.epoch
+  const presenting = (warming = false) => !closed && (clock.playing || warming && !!clock.paused) &&
+    !clock.background && !clock.ended && clock.mode !== 'original' && current?.epoch === clock.epoch
   // An approved join can extend the last picture into the next section.
   // An expired picture must still let that section inherit the reader.
-  const drawing = () => presenting() && !!current && clock.time < (current.plan.selected?.continues ?? current.plan.end)
+  const drawing = (warming = false) => presenting(warming) && !!current &&
+    clock.time < (warming ? current.plan.end : current.plan.selected?.continues ?? current.plan.end)
   const render = task(async (s) => {
     const { time, epoch, rate, mode, revision } = clock
     const base = firstReadable(s)
@@ -599,7 +601,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         plan.partial = undefined
         current = { plan, epoch, source, join: time > plan.start && (!plan.piece || clock.joined !== join), ...partial,
           k: firstDue(s, shot, Math.max(time, partial?.from ?? time)) }
-        if (clock.epoch === epoch && (plan.start > clock.time || current.join || prepare) && !await verified(current, source.prime(current.k))) return
+        if (drawing(true) && (plan.start > clock.time || current.join || prepare) && !await verified(current, source.prime(current.k))) return
         if (clock.epoch === epoch && current.join && !partial) {
           current.k = preparedWhole(s, plan, shot, clock, time)
         }
@@ -621,7 +623,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         const reserve = plan.piece ? clock.joined === join : large && (clock.joined === join || (!current.join && clock.time <= plan.start))
         if (early && (!reserve || clock.recovering ||
           (current.prepared?.length ?? 0) >= cycle || slot.from > target + 2 / 24 * Math.min(1, clock.rate))) break
-        if (slot && (pictureRate === 120 || pictureRate === 40) &&
+        // Repricing a finished section would restart its reader at a clean join.
+        if (slot && clock.time < plan.end && (pictureRate === 120 || pictureRate === 40) &&
           (current.reduceAt === undefined ? onDrawing(k, shot.step) : k >= current.reduceAt)) {
           const now = performance.now()
           const lead = slot.from - clock.time - (now - clockAt) / 1000 * clock.rate

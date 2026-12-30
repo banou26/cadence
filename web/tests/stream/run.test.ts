@@ -1889,6 +1889,33 @@ it.for([0.002, 0.012])('keeps the join deadline and reader when the outgoing dra
   expect(mock.close).not.toHaveBeenCalled()
 })
 
+it('hands off a delayed 120 fps section before reducing the rate for an expired whole drawing', async () => {
+  let now = 0
+  vi.stubGlobal('performance', { now: () => now })
+  const release = Promise.withResolvers<void>(), blocked = vi.fn()
+  const follow = vi.fn((shot: PlaybackShot) => { painting!.shot = shot; return true })
+  const open = mock.begin.getMockImplementation()!
+  mock.begin.mockImplementation(async (...args) => ({ ...await open(...args), follow }))
+  mock.draw.mockImplementation(async (k: number) => {
+    const interval = painted(k)
+    // The lead shrinks once at 190. No later output from this section can go on screen.
+    if (k === 189) now = 60
+    if (k === 194) { blocked(); await release.promise }
+    return interval && { ...interval, image: { k, close() {} } }
+  })
+  const r = await twoCores(1.25, false, 0, 120)
+  try {
+    await vi.waitFor(() => expect(blocked).toHaveBeenCalledOnce())
+    now = 180
+    r.tick(1.68)
+  } finally { release.resolve() }
+  await vi.waitFor(() => expect(r.frames().some(p => p.from >= 1.75)).toBe(true))
+  expect(follow).toHaveBeenCalledOnce()
+  expect(mock.begin).toHaveBeenCalledOnce()
+  expect(mock.close).not.toHaveBeenCalled()
+  expect(r.frames().every(p => p.pictureRate === 120)).toBe(true)
+})
+
 it('carries the verified display reader across adjacent sections of a pan', async () => {
   const follow = vi.fn(() => true)
   mock.begin.mockImplementation(async () => ({ close: mock.close, draw: mock.draw, prime: mock.prime, resume: mock.resume, follow }))
@@ -2771,6 +2798,23 @@ it('discards a late native success and waits for a fresh probe when a hidden tab
   await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledOnce())
   expect(mock.native).toHaveBeenCalledTimes(2)
   expect(mock.device).toHaveBeenCalledOnce()
+})
+
+it('does not warm a renderer after opening the reader outlasts its shot', async () => {
+  const blocked = Promise.withResolvers<void>()
+  const open = mock.begin.getMockImplementation()!
+  mock.begin.mockImplementationOnce(async (...args) => { await blocked.promise; return open(...args) })
+  const { handle, frames } = setup()
+  handle(clock(1, 0.2))
+  handle(fragment(0, 73))
+  try {
+    await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledOnce())
+    handle(clock(1, 1))
+  } finally { blocked.resolve() }
+  await vi.waitFor(() => expect(mock.close).toHaveBeenCalledOnce())
+  expect(mock.prime).not.toHaveBeenCalled()
+  expect(mock.draw).not.toHaveBeenCalled()
+  expect(frames()).toEqual([])
 })
 
 it('prepares the source before a shot and withholds the pictures until their display window', async () => {

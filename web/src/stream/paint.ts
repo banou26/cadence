@@ -37,7 +37,7 @@ export const firstReusable = (store: Int32Array, through: number) => {
 /** Draw checked poses and unmodified source drawings without touching the video's clock or audio. `fast` is for 120 pictures a
  * second: a card shared with other work can take longer to answer than a picture lasts, so the five of a drawing go to it at once. */
 export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Worker, simd = false, fast = false,
-  signal?: AbortSignal, drawing: () => boolean = () => true) => {
+  signal?: AbortSignal, drawing: (warming?: boolean) => boolean = () => true) => {
   signal?.throwIfAborted()
   const shutdown = new AbortController()
   const large = largePicture(size)
@@ -219,10 +219,10 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       return true
     }
     const prime = async (k: number) => {
-      if (read !== src || k < shot.first || k >= shot.first + shot.outputs) return
+      if (read !== src || !drawing(true) || k < shot.first || k >= shot.first + shot.outputs) return
       const n = nearest(at(k), m.count)
       await supply(n, false)
-      if (!cold || read !== src) return
+      if (!cold || read !== src || !drawing(true)) return
       // A whole instant can skip the motion kernels. At the lower rates
       // the next output may already belong to the next drawing.
       const t = at(k)

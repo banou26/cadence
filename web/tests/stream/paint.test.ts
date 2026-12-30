@@ -793,6 +793,20 @@ describe('the frames for a checked output', () => {
     } finally { painter.destroy() }
   })
 
+  it('skips the cold draw when the shot ends during supply, leaving warm-up for the next valid request', async () => {
+    let active = true
+    const { pan: shown, painter, events } = await open({}, { drawing: () => active })
+    try {
+      const reading = shown.prime(0)
+      active = false
+      await reading
+      expect(events).toEqual([])
+      active = true
+      await shown.prime(0)
+      expect(events).toEqual(['draw'])
+    } finally { painter.destroy() }
+  })
+
   it('transfers a sharp first picture without waiting for speculative blur compilation', async () => {
     const { g, events, painter, pan: shown } = await open({
       tracks: [{ model: 'translation', size: [1080, 1920], matrices: moving(24, 4), support: 1, frames: 24 }],

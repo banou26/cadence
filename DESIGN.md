@@ -2058,7 +2058,9 @@ to its own range in a shared read buffer. Map it once after the last
 submission. If a reader refuses a range, map the verified prefix
 before waiting for the queue. On failure or disposal cancel the
 pending reads, releasing the buffer without waiting for a mapping
-or starting one for a discarded prefix. Each verdict receives only
+or starting one for a discarded prefix. Keep each group cancelable
+through its mapping, even when the next group has opened and the
+caller supplied no shutdown signal. Each verdict receives only
 its own bytes, in source order. A failed mapping rejects every
 outstanding read in the batch. Keep separate mappings for timed
 and diagnostic scans and for additional questions about a cut.

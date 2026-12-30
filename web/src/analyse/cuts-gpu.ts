@@ -222,7 +222,9 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes', hold?: ()
   const frameBytes = (INFO + OFFER + MOST * 15) * 4
   const usage = GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
   type Answer = PromiseWithResolvers<ArrayBuffer>
-  let batch: { buffer: GPUBuffer, count: number, answers: Answer[], end: () => void, cancel: (error: unknown) => void } | undefined
+  let batch: { buffer: GPUBuffer, count: number, answers: Answer[], end: () => void } | undefined
+  // A new group may open while a previous staging buffer is still mapping.
+  const pendingGroups = new Set<(reason: unknown) => void>()
 
   /** Keep one submission per input. The last submission starts the shared read.
    * End a shorter group before waiting for the queue. Cancel discarded reads
@@ -238,6 +240,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes', hold?: ()
       if (released) return
       released = true
       if (batch?.buffer === buffer) batch = undefined
+      pendingGroups.delete(cancel)
       signal?.removeEventListener('abort', abort)
       buffer.destroy()
     }
@@ -265,7 +268,8 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes', hold?: ()
       batch = undefined
       void read()
     }
-    batch = { count, buffer, answers, end, cancel }
+    batch = { count, buffer, answers, end }
+    pendingGroups.add(cancel)
     signal?.addEventListener('abort', abort, { once: true })
     return { end, cancel }
   }
@@ -571,7 +575,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes', hold?: ()
   const destroy = () => {
     if (closed) return
     closed = true
-    batch?.cancel(new DOMException('Closed', 'AbortError'))
+    for (const cancel of pendingGroups) cancel(new DOMException('Closed', 'AbortError'))
     sent.clear()
     groups.clear()
     for (const b of Object.values(buf)) for (const x of Array.isArray(b) ? b : [b]) x?.destroy()

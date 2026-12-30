@@ -132,6 +132,47 @@ it('discards an unfinished standalone cut group without requesting a map', async
   expect(made.filter(b => !b.destroyed)).toEqual([])
 })
 
+it('closes every standalone cut group while earlier mappings are still pending', async () => {
+  const { g, made } = recorder()
+  const raw = await cutsOn(g, false, 'planes')
+  const create = g.device.createBuffer.bind(g.device)
+  const late = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  const accessed = vi.fn()
+  let mapped = 0
+  using _create = vi.spyOn(g.device, 'createBuffer').mockImplementation(d => {
+    const b = create(d)
+    if (d.usage & GPUBufferUsage.MAP_READ) {
+      b.mapAsync = () => late[mapped++]!.promise
+      b.getMappedRange = accessed
+    }
+    return b
+  })
+  const reads = [1, 1, 2].map((count, n) => {
+    raw.frameGroup(count)
+    raw.send(n, { kind: 'planes', encode: () => {} })
+    return raw.ops.frame(n)
+  })
+  const settled = vi.fn()
+  void Promise.allSettled(reads).then(settled)
+  try {
+    expect(mapped).toBe(2)
+    raw.destroy()
+    raw.destroy()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(made.filter(b => !b.destroyed).map(b => b.id)).toEqual([])
+    expect(settled).toHaveBeenCalledWith(Array.from({ length: 3 }, () =>
+      expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({ name: 'AbortError' }) })))
+  } finally {
+    raw.destroy()
+    late[0]!.resolve()
+    late[1]!.reject(new Error('late map failure'))
+    await Promise.allSettled(late.map(x => x.promise))
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
+  expect(accessed).not.toHaveBeenCalled()
+  expect(settled).toHaveBeenCalledOnce()
+})
+
 it.for(['discard', 'refuse', 'mapping', 'queue done'])('settles an interrupted cut batch without waiting on unrelated GPU work (%s)', async how => {
   const { g, made } = recorder()
   const read = Promise.withResolvers<void>()

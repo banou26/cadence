@@ -19,7 +19,7 @@ import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 const state = vi.hoisted(() => ({
   replay: undefined as ((feed: Feed) => Promise<void>) | undefined,
   inspect: undefined as ((feed: Feed) => Promise<void>) | undefined,
-  buffers: vi.fn<(spare?: SectionBuffers) => void>(),
+  buffers: vi.fn<(spare?: SectionBuffers, keepInputBytes?: number) => void>(),
   reader: vi.fn(),
   exact: true, native: true, open: true, live: 0, fail: false, cuts: new Set<number>(),
   checked: [] as number[][], tracks: [] as { model: string }[], partial: false, end: 'judged', now: -1,
@@ -129,9 +129,11 @@ vi.mock('../../src/scout/index.ts', () => ({ scout: async (_g: Gpu, pace: Pace) 
 }) }))
 vi.mock('../../src/analyse/shadow.ts', () => ({
   timingFor: () => ({}),
-  shadowOn: async (_g: unknown, feed: Feed, _gate: unknown, options: { timing: unknown, independentLimit: () => number | undefined, spare?: SectionBuffers, playing?: () => boolean }) => ({
+  shadowOn: async (_g: unknown, feed: Feed, _gate: unknown, options: {
+    timing: unknown, independentLimit: () => number | undefined, spare?: SectionBuffers, keepInputBytes?: number, playing?: () => boolean
+  }) => ({
     judge: async (a: number, b: number, offset: number, _s: unknown, _active: unknown, kept: string, ask: GateAsk) => {
-      state.buffers(options.spare)
+      state.buffers(options.spare, options.keepInputBytes)
       await state.inspect?.(feed)
       state.readers.push(!!feed.planes)
       state.timing.push(options.timing)
@@ -155,6 +157,7 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
       return { ...extra, stage: 'moved', gate: { entry, end: state.end, verdict: state.end === 'judged' ? 'moved' : 'repeat', outputs: span.outputs, kind: { native: state.native, format: 'I420', matrix: 'bt709' } } }
     },
     gated: (...args: unknown[]) => {
+      expect(options.keepInputBytes).toBeUndefined()
       state.recheckClock(options.playing)
       return state.later(feed, ...args)
     },
@@ -228,6 +231,7 @@ describe('a fresh analysis of the player’s stream', () => {
     for (const g of s.groups) await reader.scan(g)
     expect(decisions.map(d => d.pictureRate)).toEqual([36, 36, 36, 48])
     expect(decisions.map(d => d.checked?.step)).toEqual([[1, 3], [1, 3], [1, 3], [1, 2]])
+    expect(state.buffers.mock.calls.map(([, allowance]) => allowance)).toEqual([0, 0, 0, 256 * 1024 * 1024])
     await reader.destroy()
     expect(state.live).toBe(0)
   })
@@ -904,6 +908,7 @@ describe('a fresh analysis of the player’s stream', () => {
         const expected = await Promise.all(Array.from({ length: 48 }, (_, i) => tapSha(new Uint8Array(6).fill(i))))
         await vi.waitFor(() => expect(planes).toHaveLength(1))
         expect(planes[0]).toEqual(expected)
+        expect(state.buffers.mock.calls.at(-1)?.[1]).toBe(0)
       } finally {
         tapStop()
         for (const d of loans) reader.loans.lost(d)
@@ -968,6 +973,23 @@ describe('a fresh analysis of the player’s stream', () => {
       expect(await reader.again(24, 71)).toBeUndefined()
       expect(state.live).toBe(24)
       await reader.destroy()
+    })
+
+    it.for([0, 1, 49, 120])('counts %i open half-precision pictures against the input allowance on a retry', async (open) => {
+      const { s, reader } = await setup()
+      state.now = 1
+      const count = 360 - open
+      state.cuts.add(count)
+      const groups = [...group(0, 120), ...group(120, 120), ...group(240, 120)]
+      append(s, open ? [...groups, ...group(360, 24)] : groups, !open)
+      for (const g of s.groups) await reader.scan(g)
+      expect(state.live).toBe(open)
+      state.playing = false
+      state.most = open
+      expect(await reader.again(0, count - 1)).toMatchObject({ reason: 'moved' })
+      expect(state.buffers.mock.calls.at(-1)?.[1]).toBe(Math.min(256 * 1024 * 1024, open * 1920 * 1080 * 2))
+      await reader.destroy()
+      expect(state.live).toBe(0)
     })
 
     it('waits until both shots have room', async () => {

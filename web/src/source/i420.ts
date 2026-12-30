@@ -52,7 +52,7 @@ const inputOn = async (device: GPUDevice, depth: 8 | 10, source: Size, targetSiz
   ])
   const analysis = output === 'scan' || output === 'cuts' || output === 'link'
   const row = analysis ? uniform(device, lumaParams(BT709, true)) : undefined
-  const { buffer, write } = planeInput(device, bytes, analysis && !scaled)
+  const { buffer, write, keep } = planeInput(device, bytes, analysis && !scaled)
   const input = scaled ? storage(device, i420Layout(targetSize, 10).bytes) : buffer
   const release = () => {
     if (scaled) input.destroy()
@@ -76,7 +76,7 @@ const inputOn = async (device: GPUDevice, depth: 8 | 10, source: Size, targetSiz
     if (!into) device.queue.submit([encoder.finish()])
   }
   const destroy = () => { resize?.destroy(); release() }
-  return { pipe, fused, row, link, linked, input, bytes, resize, write, submit, destroy }
+  return { pipe, fused, row, link, linked, input, bytes, resize, write, keep, submit, destroy }
 }
 
 export type CutWriter = (pass: GPUComputePassEncoder, small: GPUBuffer, slot: GPUBuffer) => void
@@ -116,7 +116,8 @@ export const cellsOn = async (g: Gpu, depth: 8 | 10 = 8, source: Size, size: Siz
  * destination the buffer is reused. Submit every read of it before the next conversion, in queue order.
  * With scan enabled, convert can also write the scout's packed half precision luma in the same pass.
  * The optional link pass writes only a full precision luma buffer using the same clipped colour codes.
- * With 'float32', prepare that pass in place of the scout conversion.
+ * With 'float32', prepare that pass in place of the scout conversion. Only
+ * give it a byte allowance for views that stay immutable until destroy.
  * With an encoder, append the conversion to it. The caller must submit it before reusing the input.
  */
 export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan: boolean | 'float32' = false, source: Size = REFERENCE,
@@ -124,10 +125,12 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan: boolean | 'float32
   const { device } = g
   const { width, height } = targetSize
   if (scan && (width !== W || height !== H)) throw new Error('The scan needs the analysis grid.')
-  const { pipe, fused, row, link: linkPipe, linked, input, bytes, resize, write, submit, destroy } =
+  const { pipe, fused, row, link: linkPipe, linked, input, bytes, resize, write, keep, submit, destroy } =
     await inputOn(device, depth, source, targetSize, scan === 'float32' ? 'link' : scan ? 'scan' : 'rgb')
   const pictureBytes = rgbaPitch(width) * height * 8
   let picture: GPUBuffer | undefined, group: GPUBindGroup | undefined
+  const saved = scan === 'float32' && !resize ? new Map<Uint8Array, GPUBuffer>() : undefined
+  let held = 0
   const targetOf = () => picture ??= storage(device, pictureBytes)
   // Colour evidence may need many non-consecutive frames after a decoder reuses its slots.
   // A 10-bit UHD copy costs four times as much as its entire filtered analysis picture.
@@ -159,9 +162,12 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan: boolean | 'float32
   } : undefined
   const convert = (data: Uint8Array, target = targetOf(), frame?: GPUBuffer, into?: GPUCommandEncoder) => {
     if (target.size !== pictureBytes) throw new Error('incorrect RGBA16 buffer size')
+    const stored = saved?.get(data)
     if (frame) {
       if (!fused || frame.size !== W * H * 2) throw new Error('invalid I420 scan destination')
       submit(data, fused, bind(device, fused, [input, target, row, frame]), resize?.encode, into)
+    } else if (stored) {
+      submit(undefined, pipe, bind(device, pipe, [stored, target]), undefined, into)
     } else {
       const bindings = target === picture ? group ??= bind(device, pipe, [input, target]) : bind(device, pipe, [input, target])
       submit(data, pipe, bindings, resize?.encode, into)
@@ -170,10 +176,24 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan: boolean | 'float32
   }
   const link = row && (async () => {
     const kernel = linked ?? await linkPipe()
-    return (data: Uint8Array, frame: GPUBuffer) => {
+    return (data: Uint8Array, frame: GPUBuffer, allowance = 0) => {
       if (frame.size !== W * H * 4) throw new Error('invalid I420 link destination')
-      submit(data, kernel, bind(device, kernel, [input, undefined, row, frame]))
+      let stored = saved?.get(data)
+      if (saved && !stored && allowance > held) {
+        stored = keep(data, allowance - held)
+        if (stored) {
+          saved.set(data, stored)
+          held += stored.size
+        }
+      }
+      submit(stored ? undefined : data, kernel, bind(device, kernel, [stored ?? input, undefined, row, frame]))
     }
   })
-  return { convert, foreground, retain, link, destroy: () => { destroy(); picture?.destroy() } }
+  const close = () => {
+    destroy()
+    picture?.destroy()
+    if (saved) for (const b of saved.values()) b.destroy()
+    saved?.clear()
+  }
+  return { convert, foreground, retain, link, destroy: close }
 }

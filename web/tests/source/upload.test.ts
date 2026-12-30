@@ -6,6 +6,7 @@ import { engine } from '../../src/render/index.ts'
 import { units16 } from '../../src/source/host.ts'
 import { readerLife } from '../../src/source/decode.ts'
 import { frameSource } from '../../src/source/index.ts'
+import { planeInput } from '../../src/source/upload.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
 import { cellsOn, i420On } from '../../src/source/i420.ts'
 import { i420Layout, REFERENCE } from '../../src/source/size.ts'
@@ -14,6 +15,97 @@ import { recorder } from '../render/recorder.ts'
 afterEach(() => vi.restoreAllMocks())
 
 const BULK = 4 * 1024 * 1024
+
+it('charges the current bulk write to the input allowance even when a trial changes the next write', () => {
+  const { g, made } = recorder()
+  const bytes = i420Layout(REFERENCE).bytes
+  const input = planeInput(g.device, bytes, true)
+  const data = new Uint8Array(bytes)
+  let now = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  const writes = vi.spyOn(g.device.queue, 'writeBuffer').mockImplementation((target, _, src, offset, count) => {
+    expect(target.size).toBe(count ?? src.byteLength)
+    now++
+  })
+  const take = (room: number) => {
+    const own = input.keep(data, room)
+    own?.destroy()
+    return own?.size
+  }
+  try {
+    for (let i = 0; i < 3; i++) expect(take(bytes)).toBe(bytes)
+    expect(take(BULK - 1)).toBeUndefined()
+    expect(writes).toHaveBeenCalledTimes(3)
+    for (let i = 0; i < 4; i++) expect(take(BULK)).toBe(BULK)
+    expect(take(bytes)).toBe(bytes)
+    const before = made.length
+    expect(input.keep(data.subarray(1), bytes)).toBeUndefined()
+    expect(take(NaN)).toBeUndefined()
+    expect(made).toHaveLength(before)
+    writes.mockImplementationOnce(() => { throw new Error('queue failure') })
+    expect(() => take(bytes)).toThrow('queue failure')
+    expect(made.at(-1)?.destroyed).toBe(true)
+  } finally { input.buffer.destroy() }
+  expect(made.every(b => b.destroyed)).toBe(true)
+})
+
+it.for([8, 10] as const)('reuses only verified %i-bit inputs within the byte allowance, then drops them on close', async (depth) => {
+  const { g, made, stale, calls } = recorder({ timestamps: true })
+  const bytes = i420Layout(REFERENCE, depth).bytes
+  const cache = planeWindow(bytes)
+  const units = Array.from({ length: 4 }, (_, n) => ({ n, key: n === 0 }))
+  for (const { n } of units) cache.put(n, new Uint8Array(bytes).fill(n + 1))
+  const feed = cache.source({ config: { codec: 'avc1.640028' }, units, depth,
+    data: async () => { throw new Error('Unexpected decode') } }, 0, 0, 3)
+  const holds = feed.holds!
+  feed.holds = (n, data) => n !== 1 && holds(n, data)
+  const writes: number[] = []
+  vi.spyOn(g.device.queue, 'writeBuffer').mockImplementation((target, at, src, offset = 0, count) => {
+    const data = ArrayBuffer.isView(src) ? new Uint8Array(src.buffer, src.byteOffset + offset, count) : new Uint8Array(src, offset, count)
+    expect(at + data.length).toBeLessThanOrEqual(target.size)
+    if (data.length >= bytes) writes.push(data[0]!)
+  })
+  const read = async (allowance: number) => {
+    const colour = vi.fn()
+    const reader = await frameSource(g, feed, { native: true, luma: 'float32', onCard: colour, keepInputBytes: allowance })
+    try {
+      writes.length = 0
+      const got = await reader.range(0, 3, 'float32')
+      for (const f of got.luma) f.destroy()
+      expect(writes).toEqual([1, 2, 3, 4])
+      writes.length = 0
+      if (allowance >= bytes) {
+        const repeat = await reader.range(0, 0, 'float32')
+        for (const f of repeat.luma) f.destroy()
+        const target = g.device.createBuffer({ size: 1920 * 1080 * 8, usage: GPUBufferUsage.STORAGE })
+        try {
+          const planes = reader.planes!
+          await planes.read(0, 0, async (_, data) => { expect(planes.convert(data, target)).toBe(target) })
+          await reader.range(0, 0, 'gate', (_, encode) => {
+            const encoder = g.device.createCommandEncoder()
+            encode(encoder)
+            g.device.queue.submit([encoder.finish()])
+          })
+        } finally { target.destroy() }
+        expect(writes).toEqual([])
+      }
+      const start = calls.length
+      await reader.range(0, 3, 'gate')
+      expect(colour).toHaveBeenCalledTimes(4)
+      expect(calls.slice(start).filter(c => c.startsWith('submit '))).toHaveLength(4)
+      return writes.slice()
+    } finally { reader.close() }
+  }
+  // Make the first three writes fast enough to stay on the original allocation size.
+  vi.spyOn(performance, 'now').mockReturnValue(0)
+  try {
+    expect(await read(2 * bytes)).toEqual([2, 4])
+    expect(await read(2 * bytes - 1)).toEqual([2, 3, 4])
+    expect(await read(bytes - 1)).toEqual([1, 2, 3, 4])
+  } finally { cache.clear() }
+  expect(stale).toEqual([])
+  expect(made.every(b => b.destroyed)).toBe(true)
+})
 
 const measured = async (direct = 1, padded = 0.1, size = REFERENCE, display = false, depth: 8 | 10 = 8) => {
   const { g, made, stale } = recorder()
@@ -134,7 +226,7 @@ it.for([8, 10] as const)('converts %i-bit planes in the cut submission without a
   expect(made.every(b => b.destroyed)).toBe(true)
 })
 
-const history = async (depth: 8 | 10, gate?: () => Promise<void> | undefined, playing?: () => boolean, timestamps = true) => {
+const history = async (depth: 8 | 10, gate?: () => Promise<void> | undefined, playing?: () => boolean, timestamps = true, keepInputBytes?: number) => {
   const { g, calls, made, stale } = recorder({ timestamps })
   const size = depth === 8 ? REFERENCE : { width: 640, height: 360 }
   const bytes = i420Layout(size, depth).bytes
@@ -144,7 +236,7 @@ const history = async (depth: 8 | 10, gate?: () => Promise<void> | undefined, pl
   const config = { codec: 'avc1.640028', codedWidth: size.width, codedHeight: size.height }
   const feed = cache.source({ config, units, depth, data: async () => { throw new Error('Unexpected decode') } }, 0, 0, 7)
   const e = await engine(g, 'reference', units16())
-  const reader = await frameSource(g, feed, { native: true, luma: 'float32', gate, playing })
+  const reader = await frameSource(g, feed, { native: true, luma: 'float32', gate, playing, keepInputBytes })
   const close = () => {
     reader.close()
     cache.clear()
@@ -152,8 +244,20 @@ const history = async (depth: 8 | 10, gate?: () => Promise<void> | undefined, pl
     expect(stale).toEqual([])
     expect(made.every(b => b.destroyed)).toBe(true)
   }
-  return { g, e, reader, calls, close }
+  return { g, e, reader, calls, close, bytes }
 }
+
+it.for([8, 10] as const)('avoids a repeated upload only on the unscaled grid, depth %i', async (depth) => {
+  const { e, reader, calls, close, bytes } = await history(depth, undefined, undefined, true, BULK * 2)
+  try {
+    const result = await reader.range(0, 0, 'float32')
+    for (const f of result.luma) f.destroy()
+    const before = calls.length
+    await reader.range(0, 0, 'gate', (n, encode) => e.putFromCard(n, encode))
+    const uploads = calls.slice(before).filter(c => c.startsWith('writeBuffer ') && c.includes(' 0 ' + bytes + ' '))
+    expect(uploads).toHaveLength(depth === 8 ? 0 : 1)
+  } finally { close() }
+})
 
 it.for([8, 10] as const)('submits the %i-bit conversion and history copy together before publishing each layer', async (depth) => {
   const { g, e, reader, calls, close } = await history(depth)
@@ -239,7 +343,7 @@ it.for([[1, 'task'], [1, 'draw'], [8, 'draw']] as const)('closing during a displ
     if (!busy) return
     waiting.resolve()
     return display.promise
-  })
+  }, undefined, true, 2 * BULK)
   vi.spyOn(performance, 'now').mockImplementation(() => now)
   vi.spyOn(completion, 'nextTask').mockImplementation(async () => {
     if (phase === 'task') {
@@ -248,6 +352,8 @@ it.for([[1, 'task'], [1, 'draw'], [8, 'draw']] as const)('closing during a displ
     } else busy = true
   })
   try {
+    const linked = await reader.range(0, count - 1, 'float32')
+    for (const f of linked.luma) f.destroy()
     const read = reader.range(0, count - 1, 'gate', (n, encode) => { e.putFromCard(n, encode); now += 3 })
     expect(await Promise.race([read.then(() => 'read'), waiting.promise.then(() => 'display')])).toBe('display')
     reader.close()

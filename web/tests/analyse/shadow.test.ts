@@ -11,6 +11,7 @@ import type { CadenceMode } from '../../src/stream/messages.ts'
 import { ANOTHER_KIND, canLead, cellWeights, F32_FRAME, fourthRead, gateShot, linkable, LONGEST, mayJoin, moveRegions, piecesOf, release, scoutCells, secondaryOf, shadowOn, stageOf, stationaryConflict } from '../../src/analyse/shadow.ts'
 import { sharesPlan } from '../../src/gate/order.ts'
 import { storage } from '../../src/device.ts'
+import { readerLife } from '../../src/source/decode.ts'
 import { attemptBytes, RANGE } from '../../src/gate/attempt.ts'
 import { callsOf } from '../../src/gate/drag.ts'
 import { H, W } from '../../src/host.ts'
@@ -95,6 +96,46 @@ const found = (r: ReturnType<typeof recorder>, moves: (Move | undefined)[]): Sco
     ],
   })),
   cells: moves.map(() => storage(r.g.device, 2 * 32400 * 4)),
+})
+
+it('drops verified inputs before another shot can recycle the same view, including on a failed read', async () => {
+  const r = recorder({ timestamps: true })
+  Object.assign(r.device, { limits: { maxBufferSize: 1 << 26 } })
+  const bytes = new Uint8Array(W * H * 3 / 2)
+  let closed = 0, writes = 0
+  const write = r.device.queue.writeBuffer.bind(r.device.queue)
+  r.device.queue.writeBuffer = (buffer, at, data, offset, length) => {
+    if (data === bytes.buffer) writes++
+    write(buffer, at, data, offset, length)
+  }
+  const shadow = await shadowOn(r.g, {
+    ...unread, holds: (_, data) => bytes === data,
+    planes: () => {
+      const { abort, untilClosed } = readerLife()
+      return {
+        untilClosed, close: () => { closed++; abort() },
+        range: async (first, _last, take) => {
+          await take(first, bytes, [0, 0, 0], { native: true, format: 'I420', matrix: 'bt709' })
+          if (first === 0) throw new Error('failed after the first picture')
+          return { verdict: 'refused', passes: 1, rejected: [], failed: [first + 1], flushed: [] }
+        },
+      }
+    },
+  }, () => undefined, { native: true, direct: true, keepInputBytes: bytes.length })
+  const read = (a: number) => shadow.judge(a, a + 3, 0, found(r, Array(3).fill(undefined)), undefined, 'float32')
+  try {
+    await expect(read(0)).rejects.toThrow('failed after the first picture')
+    expect(closed).toBe(1)
+    bytes.fill(193)
+    expect((await read(4)).stage).toBe('unreadable')
+    expect(closed).toBe(2)
+    expect(writes).toBe(2)
+    const inputs = r.made.filter(b => b.bytes === bytes.length)
+    expect(inputs).toHaveLength(2)
+    expect(inputs.every(b => b.destroyed)).toBe(true)
+  } finally { shadow.destroy() }
+  expect(r.stale).toEqual([])
+  expect(r.made.every(b => b.destroyed)).toBe(true)
 })
 
 it('rejects a collapsed motion without losing the next shot or retaining its grids', async () => {

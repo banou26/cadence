@@ -1774,6 +1774,17 @@ linking reader never requests scout luma or the separate conversion
 from RGBA. Allocate its reusable RGBA16 target only when a colour
 read actually needs one. A caller supplying a target keeps ownership.
 
+For a complete unscaled shot, the linking read can upload verified
+planes to private buffers for the colour and output checks. Reuse a
+buffer only for the same immutable view from the scan window. Keep the
+ordinary upload for other views. Charge the full allocation, including
+bulk padding, against 256 MiB. Reduce this allowance so the stored
+planes, the shot's full precision luma and any open shot's half
+precision luma together fit in 360 full precision luma frames.
+Do not keep inputs for sections, diagnostics or deferred checks.
+Release the buffers before the scan can reuse its slots, including
+after cancellation or a refused read.
+
 The live cut scan converts native planes in the same GPU submission
 that judges the cut. After any resize, each 64 by 8 tile writes the
 scout's half luma and the small frame of RGB means. Compute both from

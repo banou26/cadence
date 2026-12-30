@@ -26,6 +26,9 @@ export type Options = ReadOptions & {
   /** Unused full precision luma buffers on this device. A linking read takes ownership
    * of each buffer it removes and overwrites every pixel before handing it on. */
   spareLuma32?: GPUBuffer[]
+  /** GPU bytes for verified planes shared by linking, colour and the output checks.
+   * Close this reader before the shot ends and the feed can recycle those views. */
+  keepInputBytes?: number
   /** Read native I420 planes. The card consumer gets the converted RGBA16 buffer. */
   native?: boolean
   /** Make native luma in a pass of its own, as for RGBA frames. Only the comparison of the two conversions asks for it. */
@@ -123,7 +126,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
     if (keep === 'card' && !upload && !options.onCard && !display) throw new Error('card range needs an onCard consumer')
     const t = stages()
     const w0 = performance.now()
-    let link: ((data: Uint8Array, frame: GPUBuffer) => void) | undefined
+    let link: ((data: Uint8Array, frame: GPUBuffer, allowance: number) => void) | undefined
     if (keep === 'float32') {
       if (!native?.link) throw new Error('float32 range needs a native scan source')
       link = await reader.untilClosed(native.link())
@@ -173,7 +176,8 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
             return
           }
           if (link) {
-            link(bytes, frame)
+            const allowance = options.keepInputBytes ?? 0
+            link(bytes, frame, allowance > 0 && feed.holds?.(n, bytes) ? allowance : 0)
             t.luma += performance.now() - start
             return
           }

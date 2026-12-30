@@ -54,6 +54,10 @@ onBoth('native colour', (power) => {
     expect(r.comparison!.linkErrors).toEqual({ separate: 0, fused: 0 })
     expect(r.comparison!.linkHashes.fused).toBe(r.comparison!.linkHashes.reference)
     expect(r.comparison!.linkHashes.fused).toBe(r.comparison!.linkHashes.separate)
+    expect(r.comparison!.luma).toBe(r.comparison!.linkHashes.reference)
+    expect(r.comparison!.other).not.toBe(r.comparison!.fused.rgb)
+    expect(r.comparison!.kept).toBe(r.comparison!.fused.rgb)
+    expect(r.comparison!.colour).toBe(r.comparison!.fused.rgb)
     return r
   }
   it('keeps all ten bits through the reference colour filter', async () => {

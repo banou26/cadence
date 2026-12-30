@@ -13,7 +13,7 @@ import type { Checked } from './selection.ts'
 import { compileAhead, compileScan } from '../analyse/compile.ts'
 import { AHEAD, cutScan } from '../analyse/cuts-gpu.ts'
 import { shadowOn, timingFor } from '../analyse/shadow.ts'
-import { LONGEST } from '../host.ts'
+import { H, LONGEST, W } from '../host.ts'
 import { exactOf } from '../link/exact.ts'
 import { pacer } from '../pace.ts'
 import { outputsIn } from '../record/index.ts'
@@ -250,8 +250,11 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     const linking = performance.now()
     source.feed.planes ??= nativeReader(hooks.simd)
     const feed = second?.revisit?.source(source.feed, source.base) ?? saved.source(source.feed, source.base, a, b)
+    // A retry can leave another shot's half-precision luma on the device.
+    const room = (LONGEST - count) * W * H * 4 - frames.length * W * H * 2
     const sh = await shadowOn(g, feed, hooks.yield, {
       native: true, local: true, direct: true, timing, spare: part ? spare : undefined,
+      keepInputBytes: part || tapOn() ? 0 : Math.max(0, Math.min(256 * 1024 * 1024, room)),
       playing: () => hooks.head().playing,
       independentLimit: () => independentLimit(hooks.head().mode),
     }).catch((error: unknown) => {

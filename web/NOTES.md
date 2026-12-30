@@ -16862,3 +16862,34 @@ A paused video can already have the entire input window buffered.
 The three frame periods in the tests retain at most 256 swatches
 over 90 seconds. Both schedules still cover all eight phases in
 each set of eight attempts, even where the spacing changes.
+
+## Reusing verified native uploads, 30 December 2026
+
+The control was 7447f7e3. Two instrumented workers alternated on
+12 buffered 1080p AVC clips with WebCodecs, three pairs per clip.
+Playback was paused. Timing includes startup and the decision.
+Each arm analysed 223.848625 seconds of video. The new worker kept
+up to 256 MiB of immutable planar input for the current shot only,
+starting at full precision linking. All 13428 output comparisons
+and all decisions matched on each computer.
+
+| Computer | Bytes written, before and after | Elapsed seconds | Realtime | Pairs faster |
+| --- | --- | --- | --- | --- |
+| RTX 5090, Chrome 158 | 64451116172 to 48497158444 | 101.3547 to 99.3686 | 2.209x to 2.253x | 25 of 36 |
+| M6, Chromium 159 | 79531025972 to 61832939324 | 122.9811 to 121.6763 | 1.820x to 1.840x | 17 of 36 |
+
+Colour checks took 19.70% less time on the desktop and 13.61%
+less on M6. Setting up the tracker took 3.03% and 5.21% longer.
+Removing one clip at a time left between 1.51% and 2.38% less total
+time on the desktop and 0.06% to 1.49% less on M6. The latter
+was close to even and the median M6 pair took 11 ms longer.
+On a busy Radeon 890M all 6144 output comparisons matched and
+uploads fell by 21.86%. Its clock fell near 600 MHz during the run.
+
+Counting only the current shot would leave too much space on a
+second search. With 311 pictures and 49 half precision pictures
+still open, only 203212800 bytes remain. The scan batch has its
+own reserve. A zero allowance uses the ordinary upload. Tests
+exercise both sides of the bulk transfer threshold, a recycled
+view after a failed read, and both colour destinations after
+the ordinary buffer has been overwritten by a different picture.

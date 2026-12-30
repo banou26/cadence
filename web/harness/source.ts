@@ -83,7 +83,9 @@ export const lastPictures = async (base64: string, limit?: number, mode: boolean
 const compareScans = async (g: Gpu, depth: 8 | 10, bytes: Uint8Array) => {
   const memory = planeWindow(bytes.length)
   memory.put(0, bytes)
-  const feed = memory.source({ config: { codec: 'avc1.640028' }, units: [{ n: 0, key: true }], depth, data: async () => { throw new Error('Unexpected decode') } }, 0, 0, 0)
+  memory.put(1, new Uint8Array(bytes.length))
+  const feed = memory.source({ config: { codec: 'avc1.640028' }, units: [{ n: 0, key: true }, { n: 1, key: false }], depth,
+    data: async () => { throw new Error('Unexpected decode') } }, 0, 0, 1)
   const shadow = await shadowOn(g, feed, () => undefined, { native: true })
   const full: GPUBuffer[] = []
   let rgb: GPUBuffer
@@ -116,6 +118,9 @@ const compareScans = async (g: Gpu, depth: 8 | 10, bytes: Uint8Array) => {
     } finally { luma.destroy() }
   }
   const separate = await source(true), fused = await source(false)
+  const replay = await frameSource(g, feed, {
+    native: true, luma: 'float32', keepInputBytes: bytes.length, onCard: (_, buffer) => { rgb = buffer },
+  })
   const link = async (direct: boolean) => {
     linking = true
     try {
@@ -135,8 +140,28 @@ const compareScans = async (g: Gpu, depth: 8 | 10, bytes: Uint8Array) => {
     const hashes = { separate: await sample(separate), fused: await sample(fused) }
     const original = await link(false), direct = await link(true)
     const linkHashes = { separate: original.hash, fused: direct.hash, reference: await hash(reference) }
-    return { ...hashes, linkHashes, linkErrors: { separate: original.wrong, fused: direct.wrong } }
+    // Let the other picture overwrite the ordinary input, then read the kept one into the gate.
+    const pair = await replay.range(0, 1, 'float32')
+    try {
+      const luma = await hash(await read(g.device, pair.luma[0]!, W * H * 4))
+      await replay.range(1, 1, 'card')
+      const other = await hash(await read(g.device, rgb!, W * H * 8))
+      await replay.range(0, 0, 'card', (_, encode) => {
+        const enc = g.device.createCommandEncoder()
+        rgb = encode(enc)
+        g.device.queue.submit([enc.finish()])
+      })
+      const kept = await hash(await read(g.device, rgb!, W * H * 8))
+      const target = storage(g.device, W * H * 8)
+      try {
+        const planes = replay.planes!
+        await planes.read(0, 0, async (_, data) => { planes.convert(data, target) })
+        const colour = await hash(await read(g.device, target, W * H * 8))
+        return { ...hashes, linkHashes, linkErrors: { separate: original.wrong, fused: direct.wrong }, luma, other, kept, colour }
+      } finally { target.destroy() }
+    } finally { for (const image of pair.luma) image.destroy() }
   } finally {
+    replay.close()
     separate.close()
     fused.close()
     shadow.destroy()

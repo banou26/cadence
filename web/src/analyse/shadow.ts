@@ -475,6 +475,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   playing?: () => boolean
   independentLimit?: () => number | undefined
   spare?: SectionBuffers
+  /** Cache verified native planes only until this judgment finishes. */
+  keepInputBytes?: number
 } = {}) => {
   const { native = false, local = false } = options
   const { device } = g
@@ -503,12 +505,18 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     const me = {} as { src: FrameSource }
     me.src = await frameSource(g, feed, {
       gate: pace, playing: options.playing, native, luma: options.direct ? 'float32' : undefined, spareLuma32: options.spare?.luma,
+      keepInputBytes: options.keepInputBytes,
       onCard: (n, rgba, kind) => { if (live === me) sink?.(n, rgba, kind) },
     })
     live = me
     return me.src
   }
   const source = async () => live?.src ?? await openSource()
+  const closeSource = () => {
+    const old = live
+    live = undefined
+    old?.src.close()
+  }
   await openSource()
   const unit = lumaPipe && storage(device, UNIT)
   const { costs, alignments, perRow, packer } = options.timing ?? timingFor()
@@ -584,11 +592,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         if (sink === each) sink = undefined
       }
     },
-    abandon: () => {
-      const old = live
-      live = undefined
-      old?.src.close()
-    },
+    abandon: closeSource,
   })
 
   const linked = async (a: number, b: number, base: number, s: Scouted, input?: Kept | 'float32'): Promise<Shadowed & { moved?: Linked }> => {
@@ -984,10 +988,11 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   }
 
   const destroy = () => {
-    live?.src.close()
-    live = undefined
+    closeSource()
     unit?.destroy()
     for (const r of rows.values()) r.destroy()
   }
-  return { judge, gated, luma32, destroy, costs }
+  // Feed.holds expires at the shot boundary, even if the caller retains this analyser.
+  const judgeShot: typeof judge = options.keepInputBytes ? (...args) => judge(...args).finally(closeSource) : judge
+  return { judge: judgeShot, gated, luma32, destroy, costs }
 }

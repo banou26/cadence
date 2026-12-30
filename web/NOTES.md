@@ -16575,3 +16575,21 @@ bytes instead of 122062464. Chain search took 5.640 instead of 6.012
 seconds. The complete analysis took 119.325 instead of 119.850 seconds,
 a small difference. All 6084 output checks agreed. The two luma
 formats also matched on the dense followed by sparse inputs.
+
+## Measuring the sides a frame can expose, 30 December 2026
+
+On 283 trajectories, 49323 outputs had borders. Of those, 22449 had
+no supplier and 4307 more had no open side a supplier could fill.
+With the live gate's side limits, the replay of alpha.29 (51d0461c)
+went from 132839760 ring workgroups to 73775054. On the same plans,
+a proof that already prepared the drawing can replace 8542 separate
+jobs with a clear of the tally. This replay fixes the costs.
+
+In sixteen pairs of eight 1080p AVC clips on Radeon 890M Chrome 158,
+the check of moved pictures took 51.407 instead of 52.827 seconds
+and complete analysis 122.868 instead of 124.915. All 6084 output
+checks agreed. The synthetic test compares the flags, colours and
+tally with the full display check while moving to opposite sides of
+a drawing. A diagnostic plan originally let a swap of the sides go
+unnoticed because all four still ran. Exercise the live grid. Swapping
+the sides and keeping a previous refusal are now caught separately.

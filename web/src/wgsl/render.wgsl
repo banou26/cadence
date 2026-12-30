@@ -17,7 +17,8 @@ struct Candidate { layer: u32, m: i32, separable: u32, pos: u32, mv: Move, judge
 // reading of frame n under the lead, which reads the moved picture; separable: its positions are the host's (`pos`)
 struct Reading { layer: u32, kind: u32, lead: u32, separable: u32, pos: u32, pad0: u32, pad1: u32, pad2: u32, mv: Move }
 struct Plan {
-  // flags: bit 0 for sides at sidesAt, then 2 or 4 to finish a horizontal or vertical translation on display
+  // Flags: 1 for the sides table, 2 or 4 for the display axis.
+  // The gate sets 8 and lists possible judgement sides in bits 4 to 7.
   zero: f32, tau: f32, near: f32, layer: u32, candidates: u32, readings: u32, flags: u32, sidesAt: u32,
   // the border's boxes: top rows [0, y0), bottom rows [y1, H), left [0, x0) and right [x1, W) of rows [y0, y1); a lead
   // that is not separable has them about the rectangle it surely shows (`inner`), or none: the whole frame is one box
@@ -709,6 +710,8 @@ var<workgroup> wrefused: atomic<u32>;
 // which candidates each side needs judged: those that show one of its bare pixels
 @compute @workgroup_size(256)
 fn need(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
+  // No lane of need reads the refusal word. Fill uses it in a later dispatch.
+  if ((plan.flags & 8u) != 0u && g.x == 0u && g.y == 0u) { atomicStore(&out[4], 0u); }
   if (l < 4u) { atomicStore(&wneed[l], 0u); }
   workgroupBarrier();
   let p = border(g.x + g.y * 65535u * 256u);
@@ -740,8 +743,14 @@ var<workgroup> wlift: array<f32, 256>;
 // thread: frame n's value against the 3 x 3 low and high of the candidate's frame read bilinearly where q lies in it
 @compute @workgroup_size(256)
 fn judge(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
-  let c = w.y / 4u;
-  let s = w.y % 4u;
+  var c = w.y / 4u;
+  var s = w.y % 4u;
+  if ((plan.flags & 8u) != 0u) {
+    c = w.y;
+    var remaining = plan.flags >> 4u;
+    for (var k = 0u; k < w.z; k++) { remaining &= remaining - 1u; }
+    s = firstTrailingBit(remaining);
+  }
   let i = w.x * 256u + l;
   // (no return before the barriers: they are met in uniform control flow, the work skipped where not asked)
   let o = select(0u, offsetOf(plan.candidate[min(c, CANDIDATES - 1u)]), c < plan.candidates);
@@ -851,9 +860,14 @@ const MISSING: u32 = 32u;
 // flags: the bits above (MISSING marks a pixel the pass wrote), and in bits 8 to 15 the frame that filled it, m - n + 64 (0: none did)
 @compute @workgroup_size(256)
 fn borderA(@builtin(global_invocation_id) g: vec3u) {
+  let alone = (plan.flags >> 3u) == 1u;
+  if (alone && g.x == 0u && g.y == 0u) { atomicStore(&out[4], 0u); }
   let p = border(g.x + g.y * 65535u * 256u);
   if (p.x < 0 || shows(plan.lead, p.x, p.y)) { return; }
-  let filled = sideV[u32(p.y) * W + u32(p.x)];
+  var filled: vec4f;
+  if (!alone) { filled = sideV[u32(p.y) * W + u32(p.x)]; }
+  else if (keepsEdge(sideOf(p.x, p.y))) { filled = vec4f(finalPixel(u32(p.x), u32(p.y)), 0.0); }
+  else { filled.a = bitcast<f32>(LEFT_OPEN); }
   var v = filled.rgb;
   var came = bitcast<u32>(filled.a) >> 8u;
   var bare = false;
@@ -862,11 +876,13 @@ fn borderA(@builtin(global_invocation_id) g: vec3u) {
     // no frame filled it: the moved frame where a refused frame shows it (its edge repeated outward), else frame n's own
     came = 0u;
     v = texel(plan.layer, p.x, p.y);
-    let refused = atomicLoad(&out[4]);
-    for (var c = 0u; c < plan.candidates; c++) {
-      if ((refused & (1u << offsetOf(plan.candidate[c]))) != 0u && shows(plan.candidate[c].mv, p.x, p.y)) {
-        v = finalPixel(u32(p.x), u32(p.y));
-        break;
+    if (!alone) {
+      let refused = atomicLoad(&out[4]);
+      for (var c = 0u; c < plan.candidates; c++) {
+        if ((refused & (1u << offsetOf(plan.candidate[c]))) != 0u && shows(plan.candidate[c].mv, p.x, p.y)) {
+          v = finalPixel(u32(p.x), u32(p.y));
+          break;
+        }
       }
     }
   }

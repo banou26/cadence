@@ -10,6 +10,21 @@ let page: Page, close: () => Promise<void>
 beforeAll(async () => { ({ page, close } = await openHarness()) })
 afterAll(async () => close?.())
 
+onBoth('the gate border on consecutive outputs of a drawing', (power) => {
+  it('matches the complete fill across refused, bare, kept and supplied edges', async () => {
+    const r = await call(page, 'compareBorders', [power])
+    expect(r.uncaptured).toEqual([])
+    expect(r.different).toBe(0)
+    expect(r.missing).toBeGreaterThan(r.bare)
+    expect(r.bare).toBeGreaterThan(0)
+    expect(r.filled).toBeGreaterThan(0)
+    expect(r.refused[0]).toBeGreaterThan(0)
+    expect(r.refused[1]).toBe(0)
+    expect(r.refused[2]).toBeGreaterThan(0)
+    expect(r.refused[3]).toBe(0)
+  })
+})
+
 // A made-up scene whose right picture is known at every instant (kept.ts): text and black bars that keep their place
 // over a picture that a camera carries by 2.5 px a frame each way, or by 5.
 onBoth('a graphic that keeps its place over the moving picture', (power) => {

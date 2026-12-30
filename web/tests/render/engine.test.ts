@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { H, W } from '../../src/host.ts'
 import { tapValues } from '../../src/record/track.ts'
+import { moveOf, rectOf, type Plan } from '../../src/render/host.ts'
 import { engine, LAYERS, SLOTS } from '../../src/render/index.ts'
 import { ZOOM_WORDS, zoomWeights } from '../../src/render/weights.ts'
 import { units16 } from '../../src/source/host.ts'
@@ -437,6 +438,67 @@ describe('what the gate\'s passes read', () => {
     expect(e.movedOf(translation(0))).toBe(e.sides.moved)
     expect(new Set([e.sides.v, e.sides.n, e.sides.moved, e.sides.P, e.sides.tally, e.sides.store]).size).toBe(6)
   })
+})
+
+it('schedules only the requested border checks in the gate', async () => {
+  const { g, calls } = recorder()
+  const e = await engine(g, 'reference', units16(), 2)
+  for (let n = 0; n < 3; n++) e.put(n, frame)
+  const names = new Map(calls.flatMap(line => {
+    const m = /^createComputePipelineAsync (#\d+) (\S+) /.exec(line)
+    return m ? [[m[1]!, m[2]!] as const] : []
+  }))
+  const send = (plan: Plan) => {
+    const start = calls.length
+    encode(g, e.outputOn(plan, 0.01, 'gate').job)
+    let label = ''
+    return calls.slice(start).flatMap(line => {
+      if (line.startsWith('  setPipeline ')) label = names.get(line.trim().split(' ')[1]!)!
+      return line.startsWith('  dispatchWorkgroups ') && ['clearRefused', 'need', 'judge', 'fill', 'borderA'].includes(label)
+        ? [label === 'judge' ? line.trim() : label] : []
+    })
+  }
+  const run = (dx: number, dy: number, own = 0, empty = false) => {
+    const p = translation(1, dx, dy)
+    return send({ ...p, sides: undefined, sideMatrix: p.lead.r, own, candidates: empty ? [] : p.candidates })
+  }
+  try {
+    expect(run(3.25, 1.25, 0, true)).toEqual(['borderA'])
+    expect(run(1.25, -1.25, 15)).toEqual(['borderA'])
+    expect(run(-5, 0)).not.toContain('clearRefused')
+    expect(run(3.25, -2.5)).toContain('dispatchWorkgroups 60 2 2')
+    expect(run(3.25, -1, 4)).toContain('dispatchWorkgroups 34 2 1')
+    expect(run(-4.75, 0)).toContain('dispatchWorkgroups 34 2 1')
+    expect(run(0, 6.125)).toContain('dispatchWorkgroups 60 2 1')
+    const p = translation(1, 3, 0)
+    for (const a of [[-1, 0, W + 2, 0, 1, 0, 0, 0, 1], [-1, 0, -3, 0, -1, 0, 0, 0, -1]]) {
+      const plan = { ...p, lead: moveOf(a), rect: rectOf(a, [H, W]), sides: undefined, sideMatrix: a }
+      expect(send(plan)).toContain('dispatchWorkgroups 34 2 1')
+      expect(send({ ...plan, own: 2 })).toEqual(['borderA'])
+    }
+    expect(send({ ...p, own: 5, sideMatrix: p.lead.r })).toContain('dispatchWorkgroups 60 2 2')
+    expect(send({ ...p, sides: undefined, rect: undefined })).toContain('dispatchWorkgroups 60 2 4')
+    const held = { ...p, own: 2, sides: undefined, sideMatrix: p.lead.r }
+    expect(send(held)).toEqual(['borderA'])
+    e.put(2 + LAYERS, frame)
+    expect(() => send(held)).toThrow(/frame 2 is not in the store/)
+  } finally { e.destroy() }
+})
+
+it.for([
+  { width: 4, height: 100, groups: 2 },
+  { width: 1080, height: 1920, groups: 60 },
+])('sizes a vertical ring for $width by $height', async ({ width, height, groups }) => {
+  const { g, calls } = recorder()
+  const e = await engine(g, 'reference', units16(), 2, { width, height })
+  try {
+    for (let n = 0; n < 3; n++) e.put(n, frame)
+    const p = zoom(1)
+    const a = [1, 0, -1, 0, 1, 0, 0, 0, 1]
+    const plan = { ...p, lead: moveOf(a), inner: undefined, rect: rectOf(a, [height, width]), sideMatrix: a }
+    encode(g, e.outputOn(plan, 0.01, 'gate').job)
+    expect(calls).toContain(`  dispatchWorkgroups ${groups} 1 1`)
+  } finally { e.destroy() }
 })
 
 it('finishes prepared frames without a codes pass and binds only the necessary shifts and border candidates', async () => {

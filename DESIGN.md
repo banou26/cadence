@@ -2735,6 +2735,9 @@ write every source colour and zero alpha to the prepared picture, even
 outside the motion or lighting support. Each band still verifies its
 rows. Always reset the border and process graphics after the proof.
 A reused proof or an already prepared drawing cannot make this copy.
+Without a graphic, clear the whole border tally in the encoder before
+this output instead of allocating a plan and a separate preparation
+pass just for that clear. Keep the drawing change in the history checks.
 Keep the timing of work left after this copy separate from the cost of
 preparing a full drawing. A long pan must not lower the estimate used
 when a later zoom needs to copy all its pixels.
@@ -2963,6 +2966,21 @@ For separable border and motion checks mark a sample outside the half-pixel
 margin with -1 in its coordinate table. Test the original double before rounding
 and clamping valid positions to the image. Outside samples supply no colour
 evidence. They still count as outside for the test of which track may carry a pixel.
+
+For a gate border, schedule the ring comparison only for sides that
+can request a candidate. A side keeping its own edge cannot request
+one. With the separable side table made from its matrix at upload,
+an exposed pixel's winning coordinate is past an end of the source.
+Bound each coordinate by its two endpoints, keeping both sides on
+a general projection. Every retained side checks the entire ring
+in the original groups of 256, in the same candidate order.
+
+At the start of a gate border, clear the refused frame word in the
+request pass. When no candidate can be requested, make the unfilled
+pixel directly in the first guard and clear the word there. A side
+keeping its edge uses the moved colour. An open edge keeps its usual
+bare test, source colour and readings. The previous judged frames,
+all candidate layers and any earlier edge history are still required.
 
 The gate checks the moved picture and the filled edge with its flags. It leaves the final edge
 correction and byte packing to the renderer. The live display draws directly from the moved

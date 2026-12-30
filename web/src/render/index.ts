@@ -9,7 +9,7 @@ import type { Repair } from '../source/host.ts'
 import { compute, eachOf, moduleOf, oncePerDevice } from '../device.ts'
 import { cellSize, largePicture, REFERENCE, type Size } from '../source/size.ts'
 import { repairMatrix, scale16Of, UNIT, units16 } from '../source/host.ts'
-import { DISPLAY, FAR, GAIN, MOST_STEPS, NEAR32, positionsOf, sidesOf } from './host.ts'
+import { DISPLAY, FAR, GAIN, MOST_STEPS, NEAR32, RING, positionsOf, sidesOf, sxOf, syOf } from './host.ts'
 import { CANDIDATES, drawShader, liveShader, READINGS, renderShader, smearShader } from './shaders.ts'
 import { ZOOM_WORDS, zoomWeights } from './weights.ts'
 
@@ -132,7 +132,7 @@ const makeEngine = async (g: Gpu, mode: Mode, table: Float32Array | undefined, s
   const { width: W, height: H } = size
   const { POSITIONS, POSITION_WORDS } = layoutOf(size)
   const raster: [number, number] = [H, W]
-  const RING_GROUPS = Math.ceil(8 * Math.max(W, H) / 256)
+  const RING_GROUPS = Math.ceil(RING * Math.max(W, H) / 256)
   const reference = source !== 'tab'
   if (!Number.isInteger(slots) || slots < 1) throw new Error(`render: ${slots} plan slots`)
   const values = reference ? table! : UNIT
@@ -245,7 +245,7 @@ const makeEngine = async (g: Gpu, mode: Mode, table: Float32Array | undefined, s
 
   /** The plan's words, into the next slot; `n` the frame whose layer is `plan.layer`. A plan's frames are its shot's,
    * the store's are `base` + those. */
-  const writePlan = (n: number, plan?: Plan, tau = 0, base = 0, reach = 0, leadOnly = false, kept = plan?.kept) => {
+  const writePlan = (n: number, plan?: Plan, tau = 0, base = 0, reach = 0, leadOnly = false, kept = plan?.kept, borderFlags = 0) => {
     alive()
     const s = plans[slot]!
     slot = (slot + 1) % slots
@@ -268,7 +268,7 @@ const makeEngine = async (g: Gpu, mode: Mode, table: Float32Array | undefined, s
     if (kept) u.set(kept.zone, ZONE_AT)
     if (plan) {
       if (plan.borderHistory) for (const { m } of plan.borderHistory) layerOf(base + m)
-      u[6] = finalAxis(plan)
+      u[6] = finalAxis(plan) | borderFlags
       u[4] = plan.candidates.length
       u[5] = plan.readings.length
       writeMove(u, f, i, 8, plan.lead, plan.rect, plan.inner, plan.own | (plan.measureEdge ? 16 : 0) | reach)
@@ -351,7 +351,7 @@ const makeEngine = async (g: Gpu, mode: Mode, table: Float32Array | undefined, s
     return held.bind
   }
   type Entry = keyof typeof pipes
-  const run = (pass: GPUComputePassEncoder, entry: Entry, bindGroup: GPUBindGroup, groups: [number, number?]) => {
+  const run = (pass: GPUComputePassEncoder, entry: Entry, bindGroup: GPUBindGroup, groups: [number, number?, number?]) => {
     pass.setPipeline(pipes[entry])
     pass.setBindGroup(0, bindGroup)
     pass.dispatchWorkgroups(...groups)
@@ -378,6 +378,22 @@ const makeEngine = async (g: Gpu, mode: Mode, table: Float32Array | undefined, s
   /** One moved output (P must hold frame plan.n), its codes into `target` (W x H words). */
   const output = (plan: Plan, tau: number, target: GPUBuffer, base = 0): Weighted => outputOn(plan, tau, target, base).job
 
+  // At an exposed pixel the winning side has positive overhang.
+  // Each separable coordinate is monotone, including a reversed axis.
+  const borderSides = (plan: Plan) => {
+    if (!plan.candidates.length) return 0
+    let sides = 15
+    const a = plan.sideMatrix
+    if (a && plan.rect && !plan.sides && a[8] && Number.isFinite(a[8])) {
+      const x = sxOf(a, 0), u = sxOf(a, W - 1), y = syOf(a, 0), v = syOf(a, H - 1)
+      if (Number.isFinite(x) && Number.isFinite(u) && Number.isFinite(y) && Number.isFinite(v)) {
+        sides = Number(Math.min(x, u) < 0) | (Number(Math.max(x, u) > W - 1) << 1)
+          | (Number(Math.min(y, v) < 0) << 2) | (Number(Math.max(y, v) > H - 1) << 3)
+      }
+    }
+    return sides & ~plan.own
+  }
+
   type Reach = { buffer: GPUBuffer, at: number, counter: number }
 
   /** Return the job and its plan slot. The gate reads the moved picture and borderA's values and flags.
@@ -402,9 +418,11 @@ const makeEngine = async (g: Gpu, mode: Mode, table: Float32Array | undefined, s
       for (const c of plan.candidates) layerOf(base + c.m)
       for (const r of plan.readings) layerOf(base + r.frame)
     }
-    const s = writePlan(plan.n, plan, tau, base, address, !packed && borderCount === 0)
+    const sides = target === 'gate' && borderCount ? borderSides(plan) : undefined
+    const flags = sides === undefined ? 0 : 8 | (sides << 4)
+    const s = writePlan(plan.n, plan, tau, base, address, !packed && borderCount === 0, plan.kept, flags)
     const buffers = bindingsFor(s)
-    const passes: [Entry, GPUBindGroup, [number, number?]][] = []
+    const passes: [Entry, GPUBindGroup, [number, number?, number?]][] = []
     const moved = pictureOf(plan)
     const diagonal = target === 'gate' && plan.lead.translation && !plan.lead.x.whole && !plan.lead.y.whole ? shift : undefined
     if (moved !== P && !diagonal) {
@@ -419,10 +437,21 @@ const makeEngine = async (g: Gpu, mode: Mode, table: Float32Array | undefined, s
       const groups: [number] = [Math.ceil(borderCount / 256)]
       // the fill (render._single at 72d69fd): which candidates each side needs judged, their judging on the ring, the
       // fill a pixel at a time; then the guard
-      passes.push(['clearRefused', b, [1]], ['need', b, groups])
-      const count = packed ? CANDIDATES : plan.candidates.length
-      if (count) passes.push(['judge', b, [RING_GROUPS, count * 4]])
-      passes.push(['fill', b, groups])
+      if (target !== 'gate') passes.push(['clearRefused', b, [1]])
+      if (sides !== 0) {
+        passes.push(['need', b, groups])
+        if (sides === undefined) {
+          const count = packed ? CANDIDATES : plan.candidates.length
+          if (count) passes.push(['judge', b, [RING_GROUPS, count * 4]])
+        } else {
+          let count = 0
+          for (let bits = sides; bits; bits &= bits - 1) count++
+          const across = sides & 3 ? Math.min(RING, W) * H : 0
+          const down = sides & 12 ? Math.min(RING, H) * W : 0
+          passes.push(['judge', b, [Math.ceil(Math.max(across, down) / 256), plan.candidates.length, count]])
+        }
+        passes.push(['fill', b, groups])
+      }
       passes.push(['borderA', b, groups])
       if (target !== 'gate') passes.push(['borderB', b, groups])
     }

@@ -399,6 +399,66 @@ export const renderFrames = async (power: Power, set: string, shot: number, fram
   return { info: g.info, rows, uncaptured: [...g.uncaptured] }
 }
 
+/** Compare a sequence of live gate borders with the complete display check.
+ * Alternate the exposed edges of one drawing without clearing its history. */
+export const compareBorders = async (power: Power) => {
+  const g = await open(power)
+  const { device } = g
+  const size = { width: 160, height: 96 }
+  const e = await engine(g, 'reference', units16(), 2, size)
+  const matrices = Array.from({ length: 5 }, (_, n) => [1, 0, 73 * n, 0, 1, 45 * n, 0, 0, 1]).flat()
+  const model = shotOf(parseShot({
+    frames: [0, 4], first: 0, outputs: 13, verdict: 'moved',
+    moved: { tau: 0.02, lead: 0, tracks: [{ model: 'translation', support: 1, matrices }] },
+  }), 'neighbour', size)
+  const move = (t: number) => {
+    const plan = planOf({ ...model, readingsOnly: true, measureEdge: true }, t, false, 2)
+    if (!plan.sideMatrix || !plan.candidates.length) throw new Error('Expected a live grid and neighbours.')
+    return plan
+  }
+  const left = move(2.4), right = move(1.6)
+  const cases = [left, { ...right, candidates: [] }, right, { ...left, own: 15 }, { ...left, own: 1 }, { ...right, own: 8 }]
+  const collect = async (target: 'gate' | 'display') => {
+    const list = []
+    for (const [i, plan] of cases.entries()) {
+      const enc = device.createCommandEncoder()
+      enc.clearBuffer(e.sides.v)
+      const pass = enc.beginComputePass()
+      const jobs = i ? [] : [e.prepare(plan.n)]
+      jobs.push(e.outputOn(plan, 0.02, target).job)
+      for (const job of jobs) (typeof job === 'function' ? job : job[0])(pass)
+      pass.end()
+      device.queue.submit([enc.finish()])
+      const flags = new Uint32Array(await read(device, e.sides.v))
+      const history = new Uint32Array(await read(device, e.sides.tally))
+      list.push({ flags, history })
+    }
+    return list
+  }
+  try {
+    for (let n = 0; n < 5; n++) {
+      const frame = new Uint16Array(size.width * size.height * 4)
+      frame.fill(n % 2 ? 52000 : 8000)
+      e.put(n, frame)
+    }
+    const full = await collect('display')
+    const gate = await collect('gate')
+    let different = 0, missing = 0, bare = 0, filled = 0
+    for (const [k, { flags, history }] of gate.entries()) {
+      const want = full[k]!
+      for (let i = 0; i < history.length; i++) if (history[i] !== want.history[i]) different++
+      for (let i = 0; i < flags.length; i++) {
+        if (flags[i] !== want.flags[i]) different++
+        if (i % 4 !== 3) continue
+        if (flags[i]! & 32) missing++
+        if (flags[i]! & 128) bare++
+        if (flags[i]! >>> 8) filled++
+      }
+    }
+    return { different, missing, filled, bare, refused: gate.map(x => x.history[4]), uncaptured: [...g.uncaptured] }
+  } finally { e.destroy(); device.destroy() }
+}
+
 /** Compare the two display paths on the same adapter. Use a texture in the canvas format so the
  * low-power adapter can run the check even when it cannot present a canvas. */
 export const renderDirect = async (power: Power) => {

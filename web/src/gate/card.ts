@@ -222,7 +222,7 @@ export const holdUnitsOf = (h: HoldUnits, output: number, moving: Moving, live =
  * this output and the two before. `moving`: the shot's moving tracks (`Moving`; none: one translation).
  * With a budget, keep only the first batch and stop at the first output it cannot take. */
 export const unitsOf = (outputs: {
-  kind: OutputKind, prepare: boolean, copySide?: number, follows?: boolean, passes?: keyof typeof BANDED, joined?: boolean, selective?: boolean, strictOnly?: boolean, isolate?: boolean,
+  kind: OutputKind, prepare: boolean, clearOnly?: boolean, copySide?: number, follows?: boolean, passes?: keyof typeof BANDED, joined?: boolean, selective?: boolean, strictOnly?: boolean, isolate?: boolean,
   holds?: HoldUnits[], detail?: boolean, drag?: boolean,
 }[], moving: Moving = [1, 0], readingsOnly = false, budget?: { costs: Costs, room: Room }): Unit[] => {
   const units: Unit[] = []
@@ -231,7 +231,7 @@ export const unitsOf = (outputs: {
   for (let output = 0; output < limit; output++) {
     const o = outputs[output]!, start = units.length
     if (o.holds) for (const h of o.holds) units.push(...holdUnitsOf(h, output, moving, readingsOnly))
-    if (o.prepare) units.push({ kind: 'prepare', output, rows: 1, job: true, ...(o.copySide !== undefined && { copied: true }) })
+    if (o.prepare && !o.clearOnly) units.push({ kind: 'prepare', output, rows: 1, job: true, ...(o.copySide !== undefined && { copied: true }) })
     units.push({ kind: o.kind, output, rows: 1, job: true })
     const add = (kind: Kind) => units.push({
       kind, output, rows: H, job: false, ...(BY_TRACKS.includes(kind) && { moving }),
@@ -938,7 +938,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       // The two lighting passes may borrow the follow words only when this
       // output is about to replace them for the same drawing.
       const reuse = opt.readingsOnly && follows && !selective && leadIndex >= 0 && before[k]!.length > 0
-      return { kind, a, b, prepare, copySide, save, joined, follows, followed, selective, strictOnly, isolate, reuse, passes, holds: before[k], slot, repeated, needed, detail, drag: callAt[k] }
+      const clearOnly = copySide !== undefined && !o.plan.kept
+      return { kind, a, b, prepare, clearOnly, copySide, save, joined, follows, followed, selective, strictOnly, isolate, reuse, passes, holds: before[k], slot, repeated, needed, detail, drag: callAt[k] }
     })
     const units = unitsOf(work, [plain, T - plain], opt.readingsOnly, { costs, room })
     const count = units.at(-1)!.output + 1
@@ -1216,6 +1217,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         const o = outputs[u.output]!
         const n = o.plan.n
         stats.encoded[u.kind] = (stats.encoded[u.kind] ?? 0) + 1
+        // The proof already wrote P. Without a graphic the entire prepare
+        // job would clear the tally, whose initial words are all zero.
+        if (u.job && work[u.output]!.clearOnly) enc.clearBuffer(e.sides.tally)
         if (u.kind === 'still' && work[u.output]!.passes === 'empty' && !work[u.output]!.repeated) enc.clearBuffer(mask)
         if (u.pairs && !p.y0) enc.clearBuffer(bands!, 0, 4 * u.rows * BAND_WORDS)
         const pass = enc.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: offset + 2 * i, endOfPassWriteIndex: offset + 2 * i + 1 } } : undefined)

@@ -1302,24 +1302,49 @@ describe('the card on a made-up device', () => {
     try {
       const full = costs.prepare
       const passes = await run()
-      expect(costs['prepare copied']?.told).toHaveLength(1)
+      expect(costs['prepare copied']?.told ?? []).toHaveLength(graphic ? 1 : 0)
       expect(costs.prepare).toBe(full)
       expect(passes.filter((p) => p === 'holds holdsShift').length).toBeGreaterThanOrEqual(2 * Math.ceil(H / 123))
       expect(passes).not.toContain('prepare')
       expect(passes.filter((p) => ['clearTally', 'compare', 'label'].includes(p)))
-        .toEqual(graphic ? ['clearTally', 'compare', 'label'] : ['clearTally'])
+        .toEqual(graphic ? ['clearTally', 'compare', 'label'] : [])
+      const tally = (e.sides.tally as GPUBuffer & { id: number }).id
+      expect(calls.filter(line => line === `clearBuffer #${tally} 0 -`)).toHaveLength(graphic ? 0 : 1)
       c.forget()
       // The proof is still present, but its lighting does not run again.
       const next = await run(true)
-      expect(costs['prepare copied']?.told).toHaveLength(1)
+      expect(costs['prepare copied']?.told ?? []).toHaveLength(graphic ? 1 : 0)
       expect(costs.prepare?.told).toBeDefined()
       expect(next).toContain('prepare')
       expect(next).not.toContain('holds holdsShift')
     } finally { c.destroy(); e.destroy() }
   })
 
+  it('clears the border tally once per new proof drawing in a packed batch', async () => {
+    const { c, e, calls, words } = await card(32, undefined, measured(), false, false, true, true)
+    const move = pan([10.25])
+    const tally = (e.sides.tally as GPUBuffer & { id: number }).id
+    const names = ids(calls)
+    const from = calls.length
+    try {
+      for (let i = 0; i < 4; i++) report(words, i, true, true, false)
+      fillHold(words, 0)
+      fillHold(words, 1)
+      expect(await c.batch([move(4.6), move(5.4), move(5.6), move(6.4)])).toHaveLength(4)
+      expect(c.stats.proofs).toBe(2)
+      expect(c.stats.encoded.prepare).toBeUndefined()
+      const events = calls.slice(from).flatMap(line => {
+        if (line === `clearBuffer #${tally} 0 -`) return ['clear']
+        if (line === `  setPipeline #${names.get('holds holdsShift')}`) return ['copy']
+        if (line === `  setPipeline #${names.get('borderA')}`) return ['edge']
+        return []
+      })
+      expect(events).toEqual(['copy', 'copy', 'clear', 'edge', 'edge', 'copy', 'copy', 'clear', 'edge', 'edge'])
+    } finally { c.destroy(); e.destroy() }
+  })
+
   it.for([false, true])('copies from the second proof side only for a new drawing, prepared %s', async (prepared) => {
-    const { c, e, words, device } = await card(32, undefined, measured(), false, false, true, true)
+    const { c, e, words, device, calls } = await card(32, undefined, measured(), false, false, true, true)
     const move = pan([10.25])
     const input = move(5.4)
     // The first neighbour needs a scale. Only the second is a translation.
@@ -1344,7 +1369,9 @@ describe('the card on a made-up device', () => {
       fillHold(words, 0)
       await c.batch([input])
       expect(c.stats.proofs).toBe(1)
-      expect(c.stats.encoded.prepare).toBe(1)
+      expect(c.stats.encoded.prepare ?? 0).toBe(prepared ? 1 : 0)
+      const tally = (e.sides.tally as GPUBuffer & { id: number }).id
+      expect(calls.filter(line => line === `clearBuffer #${tally} 0 -`)).toHaveLength(prepared ? 0 : 1)
       expect(c.stats.encoded.holdsLight).toBeGreaterThan(0)
       expect(c.stats.encoded.holdsShift).toBeGreaterThan(0)
       expect(flags[0]).toBe(prepared ? 0 : 1)
@@ -1719,7 +1746,7 @@ describe('the card on a made-up device', () => {
   })
 
   it('reuses immutable drawing work on a repeated offer and recomputes it for another shot', async () => {
-    const { c, e, words } = await card(2, undefined, measured(), false, false, true)
+    const { c, e, words } = await card(1, undefined, measured(), false, false, true)
     const first = job(translation(4)), next = carrying(6)
     const original = next.shot.tracks[0]!
     const matrices = original.matrices!.slice()
@@ -1783,13 +1810,13 @@ describe('the card on a made-up device', () => {
       expect(passes).not.toContain('codes')
       return passes.slice(passes.indexOf('clearTally') + 1, passes.indexOf('gateFollows'))
     }
-    const edge = ['clearRefused', 'need', 'judge', 'fill', 'borderA']
+    const edge = ['need', 'judge', 'fill', 'borderA']
     expect(await render(translation(5, 3.5, 0))).toEqual(['columns', ...edge])
     expect(await render(translation(5, 0, 4.5))).toEqual(['rows', ...edge])
     expect(await render(translation(5))).toEqual(['gateDiagonal', ...edge])
     expect(await render(translation(5, -3, 0.125))).toEqual(['rows', 'columns', ...edge])
     expect(await render(zoom(5))).toEqual(['zoom', ...edge])
-    expect(await render({ ...translation(5), candidates: [] })).toEqual(['gateDiagonal', ...edge.filter((p) => p !== 'judge')])
+    expect(await render({ ...translation(5), candidates: [] })).toEqual(['gateDiagonal', 'borderA'])
     expect(await render(still(5))).toEqual([])
   })
 

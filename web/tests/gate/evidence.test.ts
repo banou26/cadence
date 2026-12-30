@@ -330,11 +330,14 @@ describe('the exact RGB noise selection', () => {
 
   const pixels = [1, 7, 8, 63, 64, 70, 71, 1920 * 1080]
   const complete = 4 << 24
-  const runNoise = async (change?: (words: Uint32Array) => void, timestamps = false) => {
+  const runNoise = async (change?: (words: Uint32Array) => void, timestamps = false, outside?: number) => {
     const r = recorder({ timestamps, rate: () => 1 })
     const create = r.device.createBuffer
     r.device.createBuffer = (d) => {
       const b = create(d)
+      if (d.size === 16 && (d.usage & GPUBufferUsage.STORAGE) && (d.usage & GPUBufferUsage.COPY_SRC) && outside !== undefined) {
+        new Uint32Array((b as unknown as GPUBuffer).getMappedRange())[0] = outside
+      }
       if (d.size === pixels.length * 16 && (d.usage & GPUBufferUsage.STORAGE)) {
         const words = new Uint32Array((b as unknown as GPUBuffer).getMappedRange())
         pixels.forEach((inside, i) => words.set([0x3bc00000, 0, 1, complete + inside], i * 4))
@@ -345,13 +348,33 @@ describe('the exact RGB noise selection', () => {
     const frame = r.g.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE })
     const card = await orderOn(r.g, table, { pace: () => undefined })
     try {
-      const result = await card.noise(() => frame, pixels.map((_, i) => i), pixels.map(() => t(0, 0)))
-      return { ...result, stats: card.stats, calls: r.calls }
+      const requested: number[] = []
+      const result = await card.noise(n => { requested.push(n); return frame },
+        pixels.map((_, i) => i), pixels.map(() => t(1.25, 0)), outside !== undefined)
+      return { ...result, stats: card.stats, calls: r.calls, requested }
     } finally {
       card.destroy()
       frame.destroy()
     }
   }
+
+  it.for([false, true])('can prove motion at the full-frame threshold during the noise read, timestamps %s', async timestamps => {
+    const control = await runNoise(undefined, timestamps)
+    expect(control.motion).toBeUndefined()
+    for (const changed of [0, 2073, 2074, 32 * 1920]) {
+      const result = await runNoise(undefined, timestamps, changed)
+      expect(!!result.motion).toBe(changed >= 2074)
+      expect(result.requested.slice(-2)).toEqual([4, 5])
+      expect(result.tau).toBe(control.tau)
+      expect(result.lows).toEqual(control.lows)
+      expect(result.stats.reads).toBe(1)
+      expect(result.stats.readBytes).toBe(132 + (timestamps ? 16 * result.stats.bands : 0))
+      expect(result.calls.filter(line => line.trim() === 'dispatchWorkgroups 120 2')).toHaveLength(1)
+      expect(result.stats.perRow.stillCounts).toBeUndefined()
+    }
+    await expect(runNoise(undefined, timestamps, 32 * 1920 + 1)).rejects.toBe(NO_NOISE)
+    await expect(runNoise(w => { w[2] = 0 }, timestamps, 2074)).rejects.toBe(NO_NOISE)
+  })
 
   it.for([false, true])('reads one checked 16-byte result per pair with timestamps %s', async (timestamps) => {
     const { lows, tau, stats, calls } = await runNoise(undefined, timestamps)

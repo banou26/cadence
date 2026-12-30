@@ -286,14 +286,15 @@ export const sharesPlan = (tracks: Track[], count: number) => {
 /** One centre and the competing track to compare against the lead at that frame. */
 export type FrontSample = { n: number, moving: boolean, step: (n: number, m: number) => Matrix }
 export type Evidence<F, N extends { tau: number }, P extends { count: number }> = {
-  noise: (frame: (q: number) => F, pairs: number[], steps: Matrix[]) => Promise<N>
+  noise: (frame: (q: number) => F, pairs: number[], steps: Matrix[], proveMotion?: boolean) => Promise<N>
   fronts: (frame: (q: number) => F, picks: FrontSample[], back: (n: number, m: number) => Matrix, thr: number) => Promise<P[]>
 }
 /** Check neighbouring centres together, then restore each track's own sampling order and medians. */
 export const sharesOf = async <F, N extends { tau: number }, P extends { count: number }>(
   tracks: Track[], plan: ReturnType<typeof sharesPlan>, card: Evidence<F, N, P>, frame: (q: number) => F, held?: (picks: readonly number[]) => Promise<void>,
+  proveMotion = false,
 ) => {
-  const noise = await card.noise(frame, plan.pairs, plan.pairs.map((n) => stepOf(tracks[plan.most]!, n)))
+  const noise = await card.noise(frame, plan.pairs, plan.pairs.map((n) => stepOf(tracks[plan.most]!, n)), proveMotion)
   const shares: number[] = tracks.map((_, i) => (i === plan.lead ? 1 : 0))
   const fronts: { track: number, got: P[], seen: number[] }[] = []
   const back = tracks[plan.lead]!

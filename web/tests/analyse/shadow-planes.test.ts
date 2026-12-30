@@ -58,6 +58,7 @@ type Bounds = {
   size?: readonly [number, number], gate?: boolean, behind?: boolean,
   wanted?: () => boolean,
   expanded?: () => void,
+  motion?: { hit: boolean, probes: boolean[], fallback: number[][] },
   drained?: () => void,
   timed?: (uploads: number) => void,
   playing?: () => boolean,
@@ -177,10 +178,11 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   }
   mock.order.mockResolvedValue({
     stats: mock.stats, destroy() {}, graphic,
-    noise: async (frame: (n: number) => GPUBuffer, pairs: number[]) => {
+    noise: async (frame: (n: number) => GPUBuffer, pairs: number[], _steps: unknown, probe = false) => {
       check(frame, pairs, [0, 1])
       if (end === 'noise') throw mock.noNoise
-      return { tau: readings.at(-1) ? 0.012 : 0.02 }
+      o.motion?.probes.push(probe)
+      return { tau: readings.at(-1) ? 0.012 : 0.02, motion: probe && o.motion?.hit }
     },
     fronts: async (frame: (n: number) => GPUBuffer, picks: FrontSample[], _back: unknown, tau: number) => {
       check(frame, picks.map((p) => p.n), [-1, 0, 1])
@@ -194,13 +196,14 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
       })
     },
     outside: async (frame: (n: number) => GPUBuffer, pairs: number[]) => {
+      o.motion?.fallback.push(pairs)
       check(frame, pairs, [0, 1])
       if (end === 'throw') throw new Error('colour interrupted')
       return [end === 'still' ? 0 : 3000]
     },
   })
   const shadow = await shadowOn(r.g, frames.source(feed, base, base, base + count - 1), () => { waits++; return o.display?.() }, {
-    playing: o.playing,
+    playing: o.playing, direct: !!o.motion,
     local: o.local ?? true, native: true, spare, ...((conflict || end === 'defer' || end === 'still') && { independentLimit: () => end === 'force' ? 1 : undefined }),
     ...(o.limit && { independentLimit: o.limit }),
   })
@@ -411,6 +414,31 @@ it.for(['pass', 'noise', 'throw'] as const)('compacts only borrowed large pictur
     expect(releases.length).toBeGreaterThan(0)
     for (const release of releases) expect(release).toHaveBeenCalledOnce()
   } finally { mock.retain = undefined }
+})
+
+it.for([false, true])('only a positive full-detail motion proof skips the separate comparison, filtered %s', async filtered => {
+  const limit = () => undefined
+  const attempt = (hit: boolean) => {
+    const motion = { hit, probes: [] as boolean[], fallback: [] as number[][] }
+    return run(1, 0, 'pass', 0, { count: 140, limit, filtered, motion }).then(out => ({ ...out, ...motion }))
+  }
+  const miss = await attempt(false)
+  const pass = await attempt(true)
+  expect(miss.probes).toEqual(filtered ? [false, true] : [true])
+  expect(pass.probes).toEqual(miss.probes)
+  expect(miss.fallback).toEqual([[0, 19, 39, 59, 78, 98, 118, 138]])
+  expect(pass.fallback).toEqual([])
+  expect(pass.result.stage).toBe('moved')
+  expect(pass.result).toMatchObject({ stage: miss.result.stage, tau: miss.result.tau })
+  expect(pass.looked).toEqual(miss.looked)
+  if (!filtered) expect(pass.judged.length).toBeLessThan(miss.judged.length)
+})
+
+it('does not enable a motion probe outside live analysis', async () => {
+  const motion = { hit: true, probes: [] as boolean[], fallback: [] as number[][] }
+  await run(1, 0, 'pass', 0, { count: 140, motion })
+  expect(motion.probes).toEqual([false])
+  expect(motion.fallback).toHaveLength(1)
 })
 
 it('keeps the noise pictures for the colour check when there are no front samples', async () => {

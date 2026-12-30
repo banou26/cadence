@@ -332,7 +332,18 @@ export const colourStrips = async (power: Power) => {
     const frame = (q: number) => q === 0 ? striped : plain
     const low = await o.outside(frame, [0, 1], 4 / 255)
     const high = await o.outside(frame, [0, 1], 8 / 255)
-    return { low, high, uncaptured: [...g.uncaptured] }
+    // Moving the 2074th difference into the band proves motion only
+    // above the maximum noise threshold, even on a quiet picture.
+    const proofs = []
+    for (const [codes, last] of [[10, 524 * W - 1], [10, 556 * W - 1], [6, 556 * W - 1]] as const) {
+      base.fill(32_768)
+      for (let i = 0; i < 2073; i++) base[4 * (524 * W + i)] = 32_768 + codes * 257
+      base[4 * last] = 32_768 + codes * 257
+      g.device.queue.writeBuffer(striped, 0, base)
+      const sample = await o.noise(frame, [0], [[1, 0, 2.25, 0, 1, -1.5, 0, 0, 1]], true)
+      proofs.push({ motion: !!sample.motion, complete: await o.outside(frame, [0], 8 / 255) })
+    }
+    return { low, high, proofs, uncaptured: [...g.uncaptured] }
   } finally {
     o.destroy()
     plain.destroy()

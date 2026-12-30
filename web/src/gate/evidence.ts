@@ -14,7 +14,7 @@ import type { FrontSample, Look } from './order.ts'
 
 import { mapAsync, onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
 import { allOf, bind, eachOf, pipeline, storage, uniform } from '../device.ts'
-import { H, unnormalized, W } from '../host.ts'
+import { H, SUPPORT, unnormalized, W } from '../host.ts'
 import { GAIN, repairMatrix, scale16Of, UNIT } from '../source/host.ts'
 import { SERIES } from '../link/measure.ts'
 import { axisOf, IDENTITY, isTranslation, normalized, taps } from '../record/track.ts'
@@ -27,7 +27,7 @@ import ranges from '../wgsl/ranges.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
 import shift from '../wgsl/shift.wgsl?raw'
 import stillRgb from '../wgsl/still-rgb.wgsl?raw'
-import { CH, CW, finished, frontOf, GRID, kth, lastingOf, longOf, noiseOf, OFF, rankOf, SAMPLE } from './order.ts'
+import { CH, CW, finished, frontOf, GRID, kth, lastingOf, longOf, meanOf, noiseOf, OFF, rankOf, SAMPLE } from './order.ts'
 import { AIM, CAP, learn, nextSubmit, packerFor, tell, wholeOf } from './submits.ts'
 import { kindsText, tapOn, tapSubmit } from '../stages.ts'
 
@@ -46,8 +46,8 @@ export const NO_NOISE = new Error('Incomplete RGB noise measurement.')
 /** Decline a shot if a neighbour's lighting grid could not be verified. */
 export const NO_GRID = new Error('Incomplete RGB lighting grid.')
 
-const selected = (data: ArrayBuffer, pairs: number) => {
-  if (data.byteLength !== pairs * 16) throw NO_NOISE
+const selected = (data: ArrayBuffer, pairs: number, motion: boolean) => {
+  if (data.byteLength !== pairs * 16 + (motion ? 4 : 0)) throw NO_NOISE
   const words = new Uint32Array(data), values = new Float32Array(data)
   return Array.from({ length: pairs }, (_, i) => {
     const at = 4 * i
@@ -189,7 +189,7 @@ const noiseRect = (m: Matrix) => {
   if (width && height) return { x0, y0, width, height }
 }
 
-type Kind = 'warpRows' | 'warpColumns' | 'noiseDiff' | 'noiseSample' | 'lightDiff' | 'cellMedians' | 'holdsGrid' | 'pairBits' | 'frontCounts' | 'scan' | 'noiseSelect' | 'stillCounts' | 'markGraphic' | 'countGraphic'
+type Kind = 'warpRows' | 'warpColumns' | 'noiseDiff' | 'noiseSample' | 'lightDiff' | 'cellMedians' | 'holdsGrid' | 'pairBits' | 'frontCounts' | 'scan' | 'noiseSelect' | 'stillCounts' | 'motionRows' | 'markGraphic' | 'countGraphic'
 /** A unit of card work: its kind, how many rows (cell rows for the medians) it spans, and how it is encoded for a band. */
 type Unit = { kind: Kind, rows: number, encode: (pass: GPUComputePassEncoder, y0: number, rows: number) => void }
 
@@ -439,21 +439,26 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     return [rowsU, { kind: 'warpColumns', rows: H, encode: (p, y0, n) => run(p, 'warpColumns', [params(made, { y0, rows: n, move: o, slot }), undefined, undefined, undefined, plan, tmp, warped], W / 16, band(n)) }]
   }
 
+  // Short and full comparisons have separate timing histories. Either
+  // can be split into bands, always in full-picture coordinates.
+  const stillUnit = (made: GPUBuffer[], frame: (q: number) => GPUBuffer, n: number, plan: GPUBuffer,
+    counts: GPUBuffer, slot: number, thr: number, height = H): Unit => ({
+    kind: height === H ? 'stillCounts' : 'motionRows', rows: height, encode: (p, start, rows) => {
+      const u = params(made, { thr, y0: (H - height) / 2 + start, rows, slot })
+      const pipe = pipes.stillCounts
+      p.setPipeline(pipe)
+      p.setBindGroup(0, bind(device, pipe, [u, tableBuf, frame(n), frame(n + 1), plan, undefined, undefined, undefined, undefined, undefined, undefined, counts]))
+      p.dispatchWorkgroups(W / 16, band(rows))
+    },
+  })
+
   /** The RGB pixels that fail the interval test under the identity, one count per pair. */
   const outside = async (frame: (q: number) => GPUBuffer, pairs: number[], thr: number) => {
     if (!pairs.length) return []
-    const pipe = pipes.stillCounts
     const plan = storage(device, planOf([IDENTITY]))
     const counts = storage(device, pairs.length * 4)
     const made = [plan, counts]
-    const units: Unit[] = pairs.map((n, slot) => ({
-      kind: 'stillCounts', rows: H, encode: (p, y0, rows) => {
-        const u = params(made, { thr, y0, rows, slot })
-        p.setPipeline(pipe)
-        p.setBindGroup(0, bind(device, pipe, [u, tableBuf, frame(n), frame(n + 1), plan, undefined, undefined, undefined, undefined, undefined, undefined, counts]))
-        p.dispatchWorkgroups(W / 16, band(rows))
-      },
-    }))
+    const units = pairs.map((n, slot) => stillUnit(made, frame, n, plan, counts, slot, thr))
     return [...new Uint32Array(await execute(units, made, [[counts, pairs.length * 4]]))]
   }
 
@@ -466,8 +471,9 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     }
   }
 
-  /** Estimate the shot noise from each pair's next frame moved by its measured step. */
-  const noise = (frame: (q: number) => GPUBuffer, pairs: number[], steps: Matrix[]) => withBuffers(async (made, keep) => {
+  /** Estimate noise on the measured steps. On full-detail input, a
+   * positive identity test can prove motion during this same read. */
+  const noise = (frame: (q: number) => GPUBuffer, pairs: number[], steps: Matrix[], proveMotion = false) => withBuffers(async (made, keep) => {
     if (!pairs.length || pairs.length > 16 || steps.length !== pairs.length) throw NO_NOISE
     const t0 = performance.now()
     const rects = opt.hostNoise ? undefined : steps.map(noiseRect)
@@ -499,7 +505,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
         },
       })
     })
-    let lows
+    let lows, motion = false
     if (!opt.hostNoise) {
       const { noiseRanks: ranks, histogram, choose } = pipes
       const state = keep(storage(device, pairs.length * 16))
@@ -518,7 +524,25 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
           p.dispatchWorkgroups(pairs.length)
         }
       } })
-      lows = selected(await runUnits(units, [[state, pairs.length * 16]]), pairs.length)
+      const bytes = pairs.length * 16
+      const reads: [GPUBuffer, number][] = [[state, bytes]]
+      const height = 32
+      if (proveMotion) {
+        const n = pairs[pairs.length >> 1]!
+        const identity = keep(storage(device, planOf([IDENTITY])))
+        const counts = keep(storage(device, 4))
+        units.push(stillUnit(made, frame, n, identity, counts, 0, 8 / 255, height))
+        reads.push([counts, 4])
+      }
+      const data = await runUnits(units, reads)
+      lows = selected(data, pairs.length, proveMotion)
+      if (proveMotion) {
+        const changed = new Uint32Array(data, bytes, 1)[0]!
+        if (changed > W * height) throw NO_NOISE
+        // The band is a subset. Compare its count against the entire
+        // picture at the highest possible stationary noise threshold.
+        motion = meanOf(changed, W * H) > SUPPORT
+      }
     } else {
       const data = await runUnits(units, [[rows, rows.size], [list, list.size]])
       const head = new Uint32Array(data, 0, rows.size / 4)
@@ -533,7 +557,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       })
     }
     stats.wall += performance.now() - t0
-    return { tau: noiseOf(lows.map((l) => l.low)), lows }
+    return { tau: noiseOf(lows.map((l) => l.low)), lows, ...(motion && { motion }) }
   })
 
   let tag = 1

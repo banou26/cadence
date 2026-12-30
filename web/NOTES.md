@@ -17381,3 +17381,29 @@ All 56 pairs matched in whether to smooth, number of pictures and
 held positions. Each started a fresh worker on a visible pause.
 These gaps are controlled delays after supplying the earlier
 fragments. They do not measure a particular connection or player.
+
+## An early positive result for colour motion, 31 December 2026
+
+The eight RGB pairs are resident before the foreground checks reuse
+their space. The fifth pair's central 32 rows proved movement on
+twelve of twelve 1080p inputs. At eight codes the least count was
+2701, on the Code Geass tilt, over the full-frame minimum of 2074.
+The same strip on another sampled pair in m304-1000 showed only
+1395 of the full image's 179971 differences. A negative result
+says nothing. Retain the complete test in that case.
+
+Compare a prototype on 67f956c0 against that same revision with
+the usual full comparisons, identical to alpha.31 for this stage.
+Across 48 pairs in Chromium 159 on M6 the combined colour checks,
+including graphics, took 9.283 s instead of 9.638 s, 3.68% less
+time. The checks expanded 3420 pictures instead of 3912 and wrote
+12.54% fewer bytes. All 17904 output readings matched. Whole-worker
+time differed by only 0.15%. On the shared Radeon 890M the same
+stage in 16 pairs was effectively flat (7.387 vs 7.376 seconds)
+and total time varied with load. The final implementation also
+uses a separate timing estimate and requests the band on the
+unfiltered second noise read when the first was filtered.
+
+A small learned ranker and the fixed middle strip found the same
+twelve positive results with each show held out in turn. Keep the
+fixed strip. A 16-row central band missed two of the twelve.

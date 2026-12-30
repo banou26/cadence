@@ -898,6 +898,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           }
           const pairs = new Set(plan.pairs.flatMap((n) => [n, n + 1]))
           await expand(pairs)
+          const proveMotion = live && !!options.direct && !tapOn()
           const { noise: sampled, shares, fronts } = await sharesOf(checked, plan, o, frame, (picks) => {
             if (planes) {
               const keep = new Set(picks.flatMap((n) => [n - 1, n, n + 1]))
@@ -910,7 +911,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
               return expand(keep)
             }
             return held()
-          })
+          }, proveMotion && !smooth)
           // Measure each noise threshold on the pictures it judges. Changing
           // filters invalidates the expanded pixels, but keeps the verified bytes.
           let noise = sampled
@@ -918,7 +919,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             drop()
             convert = planes.convert
             await expand(pairs)
-            noise = await o.noise(frame, plan.pairs, plan.pairs.map((n) => stepOf(checked[plan.most]!, n)))
+            noise = await o.noise(frame, plan.pairs, plan.pairs.map((n) => stepOf(checked[plan.most]!, n)), proveMotion)
           }
           // Enlarged to twice its size or more, a faint line is too soft for the check of still graphics below, and a single
           // pixel of the video covers what the closer look for a carried drawing counts. It keeps the reference's bounds.
@@ -945,7 +946,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           if (live && aligned && stationaryConflict(checked, plan, aligned, fronts)) {
             return out('still', 'stationary detail contradicts the camera motion', details)
           }
-          if (local) {
+          if (local && !noise.motion) {
             drop(pairs)
             await expand(pairs)
             const stationary = tracks[plan.most]!.model === 'identity' ? noise.tau : undefined

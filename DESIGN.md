@@ -538,6 +538,16 @@ stationary interval test. Eight codes is the highest possible noise threshold. I
 use the noise measured under the identity. A positive result proves the shot passes the reference's test on
 all pairs. Motion confined to other pairs may still be missed.
 
+For live direct reads, check the middle sampled pair's 32 central
+rows against the identity while measuring RGB noise. Only full-detail
+colours qualify. Use the same stationary interval kernel at eight
+codes. Compare the raw count with the full picture threshold. A pass
+there proves the full test positive regardless of the remaining pixels.
+Otherwise run the complete stationary check with every sampled pair.
+Keep the band's timing separate from the full-height work. This
+saves no other motion, overlay or output check. Diagnostic reads
+retain the complete schedule.
+
 **Nearly tied seeds.** When the browser measures a shot, a stronger seed can claim a second seed
 whose support is within the linking's own margin of 0.1% of the frame. If a run of redraws ends the chain
 at that second seed, try following it outwards once from its own motion. Keep the extension only

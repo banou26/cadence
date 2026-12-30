@@ -1308,7 +1308,24 @@ For a single whole-sample reference, copy the visible block directly only when
 the two memory ranges are disjoint. Otherwise keep the original column order.
 
 The portable decoder can drain a closed group immediately, including an open HEVC group with its
-required predecessor. Give the decoder the first requested presentation
+required predecessor. A single worker can read two groups continuously
+when both are ready before the job starts, the first starts on its own
+key and the next needs that key for leading pictures. Both groups keep
+the first group's packet origin. With two workers keep separate jobs.
+Keep the scan batches and loans separate in either case. The worker
+stops after sending the last picture of the first group. Continue only
+when its consumer has returned every slot and the next group still
+follows. A skip, eviction or interruption discards unfinished work.
+
+A damaged packet at the next key can keep the first group from draining.
+If the decoder fails after requesting a packet of the second group but
+before finishing the first, discard that reader. Use the first group's
+packets alone to read its missing suffix once, on a fresh instance.
+No picture is delivered twice. A failed recovery ends the read. After
+recovering the suffix, report the original error at the handoff. Never
+retry a failed transfer or resume a cancelled read.
+
+Give the decoder the first requested presentation
 index in the numbering of the submitted packets. Earlier pictures still
 advance the decoder, but need no output copy. Discard HEVC preroll that
 FFmpeg marks as missing a reference. A flagged picture inside the request

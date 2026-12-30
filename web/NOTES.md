@@ -16461,3 +16461,32 @@ output checks agreed.
 A different implementation read all six totals from each window
 group before doing the local counts. It made the desktop window pass
 slower in all 24 pairs, from a median 2.92 to 7.37 ms. Keep local counts.
+
+## One portable decoder across an open HEVC group, 30 December 2026
+
+On browsers reporting under six logical processors, the single
+portable decoder can serve the next dependent group from the first
+group's key when both are ready. It pauses at the boundary. Keep
+loans separate and deliver the earlier group's missing suffix from
+a fresh reader only if damaged later packets prevented its drain.
+A second worker or an unready next group keeps the original order.
+
+A synthetic 60-picture 1080p Main10 stream (26 pictures followed
+by 34, with a key at picture 30 followed by four earlier pictures)
+needed 60 packet requests instead of 86. The prior reader is the
+same at a03e8e8d and 9751b715. Both versions used 18 loans. The
+earliest trial lost part of the first group on nine damaged inputs.
+The revised reader agreed on 190 separate-worker cases, including
+every delivered picture before the same 86 errors. A scan of 5670
+synthetic schedules checked released batches and cancellation.
+
+With the dedicated worker reporting four processors for the test,
+the last picture arrived a paired median 21.84% sooner in M6
+Chromium 159, 22.98% in M6 WebKit 26.5 and 21.00% in Chrome 158
+on the RTX desktop. Time to the complete decision fell 6.39%,
+4.51% and 10.61% respectively over eight, four and eight pairs
+against 9751b715. The first group finished about 8 ms later on
+M6. The actual hosts report 12, 8 and 16, all using two workers
+and 86 packets on both builds. A separate check of every picture
+under both settings matched all 60 FFmpeg plane hashes per run.
+The shot had no moving track. These times exclude rendering.

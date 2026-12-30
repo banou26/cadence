@@ -35,7 +35,7 @@ const verifyPackets = (job: Job, required: { n: number, key: boolean, data: Uint
   expect(job.index.buffer.byteLength).toBe(at)
 }
 
-const setup = () => {
+const setup = (count = 2) => {
   const s = init()
   const ended = vi.fn()
   const returned = vi.fn()
@@ -62,7 +62,7 @@ const setup = () => {
       postMessage: (command: Command, transfer: Transferable[] = []) => {
         const copy = structuredClone(command, { transfer })
         if (copy.type === 'return') returned()
-        else jobs.push(copy)
+        else if (copy.type === 'decode') jobs.push(copy)
         queueMicrotask(() => handle(copy))
       },
     } as unknown as Worker
@@ -74,7 +74,7 @@ const setup = () => {
     workers.push({ terminate, worker: w })
     return w
   }
-  const ahead = decodeAhead(s, spawn, 2, 2)
+  const ahead = decodeAhead(s, spawn, count, 2)
   const at = (i: number) => {
     const g = s.groups[i]!
     const { feed, base } = feedOf(s, g.first, g.last)!
@@ -267,6 +267,231 @@ it('prepares two groups, recycles buffers after the consumer finishes and handle
   ahead.close()
   for (const w of workers) expect(w.terminate).toHaveBeenCalledOnce()
 })
+
+it.for(['scan', 'seek', 'evict', 'stop', 'pending', 'failed', 'interrupted', 'post failed', 'tail evicted'])(
+  'lets a lone HEVC worker read the next group with its predecessor (%s)', async (action) => {
+    const { s, ahead, at, jobs, workers, returned } = setup(1)
+    s.track = { ...track, config: { codec: 'hvc1.2.4.L120.B0' } }
+    const before = s.groups[1]!, after = s.groups[2]!
+    const seen: number[] = []
+    const take = async (n: number, bytes: Uint8Array) => {
+      expect(bytes[0]).toBe(n + before.first)
+      seen.push(n + before.first)
+    }
+    try {
+      ahead.advance(6)
+      ahead.advance(6)
+      expect(workers).toHaveLength(1)
+      expect(jobs).toHaveLength(1)
+      expect(jobs[0]).toMatchObject({ first: 6, last: 15, base: 6 })
+      verifyPackets(jobs[0]!, before.samples.concat(after.samples))
+      if (action === 'seek' || action === 'evict') {
+        if (action === 'evict') s.groups.splice(0, 2)
+        ahead.advance(12)
+        expect(workers[0]!.terminate).toHaveBeenCalledOnce()
+        if (action === 'evict') expect(ahead.forGroup(after)).toBeUndefined()
+        else {
+          expect(jobs[1]).toMatchObject({ first: 12, last: 15, base: 6 })
+          const second = at(2)
+          await second.r.range(second.a, second.b, take)
+          expect(seen).toEqual([12, 13, 14, 15])
+          second.r.close()
+        }
+        return
+      }
+      const first = at(1)
+      await expect(first.r.range(first.a, first.b + 1, take)).rejects.toThrow(/order/)
+      if (action === 'pending') {
+        const pause = Promise.withResolvers<void>(), started = Promise.withResolvers<void>()
+        const reading = first.r.range(first.a, first.b, async (n) => {
+          if (n === first.b) { started.resolve(); await pause.promise }
+        })
+        await started.promise
+        ahead.advance(12)
+        pause.resolve()
+        await expect(reading).rejects.toMatchObject({ name: 'AbortError' })
+        expect(workers[0]!.terminate).toHaveBeenCalledOnce()
+        expect(returned).toHaveBeenCalledTimes(5)
+        return
+      }
+      await first.r.range(first.a, first.b, take)
+      const fail = () => {
+        workers[0]!.worker.onmessage!(new MessageEvent('message', { data: { type: 'error', reason: 'damaged packet' } }))
+      }
+      if (action === 'interrupted') fail()
+      first.r.close()
+      await expect(first.r.range(first.a, first.b, take)).rejects.toMatchObject({ name: 'AbortError' })
+      if (action === 'post failed' || action === 'tail evicted') {
+        const post = vi.spyOn(workers[0]!.worker, 'postMessage')
+        if (action === 'post failed') {
+          post.mockImplementationOnce(() => { throw new Error('handoff failed') })
+          expect(() => ahead.advance(12)).toThrow('handoff failed')
+        } else {
+          s.groups.pop()
+          ahead.advance(12)
+          expect(post).not.toHaveBeenCalled()
+        }
+        ahead.close()
+        expect(workers[0]!.terminate).toHaveBeenCalledOnce()
+        return
+      }
+      ahead.advance(12)
+      ahead.advance(12)
+      expect(ahead.forGroup(before)).toBeUndefined()
+      expect(jobs).toHaveLength(1)
+      const second = at(2)
+      if (action === 'stop') {
+        second.r.close()
+        await expect(second.r.range(second.a, second.b, take)).rejects.toMatchObject({ name: 'AbortError' })
+      } else if (action === 'failed' || action === 'interrupted') {
+        if (action === 'failed') fail()
+        await expect(second.r.range(second.a, second.b, take)).rejects.toThrow('damaged packet')
+      } else {
+        await expect(second.r.range(second.a + 2, second.b, take)).rejects.toThrow(/order/)
+        await second.r.range(second.a, second.a, take)
+        await second.r.range(second.a + 1, second.b, take)
+        expect(returned).toHaveBeenCalledTimes(10)
+        expect(seen).toEqual(Array.from({ length: 10 }, (_, i) => i + 6))
+      }
+      second.r.close()
+      ahead.advance(16)
+      expect(workers[0]!.terminate).toHaveBeenCalledTimes(action === 'scan' ? 0 : 1)
+    } finally { ahead.close() }
+  })
+
+it.for(['first also needs a predecessor', 'late', 'no leading pictures', 'two workers'])(
+  'retains independent job boundaries for HEVC (%s)', (action) => {
+    const { s, ahead, jobs } = setup(action === 'two workers' ? 2 : 1)
+    s.track = { ...track, config: { codec: 'hev1.2.4.L120.B0' } }
+    const before = s.groups[1]!, after = s.groups[2]!
+    if (action === 'first also needs a predecessor') {
+      before.samples[0]!.open = true
+      before.samples[0]!.n = 7
+      before.samples[1]!.n = 6
+    }
+    if (action === 'late') s.groups.pop()
+    if (action === 'no leading pictures') {
+      after.samples[0]!.n = 12
+      after.samples[1]!.n = 14
+    }
+    try {
+      ahead.advance(6)
+      if (action === 'late') s.groups.push(after)
+      if (action !== 'two workers') ahead.advance(12)
+      expect(jobs[0]).toMatchObject({ first: 6, last: 11, base: action === 'first also needs a predecessor' ? 0 : 6 })
+      expect(jobs[1]).toMatchObject({ first: 12, last: 15, base: action === 'no leading pictures' ? 12 : 6 })
+    } finally { ahead.close() }
+  })
+
+it('lends only for the current group of a continuous HEVC read', async () => {
+  const { s, sent, returned, ahead } = setup(1)
+  s.track = { ...track, config: { codec: 'hvc1.2.4.L120.B0' } }
+  try {
+    ahead.advance(6, planeWindow(1, 32))
+    await vi.waitFor(() => expect(sent).toHaveLength(6))
+    expect(returned).toHaveBeenCalledTimes(4)
+  } finally { ahead.close() }
+})
+
+it.for(['packed', 'planes', 'first', 'retry', 'after', 'deliver', 'cancel', 'skip', 'batch'])(
+  'recovers only the missing end of the first HEVC group on an early packet failure (%s)', async (when) => {
+    const batch = when === 'batch', slots = batch ? 5 : 1
+    const s = windowOf({ ...track, config: { codec: 'hvc1.2.4.L120.B0' } }, 0)
+    const tail = batch ? [16, 17, 18, 19].map((n) => sample(n)) : []
+    append(s, [...group(0), ...group(6), { ...sample(14, true), open: true }, sample(12), sample(13), sample(15), ...tail], true)
+    const later = s.groups[2]!, earlier = s.groups[1]!
+    const reads: number[] = [], sent: number[] = []
+    const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
+    const closed = vi.fn(), terminated = vi.fn()
+    const readers: Parameters<typeof decodeGroup>[0] = (f, options) => ({
+      close: closed, untilClosed: (p) => p,
+      range: async (start, end, take) => {
+        reads.push(f.units.length)
+        for (let n = start; n <= end; n++) {
+          if (when === 'deliver' && n === 2) await f.data(6)
+          if (batch && n === 13) throw new Error('late failure')
+          if (reads.length === 1 && n === 4 && when !== 'after' && !batch) {
+            await f.data(when === 'first' ? 5 : 6)
+            throw new Error('original failure')
+          }
+          if (reads.length === 1 && n === 6 && when === 'after') throw new Error('later failure')
+          if (reads.length === 2 && n === 4) {
+            if (when === 'retry') throw new Error('prefix failure')
+            if (when === 'cancel' || when === 'skip') { entered.resolve(); await resume.promise }
+          }
+          if (when === 'planes') await options.onPlanes!(n, Uint8Array.of(n), Uint8Array.of(4), Uint8Array.of(5))
+          else await take(n, Uint8Array.of(n, 4, 5), [0, 0, 0], { format: 'I420', matrix: 'bt709' })
+        }
+        return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
+      },
+    })
+    const spawn = () => {
+      let stopped = false
+      const worker = {
+        terminate: () => { terminated(); stopped = true },
+        onmessage: (_e: unknown) => {},
+        postMessage: (m: Command, transfer: Transferable[] = []) => {
+          const data = structuredClone(m, { transfer })
+          queueMicrotask(() => { if (!stopped) handle(data) })
+        },
+      }
+      const handle = decodeGroup(readers, (m, transfer) => {
+        if (stopped) return
+        if (m.type === 'frame') {
+          if (m.n === 8 && when === 'deliver') throw new Error('transfer failed')
+          sent.push(m.n)
+        }
+        const data = structuredClone(m, { transfer })
+        queueMicrotask(() => worker.onmessage({ data }))
+      }, slots)
+      return worker as unknown as Worker
+    }
+    const ahead = decodeAhead(s, spawn, 1, slots)
+    const output: number[] = []
+    const take = async (n: number, bytes: Uint8Array) => {
+      expect([...bytes]).toEqual([n, 4, 5])
+      output.push(n + 6)
+    }
+    try {
+      ahead.advance(6)
+      const first = ahead.forGroup(earlier)!(feedOf(s, 6, 11)!.feed, {})
+      const reading = first.range(0, 5, take)
+      if (when === 'cancel' || when === 'skip') {
+        await Promise.race([entered.promise, reading])
+        if (when === 'skip') ahead.advance(16)
+        else ahead.close()
+        resume.resolve()
+        await expect(reading).rejects.toMatchObject({ name: 'AbortError' })
+        expect(terminated).toHaveBeenCalledOnce()
+        expect(output).toEqual([6, 7, 8, 9])
+        return
+      }
+      if (when === 'first' || when === 'retry' || when === 'deliver') {
+        await expect(reading).rejects.toThrow(when === 'first' ? 'original failure' : when === 'retry' ? 'prefix failure' : 'transfer failed')
+        expect(reads).toEqual(when === 'retry' ? [10, 6] : [10])
+        expect(sent).toEqual(when === 'deliver' ? [6, 7] : [6, 7, 8, 9])
+        return
+      }
+      await reading
+      expect(output).toEqual([6, 7, 8, 9, 10, 11])
+      expect(sent).toEqual(output)
+      first.close()
+      ahead.advance(12)
+      const second = ahead.forGroup(later)!(feedOf(s, 12, later.last)!.feed, {})
+      if (batch) {
+        // With five slots, an extra turn before reporting the error
+        // would let a complete six-picture batch pass to the scanner.
+        await expect(second.range(6, 11, take)).rejects.toThrow('late failure')
+        second.close()
+        return
+      }
+      await expect(second.range(6, 9, take)).rejects.toThrow(when === 'after' ? 'later failure' : 'original failure')
+      expect(reads).toEqual(when === 'after' ? [10] : [10, 6])
+      expect(closed).toHaveBeenCalledTimes(reads.length)
+      expect(sent).toEqual(output)
+      second.close()
+    } finally { ahead.close(); resume.resolve() }
+  })
 
 it('returns replacement buffers to the portable worker and leaves the checked pictures attached', async () => {
   const { ahead, at, returned } = setup()

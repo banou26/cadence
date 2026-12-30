@@ -261,7 +261,7 @@ it.skipIf(!decoder)('discards partial AVC coefficients when seeking after a reje
   } finally { reader.close() }
 })
 
-it.skipIf(!decoder)('keeps the required open HEVC group when trimming a display job', async () => {
+const openHevc = async () => {
   const movie = ffmpeg([
     '-f', 'lavfi', '-i', 'testsrc2=s=352x240:r=24000/1001', '-frames:v', '72', '-threads', '1',
     '-c:v', 'libx265', '-preset', 'fast', '-pix_fmt', 'yuv420p10le', '-bf', '3', '-g', '12',
@@ -275,6 +275,39 @@ it.skipIf(!decoder)('keeps the required open HEVC group when trimming a display 
     track.config.description as Uint8Array, true, 10, { width: 352, height: 240 })
   s.planes = readers
   append(s, videoSamples(track, bytes, 0), true)
+  return { s, readers, reference }
+}
+
+it.skipIf(!decoder)('drains the first HEVC group before reporting a damaged second key', async () => {
+  const { s, readers, reference } = await openHevc()
+  const first = s.groups[0]!, second = s.groups[1]!
+  const key = second.samples[0]!
+  expect(key.n).toBeGreaterThan(second.first)
+  key.data = key.data.slice(0, Math.floor(key.data.length / 2))
+  const pictures: Uint8Array[] = []
+  const problem = Promise.withResolvers<string>()
+  const completed = Promise.withResolvers<void>()
+  const handle = decodeGroup(readers, (message, transfer) => {
+    if (message.type === 'error') return problem.resolve(message.reason)
+    const frame = structuredClone(message, { transfer })
+    expect(frame.n).toBe(pictures.length)
+    pictures.push(frame.data)
+    if (pictures.length === second.first) completed.resolve()
+  }, 32)
+  const job = packetJob({ first: 0, last: second.last, base: 0 }, first.samples.concat(second.samples))
+  handle({ ...job, boundary: second.first })
+  await expect(Promise.race([completed.promise, problem.promise])).resolves.toBeUndefined()
+  handle({ type: 'continue' })
+  expect(await problem.promise).toMatch(/rejected a packet/)
+  expect(pictures).toHaveLength(first.samples.length)
+  const bytes = 352 * 240 * 3
+  for (const [n, picture] of pictures.entries()) {
+    expect(Buffer.compare(picture, reference.subarray(n * bytes, (n + 1) * bytes))).toBe(0)
+  }
+})
+
+it.skipIf(!decoder)('keeps the required open HEVC group when trimming a display job', async () => {
+  const { s, readers, reference } = await openHevc()
   const g = s.groups[3]!, previous = s.groups[2]!
   const { feed, samples, base } = feedOf(s, s.groups[1]!.samples[0]!.n, 71)!
   expect(base).toBeGreaterThan(0)

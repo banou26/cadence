@@ -1295,6 +1295,8 @@ unrelated compilation. Release any late result separately.
 After compiling blur, acquire the temporary picture only if the same
 shot is still on display and the foreground clock still wants a draw.
 Test the live clock even while a later render task is waiting its turn.
+Playback can cross the cut without a new clock epoch. Once it reaches
+the end of the shot, do not start another draw of that shot.
 Prefer a fractional instant on that same drawing. A whole instant can skip
 the motion and border passes that the first visible picture needs.
 The actual output still requires a current clock, interval and display colour.

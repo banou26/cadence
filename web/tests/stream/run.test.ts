@@ -1487,7 +1487,7 @@ it('closes a display source that opens after the session retired, before priming
   expect(frames()).toEqual([])
 })
 
-it.for(['hidden', 'epoch', 'ended'])('withdraws a drawing request before the queued render can close its reader (%s)', async action => {
+it.for(['hidden', 'epoch', 'ended', 'cut'])('withdraws a drawing request before the queued render can close its reader (%s)', async action => {
   const pending = Promise.withResolvers<void>()
   mock.draw.mockReturnValueOnce(pending.promise)
   const { handle, frames } = setup()
@@ -1497,7 +1497,11 @@ it.for(['hidden', 'epoch', 'ended'])('withdraws a drawing request before the que
   const drawing: () => boolean = mock.paint.mock.calls[0]![6]
   try {
     expect(drawing()).toBe(true)
-    handle({ ...clock(action === 'hidden' ? 1 : 2, 0.1, action === 'epoch'), background: action === 'hidden', ended: action === 'ended' })
+    if (action === 'cut') {
+      handle(clock(1, 0.99))
+      expect(drawing()).toBe(true)
+      handle(clock(1, 1))
+    } else handle({ ...clock(action === 'hidden' ? 1 : 2, 0.1, action === 'epoch'), background: action === 'hidden', ended: action === 'ended' })
     expect(mock.close).not.toHaveBeenCalled()
     expect(drawing()).toBe(false)
   } finally { pending.resolve() }

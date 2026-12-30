@@ -489,7 +489,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   }
   const upcoming = (base: number, lead: number) => plans.find((p) => p.selected && p.sent !== clock.epoch &&
     p.first >= base && p.end > clock.time && p.start < clock.time + lead)
-  const drawing = () => !closed && clock.playing && !clock.background && !clock.ended && clock.mode !== 'original' && current?.epoch === clock.epoch
+  const drawing = () => !closed && clock.playing && !clock.background && !clock.ended && clock.mode !== 'original' &&
+    current?.epoch === clock.epoch && clock.time < current.plan.end
   const render = task(async (s) => {
     const { time, epoch, rate, mode, revision } = clock
     const base = firstReadable(s)

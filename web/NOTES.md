@@ -16593,3 +16593,38 @@ tally with the full display check while moving to opposite sides of
 a drawing. A diagnostic plan originally let a swap of the sides go
 unnoticed because all four still ran. Exercise the live grid. Swapping
 the sides and keeping a previous refusal are now caught separately.
+
+## Eight AVC intra edge positions per vector, 30 December 2026
+
+Apply the strict alpha and beta tests to each lane. Chroma uses the
+narrow filter. For luma, choose the stronger filter independently
+on each side of an active edge. The narrow centre value uses one
+truncated average inside one rounded average. Rounding both averages
+gave the wrong result on 4194304 of 16777216 byte triples.
+
+Against alpha.29 (51d0461c) on the Ryzen AI 9 HX 370, 18 synthetic 8-bit AVC
+inputs through the portable packet reader gave a median 3.41% fewer
+cycles over 144 pairs. Elapsed time fell 3.60% at the paired median.
+An identical module against itself differed by 0.14% in cycles.
+At sizes above 2073600 pixels, four inputs gave a median 4.00%
+fewer cycles and 4.50% less elapsed time. A separate 72-picture pan
+with one initial key saved 1.17% in cycles and a still saved 0.64%.
+HEVC and WebCodecs do not use these filters.
+
+The direct comparison with FFmpeg's C functions matched 196608
+calls. Across 28 synthetic inputs all 934 pictures matched the
+previous module byte for byte and the native FFmpeg hashes.
+Another 144 altered packet sequences retained their outcomes,
+including 100 errors, 764 returned pictures and 576 pictures
+on fresh recovery reads. These measurements exclude analysis,
+rendering and playback.
+
+On M6, compare each test decode with two copies of the alpha.29
+portable decoder, rotating and reversing all three orders. Check
+every picture against FFmpeg before timing six-picture reads. On
+four AVC cases using the new filters, with 36 triples each, elapsed
+time fell 4.53% in Chromium 159 and 4.47% in WebKit 26.5 against
+the average of both controls. The 4K pan saved 3.62% and 3.66%.
+A clip using no intra filter, an AVC clip with filtering disabled
+and a 10-bit HEVC clip together took 0.22% more time in Chromium
+and 0.08% less in WebKit. The decoder grew by 3873 bytes.

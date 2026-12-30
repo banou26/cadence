@@ -1288,7 +1288,18 @@ filter. For inter chroma edges, process eight positions together.
 Apply each of the four clipping limits to its two positions. All
 three differences must be strictly below their thresholds. Clip
 only the two centre samples after adding the signed correction.
-A disabled boundary stays unchanged. Use signed saturation
+A disabled boundary stays unchanged.
+For intra edges, check the same three strict thresholds on eight
+positions at a time. Chroma changes only the centre pair. Luma
+can use a stronger filter on either side independently when the
+centre difference is strictly below one quarter of alpha rounded
+down plus two. Check each side's second neighbour against beta.
+Read every contributing sample before filtering either side. Write
+only the six possible luma results or the two chroma results.
+For the narrow filter, truncate the inner average before the
+rounded outer average. This gives the single rounded division by
+four. Keep the field-specific entries from FFmpeg.
+Use signed saturation
 before the final shift of a weighted picture. At shifts through seven,
 an out-of-range sum and its saturated value clip to the same byte.
 Combine two references in signed 32-bit dot products before the final

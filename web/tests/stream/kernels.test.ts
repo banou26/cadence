@@ -44,6 +44,10 @@ describe.skipIf(!file)('the code of decoder/ gives the same as the C code', () =
     const m = kernels()
     for (const seed of seeds) expect(m.avc(5, seed)).toBe(16_384)
   })
+  it.for([['luma', 6], ['chroma', 7]] as const)('checks 8-bit H.264 intra %s deblocking', ([, kind]) => {
+    const m = kernels()
+    for (const seed of seeds) expect(m.avc(kind, seed)).toBe(8192)
+  })
   it('checks H.264 arithmetic coding at every interval boundary', () => check((m, seed) => m.avc_bins(seed), 2_611_200))
   describe.for([8, 10])('at %i bits', (bits) => {
     it.for(['put', 'uni', 'bi', 'uni_w', 'bi_w'].flatMap((name, kind) => [['luma', name, kind], ['chroma', name, kind]] as const))(

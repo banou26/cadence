@@ -485,6 +485,34 @@ int avc(int kind, int seed) {
                     count++;
                 }
             }
+        } else if (kind == 6 || kind == 7) {
+            typedef void (*Intra)(uint8_t *, ptrdiff_t, int, int);
+            const Intra ref[] = { kind == 6 ? plain.v_loop_filter_luma_intra : plain.v_loop_filter_chroma_intra,
+                                  kind == 6 ? plain.h_loop_filter_luma_intra : plain.h_loop_filter_chroma_intra };
+            const Intra simd[] = { kind == 6 ? fast.v_loop_filter_luma_intra : fast.v_loop_filter_chroma_intra,
+                                   kind == 6 ? fast.h_loop_filter_luma_intra : fast.h_loop_filter_chroma_intra };
+            if (ref[0] == simd[0] || ref[1] == simd[1]) return failed(kind, -1, 0, 0, 0, 0, 0, 0);
+            /* Strict thresholds, opposite choices on the two sides and alternating active lanes. */
+            static const uint8_t lines[][8] = {
+                { 0, 243, 254, 250, 245, 251, 253, 255 }, { 255, 253, 251, 245, 250, 254, 243, 0 },
+                { 0, 119, 120, 120, 126, 126, 127, 255 }, { 255, 119, 120, 120, 136, 136, 136, 0 },
+                { 1, 112, 112, 120, 121, 122, 123, 4 }, { 0, 120, 121, 120, 121, 129, 121, 0 },
+                { 255, 0, 1, 2, 3, 4, 5, 255 }, { 0, 255, 254, 254, 253, 253, 255, 0 },
+            };
+            for (int n = 0; n < 4096; n++) for (int h = 0; h < 2; h++) {
+                const int stride = 32 + n % 32, start = 5 * stride + 8 + n % 8;
+                const int alpha = n % 4 ? between(0, 255) : 16, beta = n % 4 ? between(0, 255) : 8;
+                for (int i = 0; i < bytes; i++)
+                    a[i] = b[i] = n % 4 == 1 ? random32() : n % 4 == 2 ? 255 * (random32() & 1) : between(120, 135);
+                if (!(n % 4)) for (int i = 0; i < (kind == 6 ? 16 : 8); i++) for (int j = 0; j < 8; j++) {
+                    const int at = start + (h ? i * stride + j - 4 : (j - 4) * stride + i);
+                    a[at] = b[at] = lines[(i + n / 4) % 8][j];
+                }
+                ref[h](a + start, stride, alpha, beta);
+                simd[h](b + start, stride, alpha, beta);
+                if (!same(a, b, bytes)) return failed(kind, n, stride, h, alpha, beta, 0, 0);
+                count++;
+            }
         } else if (kind == 3) {
             static const int offsets[] = { -128, -1, 0, 1, 127 };
             for (int d = 0; d <= 7; d++) for (int w = -128; w <= 128; w++) for (int k = 0; k <= 5; k++) {

@@ -24,7 +24,8 @@ const state = vi.hoisted(() => ({
   exact: true, native: true, open: true, live: 0, fail: false, cuts: new Set<number>(),
   checked: [] as number[][], tracks: [] as { model: string }[], partial: false, end: 'judged', now: -1,
   stop: undefined as 'none' | 'under' | 'layers' | 'unreadable' | 'left' | undefined,
-  epoch: 0, playing: true, sources: 0, closed: 0, shifts: [] as number[],
+  epoch: 0, playing: true, paused: undefined as boolean | undefined, background: false, ended: false,
+  sources: 0, closed: 0, shifts: [] as number[],
   gate: undefined as ((first: number, ask: GateAsk) => void) | undefined,
   mode: 'auto' as CadenceMode, limits: [] as (number | undefined)[], extra: false,
   readers: [] as boolean[], timing: [] as unknown[],
@@ -175,7 +176,8 @@ const setup = async (from = 0, receive?: (d: Decision) => void, rate = 1, simd =
   const decisions: Decision[] = []
   const reader = await measureOn({} as Gpu, s, {
     simd, active: () => state.active, yield: () => undefined, decision: (d) => { decisions.push(d); receive?.(d) },
-    head: () => ({ rate, epoch: state.epoch, time: state.now, playing: state.playing, mode: state.mode, pieces: state.pieces }),
+    head: () => ({ rate, epoch: state.epoch, time: state.now, playing: state.playing, mode: state.mode, pieces: state.pieces,
+      paused: state.paused, background: state.background, ended: state.ended }),
   })
   return { s, reader, decisions }
 }
@@ -202,6 +204,9 @@ beforeEach(() => {
   state.evidence = undefined
   state.epoch = 0
   state.playing = true
+  state.paused = undefined
+  state.background = false
+  state.ended = false
   state.shifts = []
   state.sources = 0
   state.closed = 0
@@ -317,9 +322,12 @@ describe('a fresh analysis of the player’s stream', () => {
     await reader.destroy()
   })
 
-  it.for([true, false])('overlaps motion compilation only with a paused scan, playing %s', async (playing) => {
+  it.for(['playing', 'paused', 'hidden', 'ended', 'waiting', 'unspecified'])('overlaps motion compilation only with a visible pause (%s)', async (kind) => {
     const { s, reader } = await setup()
-    state.playing = playing
+    state.playing = kind === 'playing'
+    state.paused = kind === 'unspecified' ? undefined : !state.playing && kind !== 'waiting'
+    state.background = kind === 'hidden'
+    state.ended = kind === 'ended'
     state.evidence = () => ({ lead: [0, -1], led: 0.2 })
     const order: string[] = []
     state.seeds.mockImplementation(() => {
@@ -331,13 +339,14 @@ describe('a fresh analysis of the player’s stream', () => {
     append(s, group(0, 16), true)
     await reader.scan(s.groups[0]!)
     await reader.destroy()
-    expect(order).toEqual(playing ? ['search', 'search'] : ['compile', 'search', 'search'])
+    expect(order).toEqual(kind === 'paused' ? ['compile', 'search', 'search'] : ['search', 'search'])
     expect(state.compile).not.toHaveBeenCalled()
   })
 
   it('waits for a supported nonzero shift before warming a paused search', async () => {
     const { s, reader } = await setup()
     state.playing = false
+    state.paused = true
     state.evidence = n => n < 6 ? null : n < 12 ? { lead: [0, 0], led: 1 } : { lead: [1, 0], led: n < 18 ? 0 : 1 }
     state.search = () => ({ searched: 0, searchMs: 0, verdict: 'stopped' })
     append(s, [...group(0, 6), ...group(6, 6), ...group(12, 6), ...group(18, 6)], true)
@@ -351,6 +360,7 @@ describe('a fresh analysis of the player’s stream', () => {
   it('waits for four consecutive pictures and does not fail a scan on speculative compilation', async () => {
     const { s, reader } = await setup()
     state.playing = false
+    state.paused = true
     state.evidence = () => ({ lead: [-1, 0], led: 0.5 })
     state.seeds.mockRejectedValueOnce(new Error('not ready'))
     state.search = () => ({ searched: 0, searchMs: 0, verdict: 'stopped' })

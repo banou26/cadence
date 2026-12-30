@@ -95,7 +95,7 @@ type Hooks = {
   simd?: boolean,
   probe?: (group: Group, feed: Feed) => FrameReader | undefined,
   active: () => boolean,
-  head: () => Pick<Clock, 'time' | 'playing' | 'epoch' | 'mode' | 'rate' | 'pieces'>,
+  head: () => Pick<Clock, 'time' | 'playing' | 'paused' | 'background' | 'ended' | 'epoch' | 'mode' | 'rate' | 'pieces'>,
   yield: () => Promise<void> | undefined,
   sample?: (pts: number, bytes: Uint8Array) => void,
   decision: (result: Decision) => void,
@@ -121,6 +121,10 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const timing = timingFor(SUBMIT_MS)
   const price = prices(() => performance.now())
   let warming = false
+  const visiblePause = () => {
+    const { paused, playing, background, ended } = hooks.head()
+    return paused && !playing && !background && !ended
+  }
   let compiling: Promise<void> | undefined
   let next = -1
   let discardUntilCut = false
@@ -503,7 +507,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
               frame.destroy()
             } else {
               frames.push(frame)
-              if (!warming && frames.length >= 4 && v.pair?.led && v.pair.lead?.some(Boolean) && !hooks.head().playing) {
+              if (!warming && frames.length >= 4 && v.pair?.led && v.pair.lead?.some(Boolean) && visiblePause()) {
                 warming = true
                 void seedPipes(g.device).catch(() => { /* A search can retry on demand. */ })
               }

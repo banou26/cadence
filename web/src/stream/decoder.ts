@@ -1,6 +1,6 @@
 import type { Feed, FrameReader, Read, ReadOptions, Stages } from '../source/decode.ts'
 
-import { checkSlide, keyIndex, readerLife, stages } from '../source/decode.ts'
+import { checkSlide, keyIndex, readerLife } from '../source/decode.ts'
 import { BT709 } from '../source/host.ts'
 import { i420Layout, REFERENCE, sourceSize, type Size } from '../source/size.ts'
 
@@ -97,7 +97,7 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
       last -= removed
       base += removed
     }
-    const range = async (first: number, end: number, take: Parameters<FrameReader['range']>[2], t: Stages = stages()): Promise<Read> => {
+    const range = async (first: number, end: number, take: Parameters<FrameReader['range']>[2], t?: Stages): Promise<Read> => {
       signal.throwIfAborted()
       if (busy) throw new Error('Overlapping video reads.')
       const key = keyBefore(first)
@@ -115,7 +115,7 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
           last = feed.units[key]!.n - 1
           flushed = false
         }
-        let yielded = performance.now()
+        let yielded = dedicated ? 0 : performance.now()
         while (last < end) {
           if (!dedicated && performance.now() - yielded > 8) {
             await untilClosed(nextTask(message))
@@ -125,7 +125,7 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
           const wait = options.gate?.()
           if (wait) await untilClosed(wait)
           signal.throwIfAborted()
-          const start = performance.now()
+          const start = t ? performance.now() : 0
           const picture = m.receive(first + base, Number(!!onPlanes))
           if (picture === -1) {
             if (flushed) throw new Error('Incomplete video decode.')
@@ -142,7 +142,7 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
               new Uint8Array(m.memory.buffer, target, bytes.length).set(bytes)
               if (m.send(packet.n + base, Number(packet.key))) throw new Error('The video decoder rejected a packet.')
             }
-            t.decode += performance.now() - start
+            if (t) t.decode += performance.now() - start
             continue
           }
           if (picture === -3) throw new Error('Live conversion requires limited range SDR 4:2:0 video.')
@@ -151,11 +151,13 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
           const n = picture - base
           if (n !== last + 1 || n < 0) throw new Error('The video decoder did not return consecutive pictures.')
           last = n
-          t.frames++
-          t.decode += performance.now() - start
+          if (t) {
+            t.frames++
+            t.decode += performance.now() - start
+          }
           if (n < first) continue
           const startOfFrame = m.picture()
-          t.reads++
+          if (t) t.reads++
           if (startOfFrame) {
             const b = new Uint8Array(m.memory.buffer, startOfFrame, frameBytes)
             await untilClosed(take(n, b, BT709, { format: 'I420', matrix: 'bt709', native: true, depth }))

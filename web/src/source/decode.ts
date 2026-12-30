@@ -191,7 +191,25 @@ export const untilAbort = (signal: AbortSignal) =>
 export const readerLife = () => {
   const controller = new AbortController()
   const { signal } = controller
-  return { signal, untilClosed: untilAbort(signal), abort: () => controller.abort() }
+  // A single reader can have several outstanding copies and consumer waits.
+  // Keep only their reject callbacks instead of installing a listener per picture.
+  const pending = new Set<(reason: unknown) => void>()
+  const untilClosed = <T>(work: Promise<T>) => new Promise<T>((resolve, reject) => {
+    if (signal.aborted) reject(signal.reason)
+    else pending.add(reject)
+    const fail = (error: unknown) => { pending.delete(reject); reject(error) }
+    try {
+      void work.then(value => { pending.delete(reject); resolve(value) }, fail)
+    } catch (error) {
+      fail(error)
+    }
+  })
+  const abort = () => {
+    controller.abort()
+    for (const reject of pending) reject(signal.reason)
+    pending.clear()
+  }
+  return { signal, untilClosed, abort }
 }
 
 /** Index a verified presentation sequence in decode order, including pictures before an open group's key. */
@@ -380,7 +398,7 @@ const makeReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i42
       signal.throwIfAborted()
       if (passed) {
         if (verifier && !h.borrowed) h.verified = again
-        await accept(h)
+        await untilClosed(accept(h))
         delivered++
       } else reject(h.n)
       if (!h.borrowed && probed !== h) spare.push(h.data)

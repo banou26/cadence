@@ -5,7 +5,7 @@ import type { Feed, FrameReader, ReadOptions } from '../../src/source/decode.ts'
 import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { pipeline } from '../../src/device.ts'
-import { frameReader, I420_BYTES, keyIndex, nativeFeed, planeCheck } from '../../src/source/decode.ts'
+import { frameReader, I420_BYTES, keyIndex, nativeFeed, planeCheck, readerLife } from '../../src/source/decode.ts'
 import { frameSource } from '../../src/source/index.ts'
 import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
@@ -251,6 +251,59 @@ afterEach(async () => {
   // every frame given was closed, and every decoder made was closed
   expect(world.open).toBe(0)
   expect(world.closed).toBe(world.made)
+})
+
+it('shares cancellation across picture waits and drops each completed operation', async () => {
+  world = fresh()
+  const { signal, abort, untilClosed } = readerLife()
+  const listen = vi.spyOn(signal, 'addEventListener')
+  const copy = Promise.withResolvers<number>(), gate = Promise.withResolvers<void>()
+  const additions = vi.spyOn(Set.prototype, 'add')
+  const copying = untilClosed(copy.promise)
+  const pending = additions.mock.contexts[0]
+  additions.mockRestore()
+  const waiting = Promise.allSettled([copying, untilClosed(gate.promise)])
+  const error = new Error('failed read')
+  for (let i = 0; i < 64; i++) expect(await untilClosed(Promise.resolve(i))).toBe(i)
+  await expect(untilClosed(Promise.reject(error))).rejects.toBe(error)
+  expect(pending).toHaveProperty('size', 2)
+  await expect(untilClosed(new Proxy(Promise.resolve(), {}))).rejects.toBeInstanceOf(TypeError)
+  expect(pending).toHaveProperty('size', 2)
+  abort()
+  expect(pending).toHaveProperty('size', 0)
+  abort()
+  copy.resolve(42)
+  gate.reject(error)
+  const closed = { status: 'rejected', reason: signal.reason }
+  expect(await waiting).toEqual([closed, closed])
+  expect(signal.reason).toMatchObject({ name: 'AbortError' })
+  await expect(untilClosed(Promise.reject(error))).rejects.toBe(signal.reason)
+  expect(listen.mock.calls.length).toBeLessThanOrEqual(1)
+})
+
+it('releases the following frame when the previous consumer is still waiting at close', async () => {
+  world = fresh()
+  const reader = frameReader(feed)
+  const entered = Promise.withResolvers<void>(), blocked = Promise.withResolvers<void>()
+  const seen: number[] = []
+  const reading = reader.range(0, 1, n => {
+    seen.push(n)
+    entered.resolve()
+    return blocked.promise
+  }).then(() => 'completed', (e: Error) => e.name)
+  try {
+    await entered.promise
+    expect(world.open).toBeGreaterThan(0)
+    reader.close()
+    await settleAll()
+    expect(await Promise.race([reading, Promise.resolve('pending')])).toBe('AbortError')
+    expect(world.open).toBe(0)
+  } finally {
+    blocked.reject(new Error('late consumer failure'))
+    reader.close()
+    await settleAll()
+  }
+  expect(seen).toEqual([0])
 })
 
 describe('the native planes of an 8 bit frame', () => {

@@ -1210,6 +1210,9 @@ reader before releasing its device, including a decoder that is
 reconstructing a missing prefix. Finish input and resize compilation
 before allocating their buffers. Check for closure at that boundary
 and close a reader that finishes opening later without using it.
+A reader holds only the pending waits for its own copies and consumers.
+Closing it interrupts all of them. Late completions and failures still
+have a receiver. Each completed operation releases its wait immediately.
 An expired scan cannot claim a verified probe. Retire a decoder
 whose configuration fails before the reader can take ownership.
 Stop waiting for a probe on those interruptions, including a pending
@@ -1526,6 +1529,8 @@ this decoder ends with the last required group. A rolling read can still take th
 queue. While reading directly in the analysis worker, yield after 8 ms
 of decoding, alternating timer and message tasks to avoid the delay of
 nested timers. Dedicated decoder workers do not need these turns.
+Read the clock for packet and picture statistics only when a caller
+requests them. Keep the foreground yield clock independent.
 
 Look up a committed picture by binary search over the ordered, disjoint
 group ranges. Discarded and pending pictures have no timeline entry.

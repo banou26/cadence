@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { expect, it, vi } from 'vite-plus/test'
 
-import { I420_BYTES } from '../../src/source/decode.ts'
+import { I420_BYTES, stages } from '../../src/source/decode.ts'
 import { decodeGroup, displayReader, packetJob, type Command } from '../../src/stream/ahead.ts'
 import { decoderFrom, packetReaders } from '../../src/stream/decoder.ts'
 import { videoSamples, videoTrack } from '../../src/stream/mp4.ts'
@@ -97,11 +97,17 @@ it.for([[8, true], [10, true], [8, false]] as const)('copies odd-sized %i-bit pi
     const options = { separate: true, gate: () => undefined }
     const luma = readers({ config: { codec: '' }, units: packets, data: async i => packets[i]!.data }, options)
     try {
+      const timing = stages()
+      let reads = 0
+      vi.stubGlobal('performance', { now: () => ++reads })
       const got = await luma.range(0, 0, async (_, data) => {
         expect(data).toEqual(Uint8Array.from({ length: size }, (_, i) => i))
       })
       expect(got.verdict).toBe('frames')
-      expect(request.splice(0)).toEqual([0])
+      expect(reads).toBe(0)
+      await luma.range(1, 1, async () => {}, timing)
+      expect(timing).toMatchObject({ frames: 1, reads: 1, decode: 2 })
+      expect(request.splice(0)).toEqual([0, 0])
     } finally { luma.close() }
     const done = Promise.withResolvers<void>()
     const images: Uint8Array[] = []

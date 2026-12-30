@@ -426,6 +426,29 @@ it.for(['unchanged', 'disabled', 'evicted', 'evicted and disabled', 'evicted bot
   } finally { await run.close() }
 })
 
+it.for([244, 350, 365, 366])('keeps the parent only through the last verified picture when replay starts at %i', async first => {
+  mock.cut = -1
+  mock.keys = [0, first, 366]
+  mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 414))
+  const run = open(undefined, 0)
+  try {
+    run.clock({ pieces: true })
+    run.append(0, 414)
+    await nextTurn()
+    expect(run.shots('converted')).toEqual([[0, 119, false], [120, 239, false]])
+    run.clock({ pieces: true, background: true })
+    run.append(414, 23)
+    run.end()
+    run.clock({ pieces: true, ended: true, time: 437 / 24 })
+    await nextTurn()
+    run.clock({ pieces: true })
+    await nextTurn()
+    expect(run.shots().at(-1)).toEqual([first, 436, 'partial shot'])
+    expect(run.sections().at(-1)).toEqual(first < 366 ? [2, true, undefined] : [undefined, undefined, undefined])
+    expect({ ...mock.live }).toEqual(released)
+  } finally { await run.close() }
+})
+
 it('keeps the measured rate on replay of an unfinished pan, then accepts the new rate at the cut', async () => {
   mock.moving = true
   mock.cut = 400

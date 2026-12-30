@@ -646,5 +646,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     saved.clear()
     find.destroy()
   }
-  return { scan, lead, ready, again, pause, trimSpare: saved.trimSpare, loans: saved, destroy }
+  return {
+    scan, lead, ready, again, pause, trimSpare: saved.trimSpare, loans: saved, destroy,
+    // A decoder can be several frames ahead of the settled cut verdicts.
+    get openSection() { return long && { shot: long.shot, through: long.from + frames.length - 1 } },
+  }
 }

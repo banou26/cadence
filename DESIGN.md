@@ -1173,7 +1173,9 @@ repeating motion search or output checks. Keep its parent identity,
 section number and original picture rate until the shot ends, even
 when its earlier display plans have left the buffer.
 If the start of a long shot was evicted or section analysis is now off,
-finish any unreported remainder as an original section.
+finish any unreported remainder as an original section. After a gap,
+preserve its parent only if the retained start falls within the earlier
+continuous cut measurements. Pictures queued for decoding are insufficient.
 A hidden tab without an end can resume with its cut state and verified
 pictures intact.
 

@@ -241,7 +241,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let prefixPackets: number | undefined
   let reported = 0, restart = 0
   // Display plans can be evicted before the last section is reported.
-  let unfinished: { shot: number, shotStart: number, index: number, pictureRate: PictureRate } | undefined
+  let unfinished: { shot: number, shotStart: number, index: number, pictureRate: PictureRate, through: number } | undefined
   let interrupting = false
   let opening: { group: Group, controller: AbortController, prefix: boolean } | undefined
   let probed: { group: Group, reader: FrameReader } | undefined
@@ -757,6 +757,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     prefixPackets = undefined
     ahead?.close()
     ahead = undefined
+    const section = analyst?.openSection
+    if (unfinished && section?.shot === unfinished.shot) unfinished.through = Math.max(unfinished.through, section.through)
     await analyst?.destroy()
     interrupting = false
     analyst = undefined
@@ -1027,7 +1029,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           if (closed || start === undefined || last === undefined) return
           // Finish an interrupted long shot with an original section so
           // the previous core can release its pending last drawing.
-          if (unfinished && !d.piece && !d.shot && d.first === reported) {
+          if (unfinished && !d.piece && !d.shot && (d.first === reported || d.first <= unfinished.through)) {
             d = { ...d, pictureRate: unfinished.pictureRate, piece: {
               shot: unfinished.shot, shotStart: unfinished.shotStart, index: unfinished.index + 1,
               frames: [d.first, d.last], core: [d.first, d.last], final: true, end: s.complete && d.last === s.next - 1,
@@ -1053,7 +1055,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           plans.push(plan)
           reported = d.last + 1
           unfinished = d.piece && !d.piece.final
-            ? { shot: d.piece.shot, shotStart: d.piece.shotStart, index: d.piece.index, pictureRate }
+            ? { shot: d.piece.shot, shotStart: d.piece.shotStart, index: d.piece.index, pictureRate, through: d.piece.frames[1] }
             : undefined
           render()
         },

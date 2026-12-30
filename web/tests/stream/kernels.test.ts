@@ -11,6 +11,7 @@ type Kernels = {
   avc: (kind: number, seed: number) => number,
   avc_edges: (seed: number) => number,
   avc_bins: (seed: number) => number,
+  edge_rows: (bits: number, seed: number) => number,
   paired: (bits: number, seed: number) => number,
   macroblocks: (seed: number) => number,
   boundaries: (seed: number) => number,
@@ -59,6 +60,10 @@ describe.skipIf(!file)('the code of decoder/ gives the same as the C code', () =
         const cases = mode === 'bi_w' ? 7 : mode === 'uni_w' ? 4 : 1
         check((m, seed) => m.motion(bits, plane === 'chroma' ? 1 : 0, kind, seed), (plane === 'chroma' ? 7680 : 1536) * cases)
       })
+    it('copies clipped AVC and HEVC rows and extends only the requested borders', () => {
+      expect(kernels().edge_rows).toBeTypeOf('function')
+      check((m, seed) => m.edge_rows(bits, seed), 145 * 16 + 1024)
+    })
     it('averages two whole HEVC references only with neutral weights and safe output', () => {
       expect(kernels().paired).toBeTypeOf('function')
       check((m, seed) => m.paired(bits, seed), 2048)

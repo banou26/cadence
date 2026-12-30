@@ -969,3 +969,44 @@ int avc_edges(int seed) {
     }
     return cases;
 }
+
+#include "../../decoder/rows.h"
+
+EXPORT("edge_rows")
+int edge_rows(int bits, int seed) {
+    const int size = SIZE(bits);
+    state = seed * 2654435761u + 1;
+    for (int i = 0; i < sizeof source; i++) source[i] = random32();
+    int count = 0;
+    for (int n = 0; n <= 144; n++) for (int k = 0; k < 16; k++) {
+        const uint8_t *p = source + k;
+        const int d = 16 + ((k + seed) & 15);
+        memset(a, 0x5a, STRIDE), memset(b, 0x5a, STRIDE);
+        memcpy(a + d, p, n);
+        copy_edge_row(b + d, p, n);
+        if (!same(a, b, STRIDE)) return failed(bits, seed, n, k, d, 0, 0, 0);
+        count++;
+    }
+
+    /* Pad the test plane so every requested origin lies in the allocation.
+     * Compute the expected border one sample at a time. */
+    VideoDSPContext dsp;
+    ff_videodsp_init(&dsp, bits);
+    for (int i = 0; i < 1024; i++) {
+        const int w = 1 + random32() % 71, h = 1 + random32() % 71;
+        const int width = 1 + random32() % 64, height = 1 + random32() % 32;
+        const int x = (int)(random32() % 136) - 72, y = (int)(random32() % 64) - 32;
+        const int ss = i & 1 ? STRIDE : -STRIDE, ds = i & 2 ? STRIDE : -STRIDE;
+        const uint8_t *p = source + 48 * STRIDE + 80 * size;
+        const int d = (ds > 0 ? 2 : ROWS_MAX - 3) * STRIDE + (i & 7) * size;
+        memset(a, 0x5a, sizeof a), memset(b, 0x5a, sizeof b);
+        for (int row = 0; row < h; row++) for (int col = 0; col < w; col++) {
+            const int sy = av_clip(y + row, 0, height - 1), sx = av_clip(x + col, 0, width - 1);
+            memcpy(a + d + row * ds + col * size, p + sy * ss + sx * size, size);
+        }
+        dsp.emulated_edge_mc(b + d, p + y * ss + x * size, ds, ss, w, h, x, y, width, height);
+        if (!same(a, b, sizeof a)) return failed(bits, i, w, h, x, y, width, height);
+        count++;
+    }
+    return count;
+}

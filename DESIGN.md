@@ -1345,6 +1345,12 @@ vectors match. Leave the final block of the row or slice to
 FFmpeg. Require the next inter block to refill the filter caches
 before decoding continues.
 
+For H.264 and HEVC border extension, copy exactly the bytes
+FFmpeg selects from each source row. End the final vector at the
+last byte of the selected range. Overlapping stores within that
+row must copy identical bytes. Keep the original clipping and
+replication of missing rows and columns.
+
 In HEVC decoding an edge with zero beta or both clipping limits
 zero needs no filtering. The coefficient reader can keep a repeated
 context in a local variable. Store its final state before reading the

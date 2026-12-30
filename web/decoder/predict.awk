@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
+BEGIN {
+    print "/* Modified by Cadence on 2026-12-30 to average full-sample HEVC predictions directly. */"
+    print "#line 1"
+}
 # The two reference blocks are together only here, after edge extension
 # and before the first block is converted to an intermediate picture.
 /^#include "hevcdec.h"$/ {

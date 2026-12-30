@@ -40,6 +40,9 @@ awk -f "$here/macroblock.awk" libavcodec/h264_mc_template.c.in > libavcodec/h264
 cp "$here/avc-edges.h" libavcodec/
 mv libavcodec/h264_slice.c libavcodec/h264_slice.c.in
 awk -f "$here/edges.awk" libavcodec/h264_slice.c.in > libavcodec/h264_slice.c
+cp "$here/rows.h" libavcodec/
+mv libavcodec/videodsp_template.c libavcodec/videodsp_template.c.in
+awk -f "$here/rows.awk" libavcodec/videodsp_template.c.in > libavcodec/videodsp_template.c
 make -j"${JOBS:-4}" libavcodec/libavcodec.a libavutil/libavutil.a
 
 compile() { clang $flags -std=gnu17 -DHAVE_AV_CONFIG_H -I. -Wno-pointer-sign -c "$1" -o "$2"; }

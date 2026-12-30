@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
+BEGIN {
+    print "/* Modified by Cadence on 2026-12-30 to skip AVC filtering when both edge strengths are zero. */"
+    print "#line 1"
+}
 # Keep the border backup even when all filter strengths are zero.
 /^#include "h264dec.h"$/ {
     print

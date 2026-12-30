@@ -17065,3 +17065,36 @@ a decision. These measurements preceded the additional lifetime and
 display checks. Waiting for a late program now gives display priority
 again before writing shared inputs. A cut error in the verified
 prefix of a refused batch survives a final decoder flush.
+
+## Portable decoder timing and short edge copies, 30 December 2026
+
+On M6, compare the decoder in alpha.30 (35954273) with the
+zero-strength AVC filter change (ec840238). All three builds,
+including an alpha.29 control, used the same packet reader. Two
+orders of the 21 AVC inputs above 1080p, each testing all six
+permutations twice per input, gave 504 observations per build
+and browser. Reading and copying 446.446 seconds of footage in
+Chromium 159 went from 83.383 to 78.934 seconds, 5.35x to 5.66x
+realtime. WebKit 26.5 went from 83.121 to 79.027 seconds, 5.37x to
+5.65x realtime. The 2560 by 1080 input that took longer on Ryzen
+was 3.38% and 2.62% faster on the M6. The seven AVC controls with
+no eligible block changed by less than 0.2% overall in each browser.
+
+For border extension, copy full vectors from the start of a row
+and place the last vector at the end of the visible bytes. Overlapping
+stores copy the same bytes. On M6 compare this change alone against
+ec840238 using the same two orders and an alpha.30 control. Across
+51 synthetic HEVC inputs the speed gain was 1.16% in Chromium and
+1.04% in WebKit. Of those, six Main10 inputs above 1080p gained
+0.72% and 0.38%. Across eight high-resolution AVC controls the
+gain was 0.17% and 0.22%. On Ryzen AI 9 HX 370 in Node 26.14 the
+51 HEVC inputs gained 1.67% and across four orders of 31 AVC inputs
+the rate fell 0.29%. All numbers exclude motion and display.
+
+Across 82 inputs the 2307 pictures were identical to those in
+ec840238 and native FFmpeg 9.0.2. In 480 damage trials the two
+portable modules agreed on errors, visible pictures and recovery.
+A direct comparison against FFmpeg 9.1 also matched 131072 whole
+edge buffers including negative strides. The generated templates
+carry dated modification notices. A clean rebuild with these
+notices reproduced both measured modules byte for byte.

@@ -65,6 +65,8 @@ The default npm pack contains no FFmpeg binary.
 
 | File | Contents |
 | --- | --- |
+| [rows.h](./rows.h) | Copy the part of a row inside the source picture for H.264 and HEVC border extension. |
+| [rows.awk](./rows.awk) | Insert the row copy into both versions of FFmpeg's edge emulator. |
 | [packets.c](./packets.c) | What a worker calls: packets in, planes out. |
 | [avc.c](./avc.c) | 8-bit H.264 SIMD prediction, weighting and deblocking of inter and intra luma and chroma edges. |
 | [whole.h](./whole.h) | Whole-sample motion prediction across all three planes of an 8-bit 4:2:0 H.264 macroblock. |
@@ -78,6 +80,8 @@ The default npm pack contains no FFmpeg binary.
 | [paired.h](./paired.h) | HEVC whole-sample averaging for two references with neutral weights. |
 | [predict.awk](./predict.awk) | Insert the two guarded calls into a temporary copy of FFmpeg's HEVC decoder. |
 
+The build marks each modified FFmpeg file with the change and its date.
+Ship the matching headers and awk scripts with the build instructions.
 The downloaded FFmpeg source archive stays unmodified. `avc.c` includes the H.264 initializers under local names
 and replaces selected entries in their tables. `avc-bin.c` includes FFmpeg's H.264 CABAC
 decoder with a replacement for its inline context operation. `hevc.c` defines the function with which
@@ -107,5 +111,9 @@ when both edge strengths are zero and the next inter block will
 refill the same caches. Keep the original calculation at the end of
 each row or slice, for field pictures and for split neighbours.
 
-The FFmpeg build reports LGPL 2.1 or later, and so do `avc.c`, `avc-bin.c`, `hevc.c`, `residual.c`, `boundaries.c`, `paired.h`, `predict.awk`, `whole.h`, `macroblock.awk`, `avc-edges.h` and `edges.awk`.
+In `videodsp_template.c` replace exactly three row copies. The
+same template handles one-byte and two-byte samples. Keep the
+clipping, row strides and repetition of border pixels in FFmpeg.
+
+The FFmpeg build reports LGPL 2.1 or later, and so do `avc.c`, `avc-bin.c`, `hevc.c`, `residual.c`, `boundaries.c`, `paired.h`, `predict.awk`, `whole.h`, `macroblock.awk`, `avc-edges.h`, `edges.awk`, `rows.h` and `rows.awk`.
 The source archive includes its license and upstream notices.

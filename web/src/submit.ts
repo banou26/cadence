@@ -33,10 +33,11 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
   const { device } = g
   const clock = clocked(device)
   const submit = (buffers: GPUCommandBuffer[]) => observed(clock(buffers))
-  const stamp = g.timestamps ? stamps(device) : undefined
   // Most seed passes are the last job of their group. Without a bound across groups a long run of
   // them can already be on the card by the time the display asks for its next picture.
   const delayed = delayedReports(device)
+  const maxPasses = before && !delayed ? 3 : 1
+  const stamp = g.timestamps ? stamps(device, 64, maxPasses) : undefined
   const ahead = delayed ? 32 : 4
   const turn = async (t: Tally) => {
     const earlier = t.submits.at(-ahead)
@@ -96,7 +97,7 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
     const list = parts.filter(([, jobs]) => jobs.length)
     if (!list.length) return
     const weights = list.map(([, jobs]) => jobs.reduce((s, j) => s + (typeof j === 'function' ? 1 : j[1]), 0))
-    const ready = !!before && !!stamp && !delayed && list.length >= 2 && list.length <= 3
+    const ready = !!before && !!stamp && list.length >= 2 && list.length <= maxPasses
     if (ready) await turn(t)
     // An unpriced pass has capacity one, even when it has fractional weight.
     const share = list.reduce((s, [name], i) => s + Math.max(1, weights[i]!) / fits(name), 0)
@@ -108,7 +109,7 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
         slots.push(slot)
       }
     }
-    if (slots.length !== list.length) {
+    if (!stamp || slots.length !== list.length) {
       for (const [i, [name, jobs, way]] of list.entries()) await send(name, jobs, t, way, ready && i === 0, slots[i])
       return
     }
@@ -117,11 +118,11 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
       const pass = e.beginComputePass({ timestampWrites: slots[i]!.writes })
       for (const j of jobs) (typeof j === 'function' ? j : j[0])(pass)
       pass.end()
-      slots[i]!.encode(e)
     }
+    const readTimes = stamp.together(e, slots)
     const wall = clock([e.finish()])
     t.submits.push(wall)
-    const values = Promise.all([wall, Promise.all(slots.map((slot) => slot.read()))]).then(([w, all]) => {
+    const values = Promise.all([wall, readTimes()]).then(([w, all]) => {
       const ordered = all.every(([start, end], i) => start <= end && (!i || all[i - 1]![1] <= start))
       const span = ordered ? Number(all.at(-1)![1] - all[0]![0]) / 1e6 : undefined
       return { w, all, span }

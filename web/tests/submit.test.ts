@@ -2,7 +2,7 @@ import type { Gpu } from '../src/device.ts'
 
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { expect, it, vi } from 'vite-plus/test'
-import { pacer } from '../src/pace.ts'
+import { pacer, stamps } from '../src/pace.ts'
 import { submitter, tally } from '../src/submit.ts'
 import { recorder } from './render/recorder.ts'
 
@@ -178,6 +178,8 @@ it('keeps a separate clock for each pass and charges their full span to the subm
   expect(done.submits).toBe(1)
   expect(turns).toHaveBeenCalledOnce()
   expect(done.gpu).toEqual({ levels: 0.2, 'zoom Q': 0.3, 'zoom H': 0.6 })
+  expect(r.calls.filter(line => line.startsWith('mapAsync '))).toHaveLength(1)
+  expect(r.calls.filter(line => line.startsWith('resolveQuerySet '))).toHaveLength(1)
   expect(done.longestGpu).toBeCloseTo(1.1)
   expect(done.longestJob).toBe(0.6)
   expect(report).toHaveBeenCalledOnce()
@@ -186,15 +188,15 @@ it('keeps a separate clock for each pass and charges their full span to the subm
 })
 
 it.for([1, 2, 3].flatMap((passes) => ['abandon', 'late', 'failed', 'normal'].map((end) => ({ passes, end }))))(
-  'observes the last $passes timing reads when settlement is $end', async ({ passes, end }) => {
+  'observes timing errors from $passes passes when settlement is $end', async ({ passes, end }) => {
     const { device, g, made } = recorder({ timestamps: true, rate: () => 1000 })
     const maps: { size: number, read: PromiseWithResolvers<undefined> }[] = []
     const create = device.createBuffer
     device.createBuffer = (d) => {
       const b = create(d)
-      if (d.usage & GPUBufferUsage.MAP_READ) b.mapAsync = () => {
+      if (d.usage & GPUBufferUsage.MAP_READ) b.mapAsync = (_mode, _offset = 0, size = d.size) => {
         const read = Promise.withResolvers<undefined>()
-        maps.push({ size: d.size, read })
+        maps.push({ size, read })
         return read.promise
       }
       return b
@@ -214,9 +216,9 @@ it.for([1, 2, 3].flatMap((passes) => ['abandon', 'late', 'failed', 'normal'].map
       const reading = sender.readBack(stats, [[data, 376]])
       const received = interrupted ? expect(reading).rejects.toBe(failure) : expect(reading).resolves.toHaveProperty('byteLength', 376)
       for (let i = 0; i < 8 && stats.submits.length < 2; i++) await Promise.resolve()
-      expect(maps.map((m) => m.size)).toEqual([...Array(passes).fill(16), 376])
+      expect(maps.map((m) => m.size)).toEqual([16 * passes, 376])
       for (const { size, read } of maps) {
-        if (interrupted || (size === 16 && end === 'failed')) read.reject(failure)
+        if (interrupted || (size === 16 * passes && end === 'failed')) read.reject(failure)
         else read.resolve(undefined)
       }
       await received
@@ -295,7 +297,7 @@ it('cancels an entire measured series before encoding any of it', async () => {
   expect(stats.submits).toHaveLength(0)
 })
 
-it.for(['group', 'series', 'partial', 'two ready', 'cancel'] as const)('checks display work again after a pending timestamp in %s', async (mode) => {
+it.for(['group', 'series', 'partial', 'two ready', 'cancel', 'cancel one', 'cancel two'] as const)('checks display work again after a pending timestamp in %s', async (mode) => {
   const r = recorder({ timestamps: true, rate: () => 1000 })
   const pace = pacer(12), stats = tally()
   for (const name of ['a', 'b']) pace.took(name, 1, 1, true, true)
@@ -304,21 +306,22 @@ it.for(['group', 'series', 'partial', 'two ready', 'cancel'] as const)('checks d
   let slots = 0
   r.device.createBuffer = (d) => {
     const b = create(d)
-    if (d.size === 16 && (d.usage & GPUBufferUsage.MAP_READ) && slots++ === 0) b.mapAsync = () => mapping.promise
+    if ((d.usage & GPUBufferUsage.MAP_READ) && slots++ === 0) b.mapAsync = () => mapping.promise
     return b
   }
   let painting = false, turns = 0
+  const cancel = mode.startsWith('cancel')
   const sender = submitter(r.g, pace, () => {
     turns++
-    if (painting && mode === 'cancel') throw new Error('left')
+    if (painting && cancel) throw new Error('left')
     return painting ? draw.promise : undefined
   })
   expect(slots).toBe(64)
-  const prefetched = mode === 'partial' ? 1 : mode === 'two ready' ? 2 : 0
+  const prefetched = mode === 'partial' || mode === 'cancel one' ? 1 : mode === 'two ready' || mode === 'cancel two' ? 2 : 0
   const sent = slots - prefetched
   for (let i = 0; i < sent; i++) await sender.group('a', [() => {}], stats)
   const job = vi.fn()
-  const names = mode === 'two ready' ? ['a', 'b', 'a'] : ['a', 'b']
+  const names = prefetched === 2 ? ['a', 'b', 'a'] : ['a', 'b']
   const work = mode === 'group' ? sender.group('b', [job], stats) : sender.series(names.map((name) => [name, [job]]), stats)
   const outcome = work.catch((e: Error) => e.message)
   await new Promise((resolve) => setTimeout(resolve, 0))
@@ -328,11 +331,11 @@ it.for(['group', 'series', 'partial', 'two ready', 'cancel'] as const)('checks d
   await new Promise((resolve) => setTimeout(resolve, 0))
   const atDraw = job.mock.calls.length
   draw.resolve()
-  expect(await outcome).toBe(mode === 'cancel' ? 'left' : undefined)
+  expect(await outcome).toBe(cancel ? 'left' : undefined)
   const result = await sender.settle(stats)
   expect(issued).toBe(prefetched)
   expect(atDraw).toBe(issued)
-  const count = mode === 'group' ? 1 : mode === 'cancel' ? 0 : names.length
+  const count = mode === 'group' ? 1 : cancel ? prefetched : names.length
   expect(job).toHaveBeenCalledTimes(count)
   expect(result.submits).toBe(sent + count)
   expect(turns).toBeGreaterThanOrEqual(result.submits + 1)
@@ -359,10 +362,7 @@ it.for(['reversed', 'overlap', 'backwards'])('preserves valid individual prices 
   const create = r.device.createBuffer
   r.device.createBuffer = (d) => {
     const b = create(d)
-    if (d.size === 16 && (d.usage & GPUBufferUsage.MAP_READ)) {
-      const pair = values.shift()
-      if (pair) b.getMappedRange = () => BigUint64Array.from(pair).buffer
-    }
+    if (d.usage & GPUBufferUsage.MAP_READ) b.getMappedRange = () => BigUint64Array.from(values.flat()).buffer
     return b
   }
   const sender = submitter(r.g, pace, () => undefined)
@@ -373,4 +373,84 @@ it.for(['reversed', 'overlap', 'backwards'])('preserves valid individual prices 
   expect(result.longestGpu).toBeCloseTo(0.1)
   expect(took.mock.calls.map(([name]) => name)).toEqual(kind === 'reversed' ? ['a', 'c'] : ['a', 'b', 'c'])
   expect((await Promise.all(stats.gpu)).every((p) => p?.span === undefined)).toBe(true)
+})
+
+it.for([1, 2, 3])('maps %i timestamp pairs in order across every slot boundary', async (length) => {
+  const r = recorder({ timestamps: true, rate: () => 1000, gap: 500 })
+  const { device } = r.g
+  const pool = stamps(device, 64, 3)
+  const before = r.made.length
+  let next = 0, time = 0n
+  for (let start = 0; start < 64; start++) {
+    for (let n = (start + 64 - next) % 64; n; n--) pool.takeNow()
+    const at = r.calls.length
+    const batch = Array.from({ length }, () => pool.takeNow()!)
+    expect(batch[0]!.writes.beginningOfPassWriteIndex).toBe(2 * start)
+    const e = device.createCommandEncoder()
+    const expected = batch.map(({ writes }, i) => {
+      const pass = e.beginComputePass({ timestampWrites: writes })
+      pass.dispatchWorkgroups(i + 1)
+      pass.end()
+      const begin = time + 500n
+      time = begin + BigInt(i + 1) * 1000n
+      return [begin, time]
+    })
+    const read = pool.together(e, batch)
+    device.queue.submit([e.finish()])
+    expect(await read()).toEqual(expected)
+    const calls = r.calls.slice(at)
+    expect(calls.filter(s => s.startsWith('mapAsync '))).toHaveLength(1)
+    const runs = calls.filter(s => s.startsWith('resolveQuerySet ')).map(line => line.split(' ').map(Number))
+    expect(runs).toHaveLength(start + length > 64 ? 2 : 1)
+    for (const run of runs) {
+      expect(run[2]! + run[3]!).toBeLessThanOrEqual(128)
+      expect(run[6]! % 256).toBe(0)
+    }
+    next = (start + length) % 64
+  }
+  expect(r.made).toHaveLength(before)
+  expect(r.stale).toEqual([])
+})
+
+it.for(['ok', 'mapping', 'range'] as const)('keeps every reserved slot busy until one shared read ends (%s)', async (end) => {
+  const r = recorder({ timestamps: true })
+  const { device } = r.g
+  const buffers: GPUBuffer[] = []
+  const create = device.createBuffer.bind(device)
+  device.createBuffer = (d) => {
+    const b = create(d)
+    if (d.usage & GPUBufferUsage.MAP_READ) buffers.push(b)
+    return b
+  }
+  const pool = stamps(device, 3, 3)
+  const batch = Array.from({ length: 3 }, () => pool.takeNow()!)
+  const e = device.createCommandEncoder()
+  for (const { writes } of batch) e.beginComputePass({ timestampWrites: writes }).end()
+  const read = pool.together(e, batch)
+  device.queue.submit([e.finish()])
+  const release = Promise.withResolvers<undefined>()
+  const first = buffers[0]!
+  const failure = new Error('device closed')
+  using mapping = vi.spyOn(first, 'mapAsync').mockImplementationOnce(() => release.promise)
+  const finish = first.unmap.bind(first)
+  using unmap = vi.spyOn(first, 'unmap').mockImplementationOnce(() => {
+    if (end === 'ok') first.getMappedRange().transfer(0)
+    finish()
+  })
+  if (end === 'range') vi.spyOn(first, 'getMappedRange').mockImplementationOnce(() => { throw failure })
+  const result = read()
+  expect(mapping).toHaveBeenCalledWith(GPUMapMode.READ, 0, 48)
+  expect(pool.takeNow()).toBeUndefined()
+  const resumed: number[] = []
+  const waiting = batch.map(async () => resumed.push((await pool.take()).writes.beginningOfPassWriteIndex!))
+  await nextTurn()
+  expect(resumed).toEqual([])
+  if (end === 'mapping') release.reject(failure)
+  else release.resolve(undefined)
+  if (end === 'ok') await expect(result).resolves.toEqual(Array(3).fill([0n, 0n]))
+  else await expect(result).rejects.toBe(failure)
+  await Promise.all(waiting)
+  expect(resumed).toEqual([0, 2, 4])
+  expect(unmap).toHaveBeenCalledTimes(end === 'mapping' ? 0 : 1)
+  expect(pool.takeNow()).toBeDefined()
 })

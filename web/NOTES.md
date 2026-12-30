@@ -16490,3 +16490,35 @@ M6. The actual hosts report 12, 8 and 16, all using two workers
 and 86 packets on both builds. A separate check of every picture
 under both settings matched all 60 FFmpeg plane hashes per run.
 The shot had no moving track. These times exclude rendering.
+
+## The two lowest cell energies and a shared timing read, 30 December 2026
+
+After pruning to one moving candidate plus identity, a single lane
+can finish each cell. Save every unfiltered match and validity bit
+before testing the energy threshold. Count the four possible patterns
+locally in byte fields. Eight cells can contribute at most 128 to one
+field. The number of thread groups falls from 254 to 127 per picture.
+
+In the support pass track the two least energies, including ties.
+Only a single match or a strict energy separation can use the earlier
+brightness comparisons. A cell still needs all its valid points,
+twelve hits and no point decision. Against the private build 0f389239
+after alpha.28, the support pass alone took 780.73 to 629.34 ms across
+24 paired M6 Chromium 159 reads of twelve 1080p clips, and 95.49 to
+92.01 ms on RTX 5090 Chrome 158. The one-lane cell pass by itself
+saved a median 3.66% and 3.60% respectively. Both experiments matched
+all 8952 checked outputs on each machine.
+
+A different version delayed some comparisons until after a barrier.
+It saved less and was slower on the desktop. Another kept the bound's
+point readings for 64 pairs. This cost up to 8.3 MB extra scratch
+after replacing the range buffer. Its small gain in the energy pass
+did not reliably improve overall analysis. Keep only the local reuse.
+
+A measured submission of two or three adjacent motion passes can
+resolve their timestamps together, including when the slots wrap.
+Against 747a630b, the timing change alone reduced motion-search
+mappings from 9117 to 4840 on M6 and 9086 to 4728 on the desktop.
+Total search time fell from 10.898 to 10.523 seconds on M6 and
+was flat on desktop (9.426 and 9.428). Both runs used 24 paired
+readings on the same 1080p clips as above. Every output matched.

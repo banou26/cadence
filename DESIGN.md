@@ -1691,6 +1691,12 @@ and its unfiltered matches when it holds the identity. That slot is
 always in bounds. Apply the energy test against the new minimum each
 time. Never reuse a winner or the matches of a moving candidate.
 
+Only compare brightness at a valid point when exactly one candidate
+matches or the cell's second least energy exceeds twice its least.
+Keep ties in the two lowest readings. Only the single lowest candidate
+can win the fallback and it still needs twelve matches, every point
+valid and no individual decisions.
+
 After refinement in ordinary playback, the support comparison on
 the whole surviving list can precede the read of the cover table.
 Take it only if the cover keeps every slot. Otherwise discard the
@@ -1704,6 +1710,10 @@ four luma patch directly in a separate pipeline. Keep the original
 pipeline for longer lists. Use the same clipped neighbourhoods and
 bilinear weights as for a prepared range. Keep the prepared ranges
 when several candidates need them and the separate means for pruning.
+In the direct pass, use one lane per cell. Save the point proof before
+applying the energy limit to the two match sets. Count the four cover
+patterns with one byte per count. At most eight cells can share a
+packed sum, since each contributes at most sixteen to any count.
 Charge the range preparation to a batch only when it runs.
 
 For planar 8-bit and 10-bit input the live scan writes RGBA16 and packed half-precision
@@ -1775,9 +1785,12 @@ On the short queue, preparation and up to two measured fits of one
 pair can share a submission if the total estimate fits in a quarter
 of the budget. Require a price for each pass. Count at least one unit
 per pass and preserve each timestamp pair. Use an ordered span from
-first to last for the submission's duration. A busy timing slot keeps
-the passes separate. After waiting for a pending mapping, check display
-priority and prices again.
+first to last for the submission's duration. Resolve all of its pairs
+after the last pass. At the end of the query set, start a second resolve
+at zero, copying both ranges in order into the first slot's buffer.
+Map once. Keep every slot busy until the read ends, including on
+failure. A busy timing slot keeps the passes separate. After waiting
+for a pending mapping, check display priority and prices again.
 After a slow submission, the live search can retry larger batches for
 refinement and for the quarter and half resolution zoom fits. Keep the
 three histories separate. Halve a cost estimate only after 32 consecutive

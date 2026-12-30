@@ -1456,7 +1456,7 @@ const pairsWords = async (g: Gpu, plant?: Plant) => {
       const score = async (reuse: boolean) => {
         const histogram = keep(storage(device, 16))
         run(device, m.bandsOf.map((band): Dispatch => [reuse ? directP : energiesP, [keep(uniform(device, pairData(m.tau, 2, 0, false, band, reuse))),
-          faB, fbB, xsB, two, ranges, energy, histogram, mask], Math.ceil((band[1] - band[0]) * 240 / 128)]))
+          faB, fbB, xsB, two, ranges, energy, histogram, mask], Math.ceil((band[1] - band[0]) * 240 / (reuse ? 256 : 128))]))
         return [await readAll(device, energy, 2 * 32400 * 4), await readAll(device, histogram, 16), await readAll(device, mask, POINTS * 4)]
       }
       const prepared = await score(false)

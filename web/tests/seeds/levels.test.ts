@@ -109,12 +109,16 @@ it('groups fast transforms in playback without changing dispatch order or timing
     const timing = tally()
     const result = await engine.seedsFor(frames, pairs, sub, timing)
     const { submits, gpu, waits } = await sub.settle(timing)
-    const stamps = r.calls.filter(c => c.startsWith('resolveQuerySet')).length
+    const timed = r.calls.filter(c => c.startsWith('beginComputePass ') && c.includes(' stamps '))
+    const stamps = r.calls.filter(c => c.startsWith('resolveQuerySet')).reduce((n, line) => n + Number(line.split(' ')[3]) / 2, 0)
+    expect(stamps).toBe(timed.length)
     const reads = r.calls.filter(c => c.startsWith('getMappedRange')).length
     const dispatches = r.calls.filter(c => c.startsWith('  dispatchWorkgroups'))
+    const timedSubmits = new Set(timed.map(c => c.split(' ')[2])).size
+    expect(reads).toBe(timedSubmits + 2)
     if (live) expect(turns).toBe(submits)
     expect(waits).toBe(2)
-    return { result, sequence, dispatches, submits, gpu, stamps, reads }
+    return { result, sequence, dispatches, submits, gpu, stamps, timedSubmits, reads }
   }
   const full = await run(false), live = await run(true)
   expect(live.result).toEqual(full.result)
@@ -132,7 +136,8 @@ it('groups fast transforms in playback without changing dispatch order or timing
   // has one window pass per shape and five independent scale passes.
   const fixed = 5 * (1 + SHAPES.length) + pairs.length * (SHAPES.length + 5)
   expect(full.stamps - live.stamps).toBe(fixed)
-  expect(full.reads - live.reads).toBe(fixed)
+  expect(live.timedSubmits).toBeLessThan(live.stamps)
+  expect(full.reads - live.reads).toBe(fixed + live.stamps - live.timedSubmits)
 })
 
 it('uses two large buffers for all cross powers, window surfaces and zoom maps', async () => {
@@ -283,7 +288,9 @@ it('reuses only the identity energy within the same refinement', async () => {
     const scoring = reads.filter((m) => m.get(1) === frames[0] && m.has(8))
     expect(scoring).toHaveLength(3)
     for (const m of scoring) expect(m.get(2)).toBe(frames[b])
-    const flags = sent.filter((x) => x.label === 'energies' || x.label === 'direct energies').map((x) => [x.label, x.words[3]])
+    const scoringJobs = sent.filter((x) => x.label === 'energies' || x.label === 'direct energies')
+    expect(scoringJobs.map(x => x.across)).toEqual(direct ? [254, 127, 127] : [254, 254, 254])
+    const flags = scoringJobs.map((x) => [x.label, x.words[3]])
     const later = direct ? ['direct energies', 1] : ['energies', 0]
     expect(flags).toEqual([['energies', 0], later, later])
   }

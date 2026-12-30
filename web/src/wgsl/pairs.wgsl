@@ -180,14 +180,34 @@ var<workgroup> matches: array<u32, 256>;
 var<workgroup> unfiltered: array<u32, 256>;
 var<workgroup> table: array<atomic<u32>, 512>;
 
+// One four by four cell per lane when only the moving reading is new.
+// Keep the original proof bits. Only the cover histogram applies the energy test.
+fn countDirect(cell: u32, moving: f32, hits: u32, valid: u32) -> u32 {
+  let still = energy[cell];
+  var identity = 0u;
+  for (var p = 0u; p < 16u; p++) {
+    let index = (4u * (cell / CW) + p / 4u) * PW + 4u * (cell % CW) + p % 4u;
+    identity |= (mask[index] & 1u) << p;
+    mask[index] = 0x2000u | ((identity >> p) & 1u) | (((hits >> p) & 1u) << 1u) | (((valid >> p) & 1u) << 14u);
+  }
+  let limit = pmul(2.0, min(still, moving), pair.zero);
+  let a = select(0u, identity, still <= limit);
+  let b = select(0u, hits, moving <= limit);
+  let both = countOneBits(a & b);
+  let left = countOneBits(a) - both;
+  let right = countOneBits(b) - both;
+  let neither = 16u - both - left - right;
+  return neither | (left << 8u) | (right << 16u) | (both << 24u);
+}
+
 @compute @workgroup_size(256)
 fn energies(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  let span = 256u / pair.k;
+  let span = select(256u / pair.k, 256u, DIRECT_RANGE);
   let start = pair.r0 * CW + wg.x * span;
   let size = min(span, pair.r1 * CW - start);
-  let slot = li / span;
+  let slot = select(li / span, 1u, DIRECT_RANGE);
   let c = li % span;
-  let small = pair.k <= 9u;
+  let small = !DIRECT_RANGE && pair.k <= 9u;
   if (small) {
     for (var p = li; p < (1u << pair.k); p += 256u) { atomicStore(&table[p], 0u); }
   }
@@ -226,11 +246,32 @@ fn energies(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
     }
     let e = padd(s, pair.tt, z);
     energy[slot * CELLS + cell] = e;
-    costs[li] = e;
-    matches[li] = bits;
-    unfiltered[li] = bits | (valid << 16u);
+    if (DIRECT_RANGE) {
+      matches[li] = countDirect(cell, e, bits, valid);
+    } else {
+      costs[li] = e;
+      matches[li] = bits;
+      unfiltered[li] = bits | (valid << 16u);
+    }
+  } else if (DIRECT_RANGE) {
+    matches[li] = 0u;
   }
   workgroupBarrier();
+  if (DIRECT_RANGE) {
+    // Each byte holds at most 16 points. Eight cells still fit without a carry.
+    if (li < 32u) {
+      var sum = 0u;
+      for (var i = li; i < 256u; i += 32u) { sum += matches[i]; }
+      matches[li] = sum;
+    }
+    workgroupBarrier();
+    if (li < 4u) {
+      var count = 0u;
+      for (var i = 0u; i < 32u; i++) { count += (matches[i] >> (8u * li)) & 255u; }
+      if (count > 0u) { atomicAdd(&counts[li], count); }
+    }
+    return;
+  }
   if (li < size) {
     var least = 3.0e38;
     for (var k = 0u; k < pair.k; k++) { least = min(least, costs[k * span + li]); }
@@ -293,20 +334,37 @@ fn decisive(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
   let proof = mask[i * PW + j] & 0x03ffffffu;
   var e = 0u;
   var v = 0u;
+  let cellIndex = cy * CW + cx;
+  var least = 3.0e38;
+  var second = 3.0e38;
+  var first = n;
   for (var q = 0u; q < n; q++) {
     let slot = cands.kept[q];
-    let pl = placeOf(cands.alive[slot], 2u * j, 2u * i);
-    let b = biP(pl.sx, pl.sy, z);
-    let i00 = b.y0 * W;
-    let i01 = b.y1 * W;
-    means[li][q] = mix4P(b, bitcast<f32>(aroundB[i00 + b.x0]), bitcast<f32>(aroundB[i00 + b.x1]),
-      bitcast<f32>(aroundB[i01 + b.x0]), bitcast<f32>(aroundB[i01 + b.x1]), z);
+    let score = energy[slot * CELLS + cellIndex];
+    second = min(second, max(least, score));
+    first = select(first, q, score < least);
+    least = min(least, score);
     e |= ((proof >> slot) & 1u) << q;
     v |= ((proof >> (13u + slot)) & 1u) << q;
   }
   let allValid = (1u << n) - 1u;
+  // A cell winner needs less than half the next energy. Keep the two
+  // lowest readings even if equal, since a tie disallows a cell winner.
+  let separated = second > pmul(2.0, least, z);
+  let unique = countOneBits(e) == 1u;
+  if (v == allValid && (unique || separated)) {
+    for (var q = 0u; q < n; q++) {
+      let slot = cands.kept[q];
+      let pl = placeOf(cands.alive[slot], 2u * j, 2u * i);
+      let b = biP(pl.sx, pl.sy, z);
+      let i00 = b.y0 * W;
+      let i01 = b.y1 * W;
+      means[li][q] = mix4P(b, bitcast<f32>(aroundB[i00 + b.x0]), bitcast<f32>(aroundB[i00 + b.x1]),
+        bitcast<f32>(aroundB[i01 + b.x0]), bitcast<f32>(aroundB[i01 + b.x1]), z);
+    }
+  }
   var pk = 0u;
-  if (v == allValid && countOneBits(e) == 1u) {
+  if (v == allValid && unique) {
     let q = firstTrailingBit(e);
     pk = e;
     for (var o = 0u; o < n; o++) {
@@ -320,8 +378,7 @@ fn decisive(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
   workgroupBarrier();
 
   // A single point decision or an invalid reading rules out the cell fallback for everyone.
-  let cellIndex = cy * CW + cx;
-  if (pt < n) {
+  if (separated && pt == first) {
     var hits = 0u;
     var ok = true;
     for (var p = 0u; p < 16u; p++) {
@@ -330,14 +387,7 @@ fn decisive(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
       if ((word & 0x80000000u) != 0u) { ok = false; break; }
       hits += (word >> pt) & 1u;
     }
-    if (ok && hits >= 12u) {
-      let limit = pmul(2.0, energy[cands.kept[pt] * CELLS + cellIndex], z);
-      for (var o = 0u; o < n; o++) {
-        if (o != pt && !(energy[cands.kept[o] * CELLS + cellIndex] > limit)) { ok = false; break; }
-      }
-      // Energies are nonnegative, so at most one lane can pass the strict comparison.
-      if (ok) { winner[c] = pt; }
-    }
+    if (ok && hits >= 12u) { winner[c] = pt; }
   }
   workgroupBarrier();
 

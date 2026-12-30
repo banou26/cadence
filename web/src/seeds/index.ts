@@ -403,9 +403,8 @@ export const seedsOn = async (g: Gpu, samples?: GPUBuffer) => {
         const u = uni(tau, p.alive.length, 0, false, band, reuse)
         return [(pass) => {
           if (bi === 0 && !direct) prepareB(pass, u, frames[p.b]!, aroundB)
-          // Each lane measures one candidate on a 4 by 4 cell of the half-resolution grid.
-          // All candidates for the cell must fit in the same group to share the minimum.
-          const span = Math.floor(256 / p.alive.length)
+          // The direct pass already knows the identity. Each lane fits the one motion.
+          const span = direct ? 256 : Math.floor(256 / p.alive.length)
           const cells = (band[1] - band[0]) * (W / 8)
           dispatch(pass, direct ? pipes.direct : pipes.energies,
             [u, frames[p.a]!, frames[p.b]!, xs, p.cands, aroundB, p.energy, p.table, p.mask], Math.ceil(cells / span))

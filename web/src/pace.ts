@@ -141,37 +141,54 @@ export type Slot = {
   read: () => Promise<[bigint, bigint]>
 }
 
-/** Timestamp slots for one compute pass a submit, reused in turn: a query set of 2 x `slots`, one resolve buffer and
- * `slots` buffers of 16 bytes to map. A submit takes the next slot; when that one is still being read it waits for it.
- * No buffer is made a submit. */
-export const stamps = (device: GPUDevice, slots = 64) => {
+/** Reuse timestamp pairs in order. A live fit can reserve up to three adjacent
+ * slots and map their times together. Keep every slot busy through unmapping. */
+export const stamps = (device: GPUDevice, slots = 64, capacity = 1) => {
   const querySet = device.createQuerySet({ type: 'timestamp', count: 2 * slots })
-  // resolveQuerySet writes at offsets that are multiples of 256
   const resolved = device.createBuffer({ size: 256 * slots, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
-  const reads = Array.from({ length: slots }, () => device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }))
-  const pending: (Promise<unknown> | undefined)[] = Array.from({ length: slots }, () => undefined)
-  // a slot whose timestamps are still being read (`takeNow` passes it over)
-  const reading: boolean[] = Array.from({ length: slots }, () => false)
+  const reads = Array.from({ length: slots }, () => device.createBuffer({ size: 16 * capacity, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }))
+  const pending: (Promise<void> | undefined)[] = Array.from({ length: slots })
   let next = 0
-  const slotOf = (i: number): Slot => {
-    const buffer = reads[i]!
-    return {
-      writes: { querySet, beginningOfPassWriteIndex: 2 * i, endOfPassWriteIndex: 2 * i + 1 },
-      encode: (encoder) => {
-        encoder.resolveQuerySet(querySet, 2 * i, 2, resolved, 256 * i)
-        encoder.copyBufferToBuffer(resolved, 256 * i, buffer, 0, 16)
-      },
-      read: () => {
-        reading[i] = true
-        const values = mapAsync(buffer, device.queue, GPUMapMode.READ).then((): [bigint, bigint] => {
-          const [begin, end] = new BigUint64Array(buffer.getMappedRange())
-          buffer.unmap()
-          return [begin!, end!]
-        })
-        pending[i] = values.catch(() => undefined).finally(() => { reading[i] = false })
-        return values
-      },
+  const encode = (encoder: GPUCommandEncoder, first: number, count: number) => {
+    // A resolve must start on a 256-byte boundary and stay within the query set.
+    for (let done = 0; done < count;) {
+      const at = (first + done) % slots
+      const n = Math.min(count - done, slots - at)
+      encoder.resolveQuerySet(querySet, 2 * at, 2 * n, resolved, 256 * at)
+      encoder.copyBufferToBuffer(resolved, 256 * at, reads[first]!, 16 * done, 16 * n)
+      done += n
     }
+  }
+  const pair = (data: BigUint64Array, i: number): [bigint, bigint] => [data[2 * i]!, data[2 * i + 1]!]
+  const read = <T>(first: number, count: number, decode: (data: BigUint64Array) => T) => {
+    const buffer = reads[first]!
+    const bytes = 16 * count
+    const values = mapAsync(buffer, device.queue, GPUMapMode.READ, 0, bytes).then(() => {
+      try {
+        return decode(new BigUint64Array(buffer.getMappedRange(0, bytes)))
+      } finally {
+        buffer.unmap()
+      }
+    })
+    const release = () => {
+      for (let i = 0; i < count; i++) pending[(first + i) % slots] = undefined
+    }
+    const done = values.then(release, release)
+    for (let i = 0; i < count; i++) pending[(first + i) % slots] = done
+    return values
+  }
+  const slotOf = (i: number): Slot => ({
+    writes: { querySet, beginningOfPassWriteIndex: 2 * i, endOfPassWriteIndex: 2 * i + 1 },
+    encode: (encoder) => encode(encoder, i, 1),
+    read: () => read(i, 1, (data) => pair(data, 0)),
+  })
+  /** Resolve consecutive slots from this pool. Call the returned reader once after submission. */
+  const together = (encoder: GPUCommandEncoder, group: readonly Slot[]) => {
+    const first = group[0]!.writes.beginningOfPassWriteIndex! / 2
+    encode(encoder, first, group.length)
+    // Release the mapping before delivering the separate pass times to the pacer.
+    return () => read(first, group.length, data => data.slice())
+      .then(data => group.map((_, i) => pair(data, i)))
   }
   const take = async (): Promise<Slot> => {
     const i = next
@@ -181,10 +198,10 @@ export const stamps = (device: GPUDevice, slots = 64) => {
   }
   /** The next slot at once, or none while it is still being read (a submit made without waiting goes untimed then). */
   const takeNow = (): Slot | undefined => {
-    if (reading[next]) return undefined
+    if (pending[next]) return undefined
     const i = next
     next = (next + 1) % slots
     return slotOf(i)
   }
-  return { take, takeNow }
+  return { take, takeNow, together }
 }

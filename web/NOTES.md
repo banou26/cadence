@@ -17098,3 +17098,26 @@ A direct comparison against FFmpeg 9.1 also matched 131072 whole
 edge buffers including negative strides. The generated templates
 carry dated modification notices. A clean rebuild with these
 notices reproduced both measured modules byte for byte.
+
+## Projected border ownership on the CPU, 30 December 2026
+
+A corner can extend beyond the picture and still belong to the
+perpendicular side. Bound the depth of the entire side, then check
+actual owners at up to three pixels on that edge. Keep the full
+perimeter walk for any unresolved side. On 283 recorded attempts
+7842 of 8002 projected masks could be settled this way. The full
+search still decides non-integer extents. Without that restriction
+a 1.5 by 2 input lost the right side, and the transpose lost the bottom.
+
+Against 2fef2554 on Ryzen AI 9 HX 370 in Node 26.14, the same 5139
+outputs from 16 accepted shots ran in 12 rotated orders. Paired
+median CPU time for plan creation and recording the commands fell
+6.10% during frame checks and 8.82% during display. Both won all
+12 comparisons. Identical copies differed by less than 0.3%.
+Two similarity shots account for most of the savings. These results
+exclude GPU execution, decoding and playback.
+
+The two paths produced the same 534767104 and 492238752 bytes of
+uploads. Across reference shots, five planning modes including
+437 by 275 and 3840 by 2160 display, and the recorded decisions
+and approved outputs, all 159326 plans agreed with the original.

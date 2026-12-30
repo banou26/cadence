@@ -312,6 +312,31 @@ describe('thin strips that keep the moved frame’s edge', () => {
     expect(reads).toBeLessThan(32)
   })
 
+  it('resolves a thin projected strip at a winning corner without walking the whole edge', () => {
+    const a = [1, 0.001, -0.2, 0, 1, 0, 1e-13, 0, 1]
+    let reads = 0
+    Object.defineProperty(a, '0', { get: () => { reads++; return 1 } })
+    expect(ownMask(a, [H, W])).toBe(1 | 2)
+    expect(reads).toBeLessThan(32)
+  })
+
+  it('keeps the strict strip bounds and searches when the deepest corner loses to another side', () => {
+    const z = 2 ** 53
+    for (const [matrix, size, bits] of [
+      [[0.5, 1, 0, 0, 0.5, 0, 0, 0, 1], [1.5, 2], 2],
+      [[0.5, 0, 0, 1, 0.5, 0, 0, 0, 1], [2, 1.5], 8],
+      [[1, 0.2, -1.6, 0, 1, -2, 0, 0, 1], [7, 9], 1],
+      [[1, 0.001, -1.5, 0, 1, 0, 0, 0, 1], [7, 9], 0],
+      [[1, 0.02, -1e-6, 0, 1, 0, 0, 0, 1], [7, 9], 2],
+      [[1, 0.001, 0, 0, 1, 0, -0.01, 0.002, 1], [7, 9], 2 | 8],
+      // At y=1 the denominator rounds down. The left edge reaches 1.5 only between the corner and midpoint.
+      [[z, -1, 2 - 1.5 * z, 0, z, 0, 0, 1, z], [5, 9], 0],
+    ] satisfies [number[], [number, number], number][]) {
+      expect(fullMask(matrix, size)).toBe(bits)
+      expect(ownMask(matrix, size)).toBe(bits)
+    }
+  })
+
   it('matches the full mask on small and reversed separable grids, including a hidden centre', () => {
     for (const size of [[1, 1], [2, 7], [13, 9], [18, 22]] as [number, number][]) {
       for (const scale of [-1, 0, 0.25, 1, 1.25, 2]) for (const x of [-8, -1.5, -1.49, 0, 0.3, 9]) {

@@ -3078,7 +3078,15 @@ run the edge guard on the moved samples. On display, keep both guard passes
 and every reading, including for the unseen first draw and after a join.
 Ordinary plans requested for inspection retain the complete candidates. For a forward separable transform
 whose centre is visible, each side reaches its full depth along the
-perpendicular centre line. Otherwise use the full edge search.
+perpendicular centre line. For other forward projections on an
+integer raster, bound each outward distance with the most
+outward numerator and the smallest denominator at the corners,
+keeping the original order of operations. An upper bound at or
+below 1e-6 excludes the side. A pixel assigned to that side at depth 1.5 or more rules
+it out. A winning pixel deeper than 1e-6 proves a thin strip only
+when the upper bound is strictly below 1.5. Try the midpoint and
+both ends of each edge. Keep the full edge search whenever these
+checks leave any side undecided.
 
 For each border comparison, keep the two blurred strips in rows of
 their actual width. Address each at y times the width plus x in the

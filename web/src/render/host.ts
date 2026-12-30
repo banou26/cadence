@@ -220,11 +220,12 @@ export const ownMask = (a: Matrix, [h, w]: [number, number]): number => {
   const far = [0, 0, 0, 0]
   const mask = () => far.reduce((bits, depth, i) => depth > eps && depth < strip ? bits | (1 << i) : bits, 0)
   const z = (x: number, y: number) => a[6]! * x + a[7]! * y + a[8]!
-  const visit = (x: number, y: number, want: number) => {
+  const visit = (x: number, y: number, want: number, witness = false) => {
     const d = z(x, y)
     const sx = (a[0]! * x + a[1]! * y + a[2]!) / d, sy = (a[3]! * x + a[4]! * y + a[5]!) / d
     const dx = Math.max(-sx, sx - right), dy = Math.max(-sy, sy - bottom)
     const side = dx >= dy ? (sx < 0 ? 0 : 1) : (sy < 0 ? 2 : 3)
+    if (witness && side !== want) return false
     const depth = Math.max(dx, dy)
     if (depth > far[side]!) far[side] = depth
     if (side === want) return false
@@ -234,7 +235,8 @@ export const ownMask = (a: Matrix, [h, w]: [number, number]): number => {
   // numerator of the derivative is linear in y. Checking both outer rows suffices. Likewise for sy.
   const across = (i: number, y: number) => a[i]! * z(0, y) - a[6]! * (a[i + 1]! * y + a[i + 2]!)
   const down = (i: number, x: number) => a[i + 1]! * z(x, 0) - a[7]! * (a[i]! * x + a[i + 2]!)
-  const forward = Math.min(z(0, 0), z(right, 0), z(0, bottom), z(right, bottom)) > 0 &&
+  const least = Math.min(z(0, 0), z(right, 0), z(0, bottom), z(right, bottom))
+  const forward = least > 0 &&
     across(0, 0) >= 0 && across(0, bottom) >= 0 && down(3, 0) >= 0 && down(3, right) >= 0
   if (forward && separable(a)) {
     const x = right >> 1, y = bottom >> 1
@@ -247,6 +249,28 @@ export const ownMask = (a: Matrix, [h, w]: [number, number]): number => {
       visit(x, bottom, 3)
       return mask()
     }
+  }
+  if (forward && h >= 1 && w >= 1 && Number.isInteger(h) && Number.isInteger(w) && Number.isFinite(least)) {
+    // Rounded products and sums are monotone in each coordinate.
+    // Bound positive depth with the most outward numerator and the
+    // least denominator, which can occur at different corners.
+    const known = (side: number, upper: number) => {
+      if (upper <= eps) return true
+      const last = side < 2 ? bottom : right
+      for (const j of [Math.floor(last / 2), 0, last]) {
+        if (side < 2) visit(side ? right : 0, j, side, true)
+        else visit(j, side === 2 ? 0 : bottom, side, true)
+        if (far[side]! >= strip || (far[side]! > eps && upper < strip)) return true
+      }
+      return false
+    }
+    const axis = (i: number, side: number, end: number) => {
+      const x = a[i]! * right, y = a[i + 1]! * bottom, shift = a[i + 2]!
+      return known(side, -(Math.min(0, x) + Math.min(0, y) + shift) / least) &&
+        known(side + 1, (Math.max(0, x) + Math.max(0, y) + shift) / least - end)
+    }
+    if (axis(0, 0, right) && axis(3, 2, bottom)) return mask()
+    far.fill(0)
   }
   if (!forward) {
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) visit(x, y, -1)

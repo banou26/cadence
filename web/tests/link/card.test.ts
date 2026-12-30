@@ -3,10 +3,11 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import { nextTask } from '../../src/completion.ts'
 import { storage } from '../../src/device.ts'
 import { cardOn, matrixWords } from '../../src/link/card.ts'
-import { chains, follow, mul } from '../../src/link/chains.ts'
+import { chains, finer, follow, inverse, mul } from '../../src/link/chains.ts'
 import { tracksOn } from '../../src/link/tracks.ts'
 import { IDENTITY_MATRIX, translation, type Matrix } from '../../src/seeds/host.ts'
-import { recorder } from '../render/recorder.ts'
+import { askTap, tapStop } from '../../src/stages.ts'
+import { recorder, watch } from '../render/recorder.ts'
 
 const cells = () => new Float32Array(32400)
 
@@ -110,7 +111,7 @@ it('loans a live vote read to one mapping at a time and retires a failed mapping
     expect(await one).toEqual(two)
     expect(await ask()).toEqual(two)
     expect(reads[2]).toBe(reads[1])
-    expect(card.stats.readBytes).toBe(3 * (2 * 32 + 16))
+    expect(card.stats.readBytes).toBe(3 * (32 + 16))
     fail = true
     await expect(ask()).rejects.toBe(stopped)
     fail = false
@@ -274,6 +275,147 @@ it('uploads the used matrix prefix once per submit, including a pass handed to a
   card.destroy()
   frame.destroy()
   expect(made.filter((b) => !b.destroyed)).toEqual([])
+})
+
+it.for([true, false])('packs live totals into vote words with moving matrix origins, timestamps %s', async (timestamps) => {
+  const r = recorder({ timestamps, rate: () => 1 })
+  const labels = watch(r, 0)
+  const frame = storage(r.g.device, 16)
+  let readSize = 0
+  const create = r.device.createCommandEncoder
+  r.device.createCommandEncoder = () => {
+    const e = create(), copy = e.copyBufferToBuffer
+    e.copyBufferToBuffer = (src, from, dst, to, n) => {
+      if (src.size === 32 * 32 && !from) {
+        readSize = n
+        const data = new Float32Array((src as unknown as GPUBuffer).getMappedRange())
+        for (let i = 0; i < 4; i++) data.set([4, i, 4 - i, 3, 4, 1, 8, 100 + i], i * 8)
+      }
+      copy(src, from, dst, to, n)
+    }
+    return e
+  }
+  const card = await cardOn(r.g, [frame, frame], 0.02, cells, undefined, undefined, false, 0, false)
+  const writes: { at: number, values: Float32Array }[] = []
+  const original = r.device.queue.writeBuffer
+  r.device.queue.writeBuffer = (buf, at, data, offset, size) => {
+    if (buf === card.matsBuffer) writes.push({ at: at / 72, values: new Float32Array(data as ArrayBuffer, offset, size! / 4).slice() })
+    original(buf, at, data, offset, size)
+  }
+  const seed = card.fresh(), one = translation(3.43, -3.5), two = translation(7.2, 1.5)
+  const three = [1.01, 0.05, 2, 0.04, 0.99, -3, 0, 0, 1]
+  const explicit = translation(-3.5, -2.13)
+  const first: number[] = []
+  try {
+    for (const count of [0, 2, 17, 3]) {
+      const at = r.calls.length
+      let region = seed
+      for (let i = 0; i < count; i++) region = card.carry(region, i % 2 ? one : two)
+      const answer = await card.askMany([
+        { q: 0, region, asks: [{ seen: region, base: null, ms: [one, two] }] },
+        { q: 0, region, asks: [] },
+        { q: 0, region, asks: [{ seen: seed, base: explicit, ms: [three] }] },
+        { q: 0, region: seed, asks: [{ seen: seed, base: null, ms: [] }] },
+      ])
+      expect(readSize).toBe(4 * 32)
+      expect(answer.map((x) => x.sum)).toEqual([100, 101, 102, 103])
+      expect(answer.map((x) => x.answers)).toEqual([
+        [[[0, 1, 0.75, 0.125], [0.25, 0.75, 0.75, 0.125]]], [], [[[0.5, 0.5, 0.75, 0.125]]], [[]],
+      ])
+      const write = writes.at(-1)!
+      expect(write.values.length).toBe((count + 5) * 18)
+      const row = (i: number) => write.values.slice(18 * (i - write.at), 18 * (i - write.at + 1))
+      const sent = labels(at)
+      const votes = sent.filter(x => x.label === 'vote')
+      expect(votes.map(x => x.words[1])).toEqual([0, 2])
+      first.push(votes[0]!.words[3]! + 1)
+      expect(row(first.at(-1)!)).toEqual(matrixWords(one))
+      expect(row(first.at(-1)! + 1)).toEqual(matrixWords(two))
+      expect(row(votes[1]!.words[3]!)).toEqual(matrixWords(explicit))
+      expect(row(votes[1]!.words[3]! + 1)).toEqual(matrixWords(three))
+      const carries = sent.filter(x => x.label === 'carry')
+      expect(carries).toHaveLength(count)
+      for (const [i, c] of carries.entries()) {
+        expect(row(c.words[3]!)).toEqual(matrixWords(finer(inverse(i % 2 ? one : two), 0.125)))
+      }
+    }
+    expect(new Set(first).size).toBe(1)
+    expect(writes).toHaveLength(4)
+  } finally {
+    card.destroy()
+    frame.destroy()
+  }
+  expect(r.stale).toEqual([])
+  expect(r.made.every(x => x.destroyed)).toBe(true)
+})
+
+it.for([false, true])('reads all the motions of one question, diagnostic recording %s', async (diagnostic) => {
+  const r = recorder({ timestamps: false })
+  const sent = watch(r, 0)
+  const frame = storage(r.g.device, 16)
+  const create = r.device.createCommandEncoder
+  let copied = 0
+  r.device.createCommandEncoder = () => {
+    const enc = create(), copy = enc.copyBufferToBuffer
+    enc.copyBufferToBuffer = (src, from, dst, to, n) => {
+      if (src.size === 32 * 32 && !from) {
+        copied = n
+        const words = new Float32Array((src as unknown as GPUBuffer).getMappedRange())
+        for (let i = 0; i < 4; i++) words.set([8, i, 4, 1, 4, 1, 8, 73 + i], i * 8)
+      }
+      copy(src, from, dst, to, n)
+    }
+    return enc
+  }
+  if (diagnostic) askTap({ type: 'diagnostic-stages', on: true }, () => {})
+  try {
+    const card = await cardOn(r.g, [frame, frame], 0.02, cells, undefined, undefined, true, 0, false)
+    try {
+      const region = card.fresh()
+      const moves = [1, 2, 3].map(x => translation(x, 0))
+      const answer = await card.ask(0, region, [{ seen: region, base: null, ms: moves }])
+      const begin = Number(diagnostic)
+      expect(copied).toBe((3 + begin) * 32)
+      expect(card.stats.readBytes).toBe(copied)
+      expect(answer.sum).toBe(73)
+      expect(answer.answers).toEqual([moves.map((_, i) => [(i + begin) / 8, 0.5, 0.25, 0.125])])
+      const vote = sent().find(x => x.label === 'vote')!
+      expect(vote.words[1]).toBe(begin)
+      if (diagnostic) expect(vote.words[3]).toBe(0)
+      else expect(vote.words[3]).toBeGreaterThan(0)
+    } finally { card.destroy() }
+  } finally {
+    if (diagnostic) tapStop()
+    frame.destroy()
+  }
+  expect(r.made.every(x => x.destroyed)).toBe(true)
+})
+
+it('keeps live matrix uploads contiguous through the carry reserve and takes exactly 1024', async () => {
+  const r = recorder(), frame = storage(r.g.device, 16)
+  const sent = watch(r, 0)
+  const card = await cardOn(r.g, [frame, frame], 0.02, cells, undefined, undefined, false, 0, false)
+  try {
+    const a = card.matrix(translation(1, 3))
+    expect(() => card.matrix([NaN])).toThrow()
+    let region = card.fresh()
+    for (let i = 0; i < 157; i++) region = card.carry(region, IDENTITY_MATRIX)
+    const indices = sent().filter((c) => c.label === 'carry').map((c) => c.words[3]!)
+    expect(indices[0]).toBe(a - 1)
+    indices.push(a)
+    while (indices.length < 1024) indices.push(card.matrix(IDENTITY_MATRIX))
+    expect(() => card.matrix(IDENTITY_MATRIX)).toThrow(/more matrices/)
+    expect(new Set(indices).size).toBe(1024)
+    expect(Math.max(...indices) - Math.min(...indices)).toBe(1023)
+    const taken = card.take()
+    taken.done()
+    expect(card.matrix(IDENTITY_MATRIX)).toBe(a)
+    await card.flushQueued()
+  } finally {
+    card.destroy()
+    frame.destroy()
+  }
+  expect(r.made.every(x => x.destroyed)).toBe(true)
 })
 
 it('bounds each card’s immutable vote uniforms and releases overflow after submission', async () => {

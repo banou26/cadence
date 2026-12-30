@@ -544,9 +544,22 @@ const linkSparse = async (power: Power, full: boolean) => {
     const at = paired ? 0 : 8
     return [...data.subarray(at, at + 7), ...data.subarray(at + 8, at + 15)]
   }
+  const packed = async (c: Card, region: number) => {
+    const next = c.carry(region, shift(8)), back = c.carry(next, shift(-8))
+    const answers = await c.askMany([
+      { q: 0, region, asks: [{ seen: region, base: null, ms: [shift(128), shift(256)] }] },
+      { q: 0, region: next, asks: [] },
+      { q: 0, region: back, asks: [{ seen: back, base: shift(64), ms: [shift(128)] }] },
+      { q: 0, region, asks: [{ seen: next, base: null, ms: [shift(-64), shift(-128)] }] },
+    ])
+    return answers.flatMap(({ sum, answers }) => [sum, ...answers.flat(2)])
+  }
   const ask = async (weights: Float32Array) => {
     const seen = card.put(weights)
     const other = live.put(weights)
+    const expectedLive = await packed(card, seen), actualLive = await packed(live, other)
+    checked += expectedLive.length
+    wrong += expectedLive.filter((v, i) => !Object.is(v, actualLive[i])).length
     for (const paired of [false, true]) {
       const expected = await compare(card, seen, paired)
       const got = await compare(live, other, paired)

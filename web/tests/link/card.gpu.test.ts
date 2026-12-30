@@ -86,7 +86,7 @@ describe.for(POWERS)('_vote on %s', (power) => {
     type Read = { sum: number, parts: { sums: number[], counts: number[] }[] }
     const r = await call<{ dense: Read, sparse: Read, empty: Read, tiny: Read, uncaptured: string[] }>('linkSparse', power, full)
     expect(r.uncaptured).toEqual([])
-    expect(r).toMatchObject({ checked: 112, wrong: 0 })
+    expect(r).toMatchObject({ checked: 208, wrong: 0 })
     expect(r.dense.sum).toBe(32400)
     expect(r.dense.parts.map((p) => p.sums[6])).toEqual([518400, 518400])
     expect(r.sparse).toEqual({

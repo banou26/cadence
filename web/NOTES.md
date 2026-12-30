@@ -16808,3 +16808,32 @@ HEVC files without a qualifying block the totals changed by under
 took 268 instead of 264 ms in WebKit over 24 comparisons. On the
 Ryzen AI 9 HX 370 both P-only controls also used about 2% more CPU
 time while the 41 HEVC files together used 2.13% less.
+
+## Packing live votes and keeping a fixed offset, 30 December 2026
+
+A vote uses seven sums. Store its region's separate total in word
+seven and reserve the larger of the two slot counts. Carries grow
+downwards before the first vote, so a different number of carries
+can reuse the same vote settings. Keep the upload contiguous and
+reserve 128 extra matrices on the card and the host (9216 bytes
+each). Only skip an implicit identity that no shader reads. A live
+diagnostic recording still needs the old layout. At the three fixed
+grid scales the inverse is known. Keep both matrix products in order.
+
+Against 85e73c76 (the alpha.30 candidate), 48 recorded shots in
+five CPU replays had identical commands after resolving the table
+indices, including all 213981 matrix uses in the main profile. On a
+Ryzen AI 9 HX 370, retired instructions fell 18.58% with four searches
+together and 5.82% in serial. These numbers cover the replay alone.
+Synthetic controls include three motions in one question, a recorded
+live search and the overflow past 128 carries. A first test let an
+explicit base use the preceding motion. Give them different values.
+
+The motion chains read 41.44% fewer bytes in Chromium 159 on M6 and
+42.31% fewer in Chrome 158 on RTX 5090. The two runs timed 24 pairs
+of twelve 1080p clips and 16 pairs of eight respectively. The chain
+stage took 1.54% and 8.14% less time. Complete analysis was close,
+0.33% shorter on M6 and 0.06% longer on the desktop. All 15212 output
+checks matched. A further 6260 matched on Radeon 890M, where other
+work had slowed the card and the run took 5.5% longer. A hardware
+control now compares 208 values for each adapter and each luma layout.

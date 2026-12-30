@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { Ask, Odds, Ops, State } from '../../src/link/chains.ts'
 
-import { agree, chains, finer, fit, follow, fsum, inverse, join, merge, motionOf, polyfit, REF, rigidOf, seedsOf, shareOf, solve, supportOf } from '../../src/link/chains.ts'
+import { agree, chains, finer, fit, follow, fsum, inverse, join, merge, motionOf, mul, polyfit, REF, rigidOf, seedsOf, shareOf, solve, supportOf } from '../../src/link/chains.ts'
 import * as seed from '../../src/seeds/host.ts'
 import { arraysOf, asG, caseOf, CASES, pairsOf, replayOf } from './golden.ts'
 
@@ -42,6 +42,23 @@ describe('the host\'s numbers', () => {
     // _finer(I, 1/8) is the identity exactly: S S^-1 with S^-1 [[8, 0, 3.5], [0, 8, 3.5], [0, 0, 1]]
     expect(finer([1, 0, 0, 0, 1, 0, 0, 0, 1], 0.125)).toEqual([1, 0, 0, 0, 1, 0, 0, 0, 1])
   })
+  it('changes motion grids without solving the fixed inverse and keeps every rounded term', () => {
+    const m = [
+      [1, 0, -0, -0, 1, -0, 0, -0, 1],
+      [1, 0, 2 ** -56, 0, 1, -1 / 3, 0, 0, 1],
+      [1.002, 0.015, 4.012, -0.3, 1.0001, 0.12, 1e-20, -1e-7, 1],
+    ]
+    for (const f of [0.125, 0.5, 2]) {
+      const t = (f - 1) / 2, s = [f, 0, t, 0, f, t, 0, 0, 1]
+      const expected = m.map(x => mul(mul(s, x), inverse(s)))
+      using pivots = vi.spyOn(Math, 'abs')
+      const actual = m.map(x => finer(x, f))
+      expect(pivots).not.toHaveBeenCalled()
+      expect(actual).toEqual(expected)
+    }
+    expect(() => finer(seed.IDENTITY_MATRIX, 0)).toThrow(/matrix/)
+  })
+
   it('inverts a finite translation without pivoting and keeps zero offsets positive', () => {
     using comparisons = vi.spyOn(Math, 'abs')
     const still = inverse([1, -0, 0, 0, 1, -0, -0, 0, 1])

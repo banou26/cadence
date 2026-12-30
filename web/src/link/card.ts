@@ -143,7 +143,10 @@ export const cardOn = async (
   const { device } = g
   const countPoints = keepParts || tapOn()
   const pipes = await cardPipes(device, fullLuma, countPoints)
-  const mats = storage(device, MATS * 72)
+  // Carries grow downwards so the first vote keeps its slot across
+  // different prediction paths. Only the contiguous used range is sent.
+  const pivot = countPoints ? 0 : FOLLOWS * SLOTS
+  const mats = storage(device, (MATS + pivot) * 72)
   const axes = storage(device, SLOTS * COLUMNS * 16)
   const parts = storage(device, SLOTS * GROUPS * 7 * 4)
   const counts = storage(device, SLOTS * 8 * 4)
@@ -161,25 +164,35 @@ export const cardOn = async (
   // the work queued for the next submit, and what it holds alive until then
   let encoder = device.createCommandEncoder()
   let pass: GPUComputePassEncoder | undefined
-  let cursor = 0
+  let origin = pivot, cursor = 0
   let made: GPUBuffer[] = []
   // One timed pass normally. A search can time its fixed preparation and first band separately.
   let split = false
   const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 4 }) : undefined
   const stamps = query ? device.createBuffer({ size: 32, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : undefined
   const passOf = () => (pass ??= encoder.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : undefined))
-  const upload = new Float32Array(MATS * 18)
+  const upload = new Float32Array((MATS + pivot) * 18)
   const uniforms = new Map<string | number, GPUBuffer>()
-  // writeBuffer snapshots the used prefix before either submit path can reuse it.
+  // writeBuffer snapshots the range before either submission path can reuse it.
   const writeMatrices = () => {
-    if (cursor) device.queue.writeBuffer(mats, 0, upload.buffer, 0, cursor * 72)
+    if (cursor) device.queue.writeBuffer(mats, origin * 72, upload.buffer, origin * 72, cursor * 72)
+    origin = pivot
     cursor = 0
   }
-  const matrix = (m: Matrix) => {
+  const matrix = (m: Matrix, carry = false) => {
     if (cursor >= MATS) throw new Error('the chains asked more matrices of one submit than the card holds')
-    matrixWords(m, upload, cursor * 18)
-    return cursor++
+    const at = carry && origin > 0 ? origin - 1 : origin + cursor
+    matrixWords(m, upload, at * 18)
+    if (at < origin) origin = at
+    cursor++
+    return at
   }
+  const block = new Uint8Array(48)
+  const data = new DataView(block.buffer)
+  data.setFloat32(16, tau, true)
+  data.setFloat32(20, 2 * tau, true)
+  data.setFloat32(24, (4 + 2 * 16 / 9) * (tau * tau), true)
+  data.setFloat32(28, 0, true)
   const params = ({ count = 0, slot = 0, hold = 0, mats = 0, axes = 0, keep = 0.9, p2 = 0, p3 = 0 }: Params) => {
     // Common votes fit in 39 bits. Other parameter sets keep the full tuple.
     const key = keep === 0.9 && p2 === 0 && p3 === 0 && (hold & 1) === hold &&
@@ -188,11 +201,15 @@ export const cardOn = async (
       : [count, slot, hold, mats, axes, keep, p2, p3].join('/')
     const saved = uniforms.get(key)
     if (saved) return saved
-    const d = new DataView(new ArrayBuffer(48))
-    ;[count, slot, hold, mats].forEach((v, i) => d.setUint32(4 * i, v, true))
-    ;[tau, 2 * tau, (4 + 2 * 16 / 9) * (tau * tau), 0, keep, 0, p2, p3].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
-    d.setUint32(36, axes, true)
-    const u = uniform(device, new Uint8Array(d.buffer))
+    data.setUint32(0, count, true)
+    data.setUint32(4, slot, true)
+    data.setUint32(8, hold, true)
+    data.setUint32(12, mats, true)
+    data.setFloat32(32, keep, true)
+    data.setUint32(36, axes, true)
+    data.setFloat32(40, p2, true)
+    data.setFloat32(44, p3, true)
+    const u = uniform(device, block)
     if (uniforms.size < UNIFORMS) uniforms.set(key, u)
     else made.push(u)
     return u
@@ -318,10 +335,30 @@ export const cardOn = async (
     if (first.seen === second.seen && first.base === null && first.ms.length === 1 &&
       second.ms.length === 1 && first.ms[0] === second.ms[0]) return second.base
   }
-  /** Queue the questions. Gives back what to read of them and what that says. */
-  const queue = (questions: Question<number>[], totals = true) => {
-    const start = totals ? questions.length : 0
-    const slots = slotsOf(questions) - questions.length + start
+  const project = (ms: (Matrix | null)[], p: Sampling, a?: GPUBuffer, b?: GPUBuffer, omit = false) => {
+    // A live vote with the implicit identity never reads matrix zero.
+    // Keep its logical offset so the moving matrices still start at one.
+    const at = origin + cursor - Number(omit)
+    let mask = 0
+    ms.forEach((m, i) => {
+      if (!omit || i) ops.matrix(m ?? IDENTITY_MATRIX)
+      if (m && i < SLOTS && m[1] === 0 && m[3] === 0 && m[6] === 0 && m[7] === 0 && m[8] === 1) mask |= 1 << i
+    })
+    const u = params({ ...p, mats: at, count: ms.length, axes: mask })
+    const inputs: (GPUBuffer | undefined)[] = [u, undefined, undefined, mats]
+    inputs[18] = axes
+    if (mask) run('prepareAxes', inputs, COLUMNS / 64, 32 - Math.clz32(mask))
+    inputs[1] = a
+    inputs[2] = b
+    return inputs
+  }
+  // The total writes word seven. The seven vote sums occupy words zero
+  // through six. Keep the original slot budget when scheduling work.
+  const liveSlots = (questions: number, size: number) => Math.max(questions, size - questions)
+  const queue = (questions: Question<number>[], totals = true, share = false) => {
+    const start = totals && !share ? questions.length : 0
+    const size = slotsOf(questions)
+    const slots = share ? liveSlots(questions.length, size) : size - questions.length + start
     const paired = !totals && predictionOf(questions)
     stats.asks += questions.length
     if (countPoints) run('zero', [params({ slot: 0, count: SLOTS }), undefined, undefined, undefined, undefined, undefined, counts], 1)
@@ -333,7 +370,7 @@ export const cardOn = async (
           // Keep both matrix pairs in order for the earlier pass that fills them.
           if (paired && i === 1) { slot++; return }
           const ms = paired ? [null, a.ms[0]!, paired, a.ms[0]!] : [a.base, ...a.ms]
-          const inputs = ops.project(ms, { slot, hold: Number(a.base === null) }, lum[q], lum[q + 1])
+          const inputs = project(ms, { slot, hold: Number(a.base === null) }, lum[q], lum[q + 1], share && a.base === null)
           inputs[4] = bufOf(a.seen)
           inputs[5] = parts
           inputs[6] = counts
@@ -396,7 +433,8 @@ export const cardOn = async (
       if (slots > SLOTS) throw new Error(`the chains asked for ${slots} slots: over ${SLOTS}`)
       if (matrices > MATS) throw new Error(`the chains asked for ${matrices} matrices: over ${MATS}`)
       starts.push(total)
-      const n = slots * (keepParts ? 64 : 32) + (query ? 16 : 0)
+      const records = countPoints ? slots : liveSlots(questions.length, slots)
+      const n = records * (keepParts ? 64 : 32) + (query ? 16 : 0)
       total += n
       return n
     })
@@ -409,7 +447,7 @@ export const cardOn = async (
       for (const [i, questions] of groups.entries()) {
         await paced()
         if (!wanted()) throw ended
-        asked.push(queue(questions))
+        asked.push(queue(questions, true, !countPoints))
         if (!i) w0 = performance.now()
         work.push(send(asked[i]!.reads, staging, starts[i]))
       }
@@ -573,7 +611,7 @@ export const cardOn = async (
       },
       carry: (region: number, m: Matrix, enter = 0) => {
         const out = fresh()
-        const at = matrix(finer(inverse(m), 0.5 / 4))
+        const at = matrix(finer(inverse(m), 0.5 / 4), true)
         run('carry', [params({ mats: at, p2: enter }), undefined, undefined, mats, bufOf(region), undefined, undefined, undefined, bufOf(out)], 15, 9)
         return out
       },
@@ -703,21 +741,7 @@ export const cardOn = async (
     matrix,
     matsBuffer: mats,
     params,
-    project: (ms, p, a, b) => {
-      const at = cursor
-      let mask = 0
-      ms.forEach((m, i) => {
-        ops.matrix(m ?? IDENTITY_MATRIX)
-        if (m && i < SLOTS && m[1] === 0 && m[3] === 0 && m[6] === 0 && m[7] === 0 && m[8] === 1) mask |= 1 << i
-      })
-      const u = params({ ...p, mats: at, count: ms.length, axes: mask })
-      const inputs: (GPUBuffer | undefined)[] = [u, undefined, undefined, mats]
-      inputs[18] = axes
-      if (mask) run('prepareAxes', inputs, COLUMNS / 64, 32 - Math.clz32(mask))
-      inputs[1] = a
-      inputs[2] = b
-      return inputs
-    },
+    project,
     passOf,
     timeTail: () => {
       if (!query || !pass || split) return

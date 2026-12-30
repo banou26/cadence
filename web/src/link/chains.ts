@@ -200,7 +200,11 @@ export const mul = (a: Matrix, b: Matrix): Matrix => {
 export const finer = (m: Matrix, f: number): Matrix => {
   const t = (f - 1) / 2
   const s: Matrix = [f, 0, t, 0, f, t, 0, 0, 1]
-  return mul(mul(s, m), inverse(s))
+  // The three working grids have diagonal scales and exact offsets.
+  const back = f === 0.125 || f === 0.5 || f === 2
+    ? [1 / f, 0, (0 - t) / f, 0, 1 / f, (0 - t) / f, 0, 0, 1]
+    : inverse(s)
+  return mul(mul(s, m), back)
 }
 
 /** numpy.polyfit(x, y, deg) for columns y (each a vector of 8): the Vandermonde columns scaled to unit norm, least

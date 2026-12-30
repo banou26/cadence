@@ -1901,8 +1901,21 @@ buffer on that card. Keep the seven partial results separate from
 the eighth word of each slot. Refresh every active word of both
 alignment uploads before the queue snapshots them.
 
-The motion votes upload the used prefix of their matrix table once before each submission,
-including work handed to alignment. Keep the high and low parts in their original order.
+The motion votes upload the contiguous used range of their matrix
+table once before each submission, including work handed to alignment.
+Keep the high and low parts in their original order. On live cards
+place the first ordinary matrix after a reserve for four groups of
+32 carries. Grow carries downwards while there is room, then use the
+ordinary end. Keep the same limit of 1024 active matrices and reset
+both ends on submission. Each table adds 9216 bytes.
+
+For live independent votes, place region totals in word seven next
+to the seven sums in words zero to six. Size the reply for the larger
+of the question and motion counts. Retain the original scheduling
+budget. The implicit identity has no matrix read or axis bit. Omit
+its upload and number the first moving matrix from one, keeping all
+explicit bases and every matrix of a job queued by its caller.
+Diagnostics keep the original result and matrix layouts.
 For an axis-aligned scale and translation, the source column depends only on the
 output column and the source row only on the output row. Project the 960 columns
 and 540 rows once before sampling. Use the same double-float calculation as for
@@ -2038,6 +2051,11 @@ float32 high part before submitting it. Without a valid transform the
 shot has no trustworthy output positions. Release its grids and frames,
 leave it original and continue at the next shot. A device error still
 takes precedence, even if the same shot also had an invalid matrix.
+
+The coordinate grids used for carries and half-size fits have
+scales of one eighth, one half and two. Invert those fixed grids
+directly. Keep both matrix products and all intermediate roundings,
+including the half-pixel offsets and every product by zero.
 
 For a vote against the identity, use the shared sampling projection at
 zero displacement. Keep its correction to the normalized coordinate and

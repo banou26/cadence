@@ -16439,3 +16439,25 @@ with it took under 283 ms. Five paired M6 reads took 1880.6 and
 depends on which jobs were first timed together. Across this clip,
 the Code Geass R2 tilt and the long pan, all 10101 desktop and 7215
 Mac output checks agreed, including held outputs.
+
+## Reusing identical detail across outputs, 30 December 2026
+
+Two consecutive native outputs with an empty mask and the same
+unchanged prepared drawing can share their detail. Record the physical
+slot for each logical output. Only a write advances the physical slot.
+Both correlations still run. Even an autocorrelation can have secondary
+peaks. Start a new map on a restart and require exactly the expected
+number of rows on a reuse as well as on a write.
+
+On 283 recorded trajectories the 60 fps replay saved 4689 standalone
+detail passes and their empty mask clears, with the same 25794 triples.
+Across 24 paired 1080p runs against 0f389239 (after alpha.28), detail
+time on the GPU fell from 1270.94 to 840.96 ms on M6 Chromium 159 and
+117.57 to 78.84 ms on RTX 5090 Chrome 158. Frame checks took 35.77 to
+34.97 seconds and 15.81 to 15.70 respectively. The complete worker
+took 1.39% less time on M6 and 0.60% more on the desktop. All 17904
+output checks agreed.
+
+A different implementation read all six totals from each window
+group before doing the local counts. It made the desktop window pass
+slower in all 24 pairs, from a median 2.92 to 7.37 ms. Keep local counts.

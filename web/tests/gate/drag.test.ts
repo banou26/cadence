@@ -14,7 +14,8 @@ import { f32, H, W } from '../../src/host.ts'
 import { checkedAt, instantsOf, nearest, stepAt } from '../../src/record/timeline.ts'
 import { matrixOf } from '../../src/record/track.ts'
 import { engine } from '../../src/render/index.ts'
-import { translation } from '../render/plans.ts'
+import { units16 } from '../../src/source/host.ts'
+import { still, translation } from '../render/plans.ts'
 import { recorder } from '../render/recorder.ts'
 import { compareCall, GOLDEN_TILE, NEAR, NEAR_PIXELS } from './drag-compare.ts'
 import { decideTile, detailOf, draggedOf, fold, poolAt, texturedOf, topsOf } from './drag-model.ts'
@@ -303,7 +304,7 @@ const job = (n: number, k?: number) => {
   const plan: Plan = translation(n)
   return { plan: { ...plan, samples: [matrixOf(SHOT.tracks[0]!, plan.n), ...plan.samples.slice(1)] }, tau: 0.01, shot: SHOT, ...(k !== undefined && { k }) }
 }
-const card = async (costs: Costs = fast(), readingsOnly = false, sourceSize?: Size, spread?: number, primaryCalls?: Set<number>, standardCalls?: Set<number>) => {
+const card = async (costs: Costs = fast(), readingsOnly = false, sourceSize?: Size, spread?: number, primaryCalls?: Set<number>, standardCalls?: Set<number>, native = false) => {
   const passes: string[] = []
   const inverse: number[] = [], peaks: number[] = []
   const r = recorder({ timestamps: true, rate: (label, groups) => {
@@ -319,7 +320,7 @@ const card = async (costs: Costs = fast(), readingsOnly = false, sourceSize?: Si
     buffers.push(b as unknown as typeof buffers[number])
     return b
   }
-  const e = await engine(r.g, 'reference', new Float32Array(65536), 32)
+  const e = await engine(r.g, 'reference', native ? units16() : new Float32Array(65536), 32)
   for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
   const before = buffers.length
   const c = await gateOn(r.g, e, { costs, readingsOnly, sourceSize, spread, primaryCalls, standardCalls })
@@ -554,6 +555,77 @@ describe('the card\'s calls on a made-up device', () => {
         }
       }
       expect(c.stats.calls).toBe(4)
+    } finally { c.destroy(); e.destroy() }
+  })
+
+  it('retains identical native details until their last reversal across batches', async () => {
+    const { c, words, device, e } = await card(fast(), true, undefined, 1, undefined, undefined, true)
+    const frames = [5, 5, 5, 6, 6, 7, 7, 7, 8]
+    const slots = new Map([[3, [0, 1, 2]], [5, [2, 2, 0]], [8, [0, 0, 1]]])
+    const used: number[][] = []
+    const write = device.queue.writeBuffer
+    device.queue.writeBuffer = (b, at, data, off, size) => {
+      if ((b as GPUBuffer).size === 1024 * 256 && data instanceof Uint32Array) {
+        for (let i = 0; i < (size ?? data.length); i += 64) {
+          if (data[i + 6] === callWordsAt(0)) used.push(Array.from(data.subarray(i + 2, i + 5), v => v / W / DETAIL_ROWS))
+        }
+      }
+      write(b, at, data, off, size)
+    }
+    try {
+      for (const [k, n] of frames.entries()) {
+        const expected = slots.get(k)
+        const input = job(n, k)
+        const plan = k === 2 ? input.plan : { ...still(n), samples: input.plan.samples }
+        fill(words, [false], expected ? 1 : 0, [k, 20])
+        words[DONE + 3] = 0
+        if (k !== 2) {
+          words.fill(0, DONE, DONE + 7)
+          words[BLOCK_DONE] = 0
+        }
+        if ([1, 4, 6, 7].includes(k)) words[DETAIL] = 0
+        if (expected) words[callWordsAt(0) + TEXTURE_AT] = TILES
+        used.length = 0
+        const [read] = await c.batch([{ ...input, plan }])
+        expect(read!.drag).toEqual(expected ? [k, 20] : undefined)
+        expect(used).toEqual(expected ? Array(TILES / GROUP).fill(expected) : [])
+      }
+      expect(c.stats.calls).toBe(3)
+      expect(c.stats.encoded.detail).toBe(4)
+    } finally { c.destroy(); e.destroy() }
+  })
+
+  it('does not reuse a later drawing after restarting at a recent index', async () => {
+    const { c, e, words } = await card(fast(), true, undefined, 1, undefined, undefined, true)
+    const at = (n: number, k: number) => {
+      const o = job(n, k)
+      return { ...o, plan: { ...still(n), samples: o.plan.samples } }
+    }
+    try {
+      words[DETAIL] = DETAIL_ROWS
+      expect(await c.batch([at(5, 0)])).toHaveLength(1)
+      expect(await c.batch([at(6, 1)])).toHaveLength(1)
+      expect(await c.batch([at(6, 1)])).toHaveLength(1)
+      expect(await c.batch([at(6, 0)])).toHaveLength(1)
+      await expect(c.batch([at(7, 2)])).rejects.toThrow('need output 1')
+    } finally { c.destroy(); e.destroy() }
+  })
+
+  it('rejects wrong coverage for either member of an identical pair', async () => {
+    const { c, e, words } = await card(fast(), true, undefined, 1, undefined, undefined, true)
+    const pair = [0, 1].map(k => {
+      const o = job(5, k)
+      return { ...o, plan: { ...still(5), samples: o.plan.samples } }
+    })
+    try {
+      words[DETAIL] = DETAIL_ROWS - 1
+      await expect(c.batch(pair)).rejects.toThrow('detail of output 0')
+      words[DETAIL] = DETAIL_ROWS
+      words[RESULT_WORDS + DETAIL] = DETAIL_ROWS
+      await expect(c.batch(pair)).rejects.toThrow('detail of output 1')
+      await expect(c.batch([job(6, 2)])).rejects.toThrow('need output 0')
+      words[RESULT_WORDS + DETAIL] = 0
+      expect(await c.batch(pair)).toHaveLength(2)
     } finally { c.destroy(); e.destroy() }
   })
 

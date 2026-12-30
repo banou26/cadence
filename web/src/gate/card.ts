@@ -704,7 +704,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     : undefined
   // Remember every drawing number for detecting changes, even when no call reads the output's detail.
   // A slot becomes known only after its batch completes, as for `prepared`.
-  let ring: ({ shot: Shot, k: number, n: number } | undefined)[] = []
+  let ring: ({ shot: Shot, k: number, n: number, slot: number, empty: boolean } | undefined)[] = []
   // the calls of the last batch that came back: the output each closes on (in the batch) and its records' index
   let lastCalls: { output: number, call: number }[] = []
   // bind groups of the drag passes, by shader and piece entry (the buffers never change)
@@ -887,6 +887,13 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     // Lighting diagnostics also inspect the full per-track follow words.
     const isolate = opt.readingsOnly && !opt.lighting
     let followed: MotionChecks = was?.shot === shot && was.base === base && was.tau === tau ? was.followed : 'none'
+    // Repeated unchanged drawings share one detail map. Advance its physical
+    // slot only on a write, so the following two outputs cannot overwrite it.
+    const share = drags && opt.readingsOnly && spread === 1 && !planned
+    const prior = share && k0 ? wasRing[slotOf(k0 - 1)] : undefined
+    const contiguous = prior?.shot === shot && prior.k === k0! - 1
+    let previousSlot = contiguous ? prior.slot : -1
+    let empty = contiguous && prior.empty && was?.base === base && !wasRing.some(r => r && r.k >= k0!)
     const work = candidates.map((o, k) => {
       const n = (o.base ?? 0) + o.plan.n
       const prepare = n !== last
@@ -922,12 +929,16 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       if (passes === 'mask' && kind === 'still' && e.source === 'reference' && e.sides.unit16 > 0
           && o.tau >= 0 && (o.plan.n === a || o.plan.n === b)) passes = 'empty'
       last = n
-      const needed = needsDetail(o.k!)
+      const repeated = !!share && empty && !prepare && passes === 'empty'
+      const slot = share && previousSlot >= 0 ? (repeated ? previousSlot : slotOf(previousSlot + 1)) : slotOf(o.k ?? 0, spread)
+      previousSlot = slot
+      empty = passes === 'empty'
+      const needed = !repeated && needsDetail(o.k!)
       const detail = needed && (!opt.readingsOnly || passes === 'empty')
       // The two lighting passes may borrow the follow words only when this
       // output is about to replace them for the same drawing.
       const reuse = opt.readingsOnly && follows && !selective && leadIndex >= 0 && before[k]!.length > 0
-      return { kind, a, b, prepare, copySide, save, joined, follows, followed, selective, strictOnly, isolate, reuse, passes, holds: before[k], needed, detail, drag: callAt[k] }
+      return { kind, a, b, prepare, copySide, save, joined, follows, followed, selective, strictOnly, isolate, reuse, passes, holds: before[k], slot, repeated, needed, detail, drag: callAt[k] }
     })
     const units = unitsOf(work, [plain, T - plain], opt.readingsOnly, { costs, room })
     const count = units.at(-1)!.output + 1
@@ -1102,7 +1113,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const c = callOf.get(u.output)!
       let d = entry()
       const w = d * ENTRY / 4
-      const mapOf = (m: number) => slotOf(m, spread) * W * DETAIL_ROWS
+      const mapOf = (m: number) => (m < k0! ? wasRing[slotOf(m, spread)]!.slot : work[m - k0!]!.slot) * W * DETAIL_ROWS
       words.set([p.y0, p.rows, mapOf(k - 2 * spread), mapOf(k - spread), mapOf(k), c * TILES * RECORD, dragAt + c * CALL_WORDS], w)
       const { tau } = candidates[u.output]!
       // Weighed by strength, the frequencies that a small video lacks count for nothing, and a perfect match peaks lower.
@@ -1205,7 +1216,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         const o = outputs[u.output]!
         const n = o.plan.n
         stats.encoded[u.kind] = (stats.encoded[u.kind] ?? 0) + 1
-        if (u.kind === 'still' && work[u.output]!.passes === 'empty') enc.clearBuffer(mask)
+        if (u.kind === 'still' && work[u.output]!.passes === 'empty' && !work[u.output]!.repeated) enc.clearBuffer(mask)
         if (u.pairs && !p.y0) enc.clearBuffer(bands!, 0, 4 * u.rows * BAND_WORDS)
         const pass = enc.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: offset + 2 * i, endOfPassWriteIndex: offset + 2 * i + 1 } } : undefined)
         if (u.pairs) {
@@ -1218,7 +1229,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           const m = madeOf[u.output]!
           m.current()
           const k = entry()
-          words.set([p.y0, p.rows, u.output * RESULT_WORDS, 0, 0, 0, 0, 0, 0, 0, 0, 0, slotOf(candidates[u.output]!.k!, spread) * W * DETAIL_ROWS, 0, 0, 0], k * ENTRY / 4)
+          words.set([p.y0, p.rows, u.output * RESULT_WORDS, 0, 0, 0, 0, 0, 0, 0, 0, 0, work[u.output]!.slot * W * DETAIL_ROWS, 0, 0, 0], k * ENTRY / 4)
           pass.setPipeline(detailPipe)
           pass.setBindGroup(0, m.bind, [k * ENTRY])
           pass.dispatchWorkgroups(Math.ceil(W / 16), Math.ceil(p.rows / 16))
@@ -1266,7 +1277,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           m.current()
           const records = FRAME_PASSES.includes(u.kind) ? frameAt(u.output, T) : outputAt(u.output, T)
           const k = entry()
-          const detail = opt.readingsOnly && u.kind === 'masks' && work[u.output]!.needed ? slotOf(o.k!, spread) * W * DETAIL_ROWS : NONE
+          const detail = opt.readingsOnly && u.kind === 'masks' && work[u.output]!.needed ? work[u.output]!.slot * W * DETAIL_ROWS : NONE
           // In live checks, only a possible tear needs the held neighbourhood.
           const joined = u.kind === 'masks' && work[u.output]!.joined
           const selective = u.selective || (isolate && u.kind === 'stuck')
@@ -1465,8 +1476,11 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     if (jobs.length) dirty = false
     // the ring as the batch left it: its outputs' details over the slots they took
     if (drags) {
-      ring = [...wasRing]
-      for (let i = 0; i < count; i++) ring[slotOf(k0! + i, spread)] = { shot, k: k0! + i, n: candidates[i]!.plan.n }
+      ring = wasRing.map(r => r?.shot === shot && r.k < k0! ? r : undefined)
+      for (let i = 0; i < count; i++) {
+        const k = k0! + i
+        ring[slotOf(k, spread)] = { shot, k, n: candidates[i]!.plan.n, slot: work[i]!.slot, empty: work[i]!.passes === 'empty' }
+      }
     }
     lastCalls = calls.map((i, c) => ({ output: i, call: c }))
     stats.calls += calls.length

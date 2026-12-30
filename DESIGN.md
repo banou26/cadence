@@ -2752,6 +2752,17 @@ and the difference is zero. Clear the mask without sampling either
 drawing. Keep the history check, detail map and reversal checks.
 Diagnostic requests and other conversion tables still measure the mask.
 
+In the live three-slot detail ring with an ordinary consecutive schedule,
+adjacent outputs can share the cleared mask and the detail of the same
+unchanged prepared native drawing. Both must independently qualify for
+the empty mask above. The logical output and drawing numbers still advance.
+Move to the next physical slot only on a new write. Each reversal uses
+the recorded slots of all three logical outputs, even when two slots
+coincide. Check full detail coverage on the writer and zero on the reuse.
+Only completed batches can supply history. On a restart discard all
+saved entries at and after that index. Keep both correlations and
+their coverage rules, including when two inputs are identical.
+
 If at least one moving track falls below two pixels everywhere, the output
 cannot tear. A stuck pixel needs both neighbours and must beat staying put
 against both. Compute only those strict matches and the tracks that may

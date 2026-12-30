@@ -885,3 +885,87 @@ int macroblocks(int seed) {
     for (int i = 0; i < 3; i++) av_buffer_unref(&frames[i].buf[0]);
     return count;
 }
+
+#include "../../decoder/avc-edges.h"
+
+/* A middle prediction with a complete filter neighbour on each side.
+ * A coded chroma block or coefficients away from the seam do not
+ * change the two luma edge strengths. */
+EXPORT("avc_edges")
+int avc_edges(int seed) {
+    enum { at = 5, left = 4, top = 1, step = 12, base = 4 * step + 4 };
+    static H264Context h;
+    static H264SliceContext sl;
+    static uint16_t slices[8], pattern[8];
+    static uint32_t type[8];
+    static uint8_t nnz[8][48];
+    static int8_t qp[8], refs[2][32];
+    static int16_t mv[2][96][2];
+    state = seed * 2654435761u + 1;
+    h.mb_stride = 4, h.b_stride = step;
+    h.slice_table = slices, h.cbp_table = pattern, h.non_zero_count = nnz;
+    h.cur_pic.mb_type = type, h.cur_pic.qscale_table = qp;
+    sl.mb_xy = at, sl.qp_thresh = 12;
+    int cases = 0;
+    for (int pass = 0; pass < 32; pass++) {
+        const int both = pass & 1;
+        const int lists = both ? MB_TYPE_L0L1 : pass & 2 ? MB_TYPE_L1 : MB_TYPE_L0;
+        const int pred = MB_TYPE_16x16 | lists | (pass & 4 ? MB_TYPE_SKIP : 0);
+        for (int k = 0; k < 2; k++) {
+            h.cur_pic.ref_index[k] = refs[k];
+            /* Leave a row above the test field even if the top check is missing. */
+            h.cur_pic.motion_val[k] = mv[k] + step;
+            const int ref = pass & 8 ? 15 : between(0, 14);
+            memset(refs[k], ref, sizeof refs[k]);
+            const int16_t dx = random32(), dy = random32();
+            for (int n = 0; n < 96; n++) mv[k][n][0] = dx, mv[k][n][1] = dy;
+        }
+        for (int guard = 0; guard < 57; guard++) {
+            h.picture_structure = PICT_FRAME, h.mb_aff_frame = 0;
+            sl.mb_field_decoding_flag = 0, sl.mb_x = sl.mb_y = 1;
+            sl.list_count = lists == MB_TYPE_L0 && (pass & 16) ? 1 : 2;
+            sl.slice_num = 7;
+            int end = 3;
+            for (int i = 0; i < 8; i++) slices[i] = 7, qp[i] = 13, type[i] = pred;
+            pattern[at] = pass & 4 ? 0 : (pass & 8 ? 16 : 32);
+            memset(nnz, 0, sizeof nnz);
+            nnz[left][2] = nnz[top][11] = nnz[at][16] = 1;
+            const int list = lists == MB_TYPE_L1 || (both && (pass & 16));
+            const int ref = refs[list][at * 4];
+            if (guard == 1) sl.mb_x = 0;
+            if (guard == 2) sl.mb_y = 0;
+            if (guard == 3) end = 2;
+            if (guard == 4) h.mb_aff_frame = 1;
+            if (guard == 5) sl.mb_field_decoding_flag = 1;
+            if (guard == 6) h.picture_structure = PICT_TOP_FIELD;
+            if (guard == 7) pattern[at] |= 8;
+            if (guard >= 8 && guard <= 11) slices[(int[]){left,top,at,top+1}[guard - 8]]++;
+            if (guard == 12) sl.slice_num = slices[left] = slices[top] = slices[at] = slices[top+1] = 0xffff;
+            if (guard == 13) qp[at + 1] = sl.qp_thresh;
+            if (guard == 14) type[at + 1] = MB_TYPE_INTRA4x4;
+            if (guard == 15) type[at + 1] |= MB_TYPE_INTERLACED;
+            if (guard == 16) type[top + 1] = 0;
+            if (guard >= 17 && guard <= 19) type[(int[]){at,left,top}[guard - 17]] = MB_TYPE_16x8 | lists;
+            if (guard == 20) type[left] |= MB_TYPE_INTERLACED;
+            if (guard == 21) type[top] |= MB_TYPE_8x8DCT;
+            if (guard == 22) type[left] ^= MB_TYPE_L1;
+            if (guard == 23) type[top] ^= MB_TYPE_L0;
+            if (guard == 24) sl.list_count = 0;
+            if (guard == 25) sl.list_count = 3;
+            if (guard >= 26 && guard < 42) nnz[at][guard - 26] = 1;
+            if (guard >= 42 && guard < 46) nnz[left][4 * (guard - 42) + 3] = 1;
+            if (guard >= 46 && guard < 50) nnz[top][12 + guard - 46] = 1;
+            if (guard == 50) refs[list][4 * left + 1] ^= 1;
+            if (guard == 51) refs[list][4 * top + 2] ^= 1;
+            if (guard == 52) refs[list][4 * at] = refs[list][4 * left + 1] = refs[list][4 * top + 2] = -1;
+            const int side = guard < 55 ? base - 1 : base - step;
+            if (guard >= 53) mv[list][step + side][guard & 1] ^= 4;
+            const int take = skip_avc_filter(&h, &sl, type[at], end);
+            if (guard >= 53) mv[list][step + side][guard & 1] ^= 4;
+            refs[list][4 * at] = refs[list][4 * left + 1] = refs[list][4 * top + 2] = ref;
+            if (take != (guard == 0)) return failed(68, seed, pass, guard, list, pred, ref, take);
+            cases++;
+        }
+    }
+    return cases;
+}

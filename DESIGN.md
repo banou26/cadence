@@ -1327,6 +1327,15 @@ path for the first picture. For H.264 arithmetic decoding, count leading
 bits of the range and trailing bits of the refill marker. Preserve the original state transitions,
 refill positions and order of the two bytes read.
 
+For a progressive 16 by 16 AVC inter prediction with no coded
+luma, only the left and top edges can require deblocking. Save
+the border for the next row as usual. Skip the filter when the
+neighbours are unsplit in the same slice, the luma counts at
+both edges are zero and the active lists, references and motion
+vectors match. Leave the final block of the row or slice to
+FFmpeg. Require the next inter block to refill the filter caches
+before decoding continues.
+
 In HEVC decoding an edge with zero beta or both clipping limits
 zero needs no filtering. The coefficient reader can keep a repeated
 context in a local variable. Store its final state before reading the

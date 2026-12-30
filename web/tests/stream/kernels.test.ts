@@ -9,6 +9,7 @@ type Kernels = {
   motion: (bits: number, chroma: number, kind: number, seed: number) => number,
   transforms: (bits: number, seed: number) => number, loops: (bits: number, seed: number) => number, compare: (seed: number) => number,
   avc: (kind: number, seed: number) => number,
+  avc_edges: (seed: number) => number,
   avc_bins: (seed: number) => number,
   paired: (bits: number, seed: number) => number,
   macroblocks: (seed: number) => number,
@@ -64,6 +65,10 @@ describe.skipIf(!file)('the code of decoder/ gives the same as the C code', () =
     })
     it('transforms coefficients and adds them', { timeout: 60_000 }, () => check((m, seed) => m.transforms(bits, seed), 6080))
     it('filters edges and adds offsets', { timeout: 60_000 }, () => check((m, seed) => m.loops(bits, seed), 42_304))
+  })
+  it('skips only H.264 edges with zero strength and a fresh cache before the next row', () => {
+    expect(kernels().avc_edges).toBeTypeOf('function')
+    check((m, seed) => m.avc_edges(seed), 32 * 57)
   })
   it('predicts a whole H.264 macroblock on all three planes', () => {
     expect(kernels().macroblocks).toBeTypeOf('function')

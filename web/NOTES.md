@@ -16992,3 +16992,24 @@ time on M6 and 3.92% on RTX 5090 versus 6b50e203. The larger
 the desktop repeat in reverse order. Whole analysis took 0.12%
 less time on M6 and 1.09% more on desktop. All 17904 and 35808
 picture checks matched. Kept the full range.
+
+## AVC edges without a filter, 30 December 2026
+
+Compared the optional FFmpeg 9.1 decoder with the one in 35954273
+using the same packet reader and copies to output slots. On a Ryzen
+AI 9 HX 370 with Node 26.14, two orders of 21 synthetic AVC clips
+above 1080p gave 84 pairs. For 148.815 seconds of video, the reader
+took 87.626 and 84.828 seconds, 1.698x and 1.754x realtime. The new
+build was faster in 61 pairs and by 3.30% overall. Instructions fell
+7.90%. The 2560 by 1080 clip ran 3.60% slower. The eleven controls
+with no eligible blocks ran 0.37% faster overall. The identical-build
+control in a separate measurement ran 1.33% faster.
+
+The shortcut kept the saved borders, decoded samples and entire
+slice context identical after each of 98304 rows, including
+consecutive skipped blocks. Relaxing the last-block restriction
+changed the final context. A separate control with a low quantizer
+on the next block also changed it. All 2081 pictures from 72 clean
+inputs, 698 of them AVC, matched native FFmpeg 9.0.2. The old and
+new portable decoders agreed on 408 damaged-input trials and 276
+seek ranges.

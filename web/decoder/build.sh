@@ -37,6 +37,9 @@ awk -f "$here/predict.awk" libavcodec/hevc/hevcdec.c.in > libavcodec/hevc/hevcde
 cp "$here/whole.h" libavcodec/
 mv libavcodec/h264_mc_template.c libavcodec/h264_mc_template.c.in
 awk -f "$here/macroblock.awk" libavcodec/h264_mc_template.c.in > libavcodec/h264_mc_template.c
+cp "$here/avc-edges.h" libavcodec/
+mv libavcodec/h264_slice.c libavcodec/h264_slice.c.in
+awk -f "$here/edges.awk" libavcodec/h264_slice.c.in > libavcodec/h264_slice.c
 make -j"${JOBS:-4}" libavcodec/libavcodec.a libavutil/libavutil.a
 
 compile() { clang $flags -std=gnu17 -DHAVE_AV_CONFIG_H -I. -Wno-pointer-sign -c "$1" -o "$2"; }

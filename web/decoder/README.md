@@ -69,6 +69,8 @@ The default npm pack contains no FFmpeg binary.
 | [avc.c](./avc.c) | 8-bit H.264 SIMD prediction, weighting and deblocking of inter and intra luma and chroma edges. |
 | [whole.h](./whole.h) | Whole-sample motion prediction across all three planes of an 8-bit 4:2:0 H.264 macroblock. |
 | [macroblock.awk](./macroblock.awk) | Add that prediction to the 16 by 16 case in FFmpeg's H.264 motion template. |
+| [avc-edges.h](./avc-edges.h) | Check whether an unsplit H.264 prediction has any edge to filter. |
+| [edges.awk](./edges.awk) | Add the check after FFmpeg saves the border for the next row. |
 | [avc-bin.c](./avc-bin.c) | H.264 arithmetic decoding with WebAssembly bit counts. |
 | [hevc.c](./hevc.c) | Vector code for HEVC with 8 and 10 bits: motion compensation with the unweighted filters for default weights and zero offset, inverse transforms, deblocking of luma, sample offsets. |
 | [residual.c](./residual.c) | The reading of HEVC coefficients. |
@@ -100,5 +102,10 @@ land on whole chroma samples and each reference must contain the
 entire block. Keep FFmpeg's path for split blocks, explicit weights,
 field prediction and edge extension.
 
-The FFmpeg build reports LGPL 2.1 or later, and so do `avc.c`, `avc-bin.c`, `hevc.c`, `residual.c`, `boundaries.c`, `paired.h`, `predict.awk`, `whole.h` and `macroblock.awk`.
+In `h264_slice.c` preserve the border copy and skip the filter only
+when both edge strengths are zero and the next inter block will
+refill the same caches. Keep the original calculation at the end of
+each row or slice, for field pictures and for split neighbours.
+
+The FFmpeg build reports LGPL 2.1 or later, and so do `avc.c`, `avc-bin.c`, `hevc.c`, `residual.c`, `boundaries.c`, `paired.h`, `predict.awk`, `whole.h`, `macroblock.awk`, `avc-edges.h` and `edges.awk`.
 The source archive includes its license and upstream notices.

@@ -2665,6 +2665,9 @@ write every source colour and zero alpha to the prepared picture, even
 outside the motion or lighting support. Each band still verifies its
 rows. Always reset the border and process graphics after the proof.
 A reused proof or an already prepared drawing cannot make this copy.
+Keep the timing of work left after this copy separate from the cost of
+preparing a full drawing. A long pan must not lower the estimate used
+when a later zoom needs to copy all its pixels.
 
 When both translated neighbours are being checked immediately before a
 tiled motion comparison for the same drawing, save four flags per

@@ -158,7 +158,7 @@ export type Moving = readonly [number, number]
  * of 40). (Step 7) The detail of an output: DETAIL_ROWS rows; a `dragged` call: its TILES tiles as rows, `most` of them a
  * piece (the tiles whose spectra the card holds at once). Edge bands: `pairs`, one a row. */
 export type Unit = {
-  kind: Kind, output: number, rows: number, job: boolean, moving?: Moving, selective?: boolean, strictOnly?: boolean
+  kind: Kind, output: number, rows: number, job: boolean, copied?: boolean, moving?: Moving, selective?: boolean, strictOnly?: boolean
   hold?: number, side?: number, first?: number, most?: number, pairs?: Pair[]
 }
 /** A proof as the planner lays it out: its index in the batch, its present sides (sidesOf), whether the lead's step to
@@ -185,8 +185,8 @@ export type Costs = Partial<Record<string, {
 /** The cost a unit is measured and planned by: its kind, and for a pass of BY_TRACKS the shot's moving tracks too, so
  * that a shot of more tracks, or of tracks that are not translations, is never planned by a simpler shot's readings
  * (it starts unmeasured: FIRST rows a track). */
-export const keyOf = (u: Pick<Unit, 'kind' | 'moving' | 'selective' | 'strictOnly'>) =>
-  u.moving ? `${u.kind} ${u.moving[0]}+${u.moving[1]}${u.selective ? ' selected' : u.strictOnly ? ' strict' : ''}` : u.kind
+export const keyOf = (u: Pick<Unit, 'kind' | 'moving' | 'selective' | 'strictOnly' | 'copied'>) =>
+  u.moving ? `${u.kind} ${u.moving[0]}+${u.moving[1]}${u.selective ? ' selected' : u.strictOnly ? ' strict' : ''}` : u.copied ? 'prepare copied' : u.kind
 /** The readings a kind's cost is the slowest of: the device's first output (its pipelines cold) read 36 to 49 ms on
  * the 5090 where the next read under 1, and as the slowest ever it held every later batch to one output. */
 export const RECENT = 16
@@ -222,7 +222,7 @@ export const holdUnitsOf = (h: HoldUnits, output: number, moving: Moving, live =
  * this output and the two before. `moving`: the shot's moving tracks (`Moving`; none: one translation).
  * With a budget, keep only the first batch and stop at the first output it cannot take. */
 export const unitsOf = (outputs: {
-  kind: OutputKind, prepare: boolean, follows?: boolean, passes?: keyof typeof BANDED, joined?: boolean, selective?: boolean, strictOnly?: boolean, isolate?: boolean,
+  kind: OutputKind, prepare: boolean, copySide?: number, follows?: boolean, passes?: keyof typeof BANDED, joined?: boolean, selective?: boolean, strictOnly?: boolean, isolate?: boolean,
   holds?: HoldUnits[], detail?: boolean, drag?: boolean,
 }[], moving: Moving = [1, 0], readingsOnly = false, budget?: { costs: Costs, room: Room }): Unit[] => {
   const units: Unit[] = []
@@ -231,7 +231,7 @@ export const unitsOf = (outputs: {
   for (let output = 0; output < limit; output++) {
     const o = outputs[output]!, start = units.length
     if (o.holds) for (const h of o.holds) units.push(...holdUnitsOf(h, output, moving, readingsOnly))
-    if (o.prepare) units.push({ kind: 'prepare', output, rows: 1, job: true })
+    if (o.prepare) units.push({ kind: 'prepare', output, rows: 1, job: true, ...(o.copySide !== undefined && { copied: true }) })
     units.push({ kind: o.kind, output, rows: 1, job: true })
     const add = (kind: Kind) => units.push({
       kind, output, rows: H, job: false, ...(BY_TRACKS.includes(kind) && { moving }),
@@ -275,7 +275,8 @@ const typicalOf = (ms: number[]) => {
  * good, as it did. Where both words are yes (a first 64-row masks piece, then a 0 ms one of the 1,016 rows left, until
  * the next whole pass) the floor is off while f9e6436 still plans by its own costs. */
 const perRow = (costs: Costs, u: Unit, grouped?: boolean) => {
-  const c = costs[keyOf(u)]
+  // A full copy can price the first shorter job, never the reverse.
+  const c = costs[keyOf(u)] ?? (u.copied ? costs.prepare : undefined)
   if (!c) return undefined
   const f = (grouped ?? packs(costs)) ? undefined : c.floor
   return { most: Math.max((c.ms + STEP) / c.rows, f ? (Math.max(...f.seen) + STEP) / f.rows : 0), typical: (typicalOf(c.seen ?? [c.ms]) + STEP) / c.rows }
@@ -1222,7 +1223,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           pass.setBindGroup(0, m.bind, [k * ENTRY])
           pass.dispatchWorkgroups(Math.ceil(W / 16), Math.ceil(p.rows / 16))
         } else if (u.kind === 'prepare') {
-          run(e.prepare(n, o.base, o.plan.kept, work[u.output]!.copySide !== undefined), pass)
+          run(e.prepare(n, o.base, o.plan.kept, u.copied), pass)
         } else if (u.job) {
           // Keep the same binding with no candidates. The last table is
           // then unused, outside every active table, and never read back.

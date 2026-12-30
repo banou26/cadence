@@ -1268,8 +1268,22 @@ describe('the card on a made-up device', () => {
     } finally { c.destroy(); e.destroy() }
   })
 
+  it('can budget a shorter preparation from a full copy but never a full copy from the shorter one', () => {
+    const full: Unit = { kind: 'prepare', output: 0, rows: 1, job: true }
+    const copied = { ...full, copied: true }
+    const costs: Costs = {}
+    learn(costs, keyOf(copied), 1, 0.1)
+    expect(estOf(full, 1, costs).most).toBe(Infinity)
+    const small = estOf(copied, 1, costs)
+    learn(costs, keyOf(full), 1, 2)
+    expect(estOf(copied, 1, costs)).toEqual(small)
+    expect(estOf(full, 1, costs).most).toBeGreaterThan(2)
+    expect(estOf(copied, 1, { prepare: costs.prepare })).toEqual(estOf(full, 1, costs))
+  })
+
   it.for([false, true])('copies a fresh drawing once during translated lighting, with graphic %s', async (graphic) => {
-    const { c, e, calls, words } = await card(32, 123, measured(), false, false, true, true)
+    const costs = measured()
+    const { c, e, calls, words } = await card(32, 123, costs, false, false, true, true)
     const move = pan([10.25])
     const input = move(4.6)
     if (graphic) {
@@ -1286,7 +1300,10 @@ describe('the card on a made-up device', () => {
       return calls.slice(from).flatMap((line) => names.get(line) ?? [])
     }
     try {
+      const full = costs.prepare
       const passes = await run()
+      expect(costs['prepare copied']?.told).toHaveLength(1)
+      expect(costs.prepare).toBe(full)
       expect(passes.filter((p) => p === 'holds holdsShift').length).toBeGreaterThanOrEqual(2 * Math.ceil(H / 123))
       expect(passes).not.toContain('prepare')
       expect(passes.filter((p) => ['clearTally', 'compare', 'label'].includes(p)))
@@ -1294,8 +1311,43 @@ describe('the card on a made-up device', () => {
       c.forget()
       // The proof is still present, but its lighting does not run again.
       const next = await run(true)
+      expect(costs['prepare copied']?.told).toHaveLength(1)
+      expect(costs.prepare?.told).toBeDefined()
       expect(next).toContain('prepare')
       expect(next).not.toContain('holds holdsShift')
+    } finally { c.destroy(); e.destroy() }
+  })
+
+  it.for([false, true])('copies from the second proof side only for a new drawing, prepared %s', async (prepared) => {
+    const { c, e, words, device } = await card(32, undefined, measured(), false, false, true, true)
+    const move = pan([10.25])
+    const input = move(5.4)
+    // The first neighbour needs a scale. Only the second is a translation.
+    input.shot.tracks[0]!.matrices![4 * 9] = 1.01
+    const flags: number[] = []
+    const write = device.queue.writeBuffer
+    device.queue.writeBuffer = (b, at, data, from, size) => {
+      if ((b as GPUBuffer).size === 2 * PIECES * 256 && data instanceof Uint32Array) {
+        for (let i = 0; i < (size ?? data.length); i += 64) {
+          if (data[i + 8] && data[i + 7] === 6 && data[i + 11] === (5 | (6 << 8))) flags.push(data[i + 13]!)
+        }
+      }
+      write(b, at, data, from, size)
+    }
+    try {
+      if (prepared) {
+        report(words, 0, true, false, false)
+        await c.batch([move(5.1)])
+        expect(c.stats.proofs).toBe(0)
+      }
+      report(words, 0, true, true, true)
+      fillHold(words, 0)
+      await c.batch([input])
+      expect(c.stats.proofs).toBe(1)
+      expect(c.stats.encoded.prepare).toBe(1)
+      expect(c.stats.encoded.holdsLight).toBeGreaterThan(0)
+      expect(c.stats.encoded.holdsShift).toBeGreaterThan(0)
+      expect(flags[0]).toBe(prepared ? 0 : 1)
     } finally { c.destroy(); e.destroy() }
   })
 

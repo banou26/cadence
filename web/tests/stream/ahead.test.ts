@@ -727,3 +727,23 @@ it.for([false, true])('sizes an open group by its own pictures and keeps outstan
     expect(workers).toHaveLength(recycled ? 2 : 1)
   } finally { ahead.close() }
 })
+
+it('lets the next group keep reading after a late close of its predecessor', async () => {
+  const { ahead, at, workers, returned } = setup(1)
+  const seen: number[] = []
+  const take = async (n: number) => { seen.push(n) }
+  try {
+    ahead.advance(6)
+    const first = at(1)
+    await first.r.range(first.a, first.b, take)
+    ahead.advance(12)
+    const second = at(2)
+    await second.r.range(second.a, second.a, take)
+    first.r.close()
+    await second.r.range(second.a + 1, second.b, take)
+    second.r.close()
+    expect(seen).toEqual(Array.from({ length: 10 }, (_, i) => i))
+    expect(workers).toHaveLength(1)
+    expect(returned).toHaveBeenCalledTimes(10)
+  } finally { ahead.close() }
+})

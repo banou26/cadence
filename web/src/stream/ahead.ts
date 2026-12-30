@@ -176,7 +176,7 @@ const jobFor = (decoder: Decoder, request: Span & { packets: Packet[], boundary?
     return { range, untilClosed, close: abort, buffered }
   }
   // An interrupted final consumer may have taken its picture without returning a slot.
-  const consumed = (through: number) => returned === through - first + 1
+  const consumed = (through: number) => returned >= through - first + 1
   return { reader, decoder, abort, consumed, finished: () => consumed(last) && !failed }
 }
 

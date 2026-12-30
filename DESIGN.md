@@ -1315,7 +1315,8 @@ the first group's packet origin. With two workers keep separate jobs.
 Keep the scan batches and loans separate in either case. The worker
 stops after sending the last picture of the first group. Continue only
 when its consumer has returned every slot and the next group still
-follows. A skip, eviction or interruption discards unfinished work.
+follows. Closing the first reader after that handoff cannot cancel
+the second one. A skip, eviction or interruption discards unfinished work.
 
 A damaged packet at the next key can keep the first group from draining.
 If the decoder fails after requesting a packet of the second group but

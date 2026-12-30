@@ -286,8 +286,8 @@ const perRow = (costs: Costs, u: Unit, grouped?: boolean) => {
   const packed = grouped ?? packs(costs)
   const f = packed ? undefined : c.floor
   const cost = { most: Math.max((c.ms + STEP) / c.rows, f ? (Math.max(...f.seen) + STEP) / f.rows : 0), typical: (typicalOf(c.seen ?? [c.ms]) + STEP) / c.rows }
-  if (packed && u.kind === 'drag' && c.rows > GROUP && c.told) {
-    // A three-row piece excludes single rows from the usual window of comparable costs.
+  if (packed && u.kind === 'drag' && c.rows >= GROUP && c.told) {
+    // Wider pieces can exclude single rows. Fast partial rows can also outvote them.
     // Packing runs one row at a time, so keep its own fixed costs in the estimate.
     const row: number[] = []
     for (const [tiles, ms] of c.told) if (tiles === GROUP) row.push(ms)

@@ -401,6 +401,22 @@ describe('live reversal pieces', () => {
     expect(timed.pieces.every(p => p.est >= 2)).toBe(true)
     expect(timed.next).toEqual({ unit: 0, y0: 70 })
   })
+  it('keeps the single-row price when the last wide measurement expires among half rows', () => {
+    const costs = measured(1, 0)
+    const tight = { ...room, aim: 12 }
+    learn(costs, 'drag', wide, 3)
+    for (let i = 0; i < 10; i++) learn(costs, 'drag', GROUP / 2, 0.5)
+    for (let i = 0; i < 5; i++) learn(costs, 'drag', GROUP, 2)
+    for (let i = 0; i < RECENT; i++) learn(costs, 'masks', H, 0)
+    for (const largest of [wide, GROUP]) {
+      const call = unitsOf([{ kind: 'pan', prepare: false, drag: true }], [1, 0], true, { costs, room: tight }).at(-1)!
+      expect(costs.drag!.rows).toBe(largest)
+      const timed = nextSubmit([call], { unit: 0, y0: 0 }, costs, tight)
+      expect(timed.pieces.map(p => p.rows)).toEqual(Array(5).fill(GROUP))
+      expect(estOf(call, TILES, costs).typical).toBeCloseTo(7 * (2 + STEP))
+      learn(costs, 'drag', GROUP, 2)
+    }
+  })
   it('reserves a measured single row as the widest affordable piece changes', () => {
     const costs = measured(1, 0)
     for (let i = 0; i < RECENT; i++) learn(costs, 'drag', GROUP, i ? 2 : 4.5)

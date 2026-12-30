@@ -2260,6 +2260,15 @@ chains queue without a question leaves with the next one, or at 128 matrices.
 Keep the counts of the search until the last regions made of them have been
 submitted.
 
+Number candidates consecutively across the pairs of a shot. Keep
+one byte per candidate. Each speculative follow copies the current
+claims and marks the earlier seeds still being tried. In that copy
+track separately whether a candidate is taken or has been examined
+in a way that could affect the answer. A new claim conflicts only
+with an examined candidate that was free in the copy. Update the
+remaining copies in the original order, including when a canceled
+follow must finish first.
+
 A chain counts only with its least number of moves, usually three. End a follow
 once it has fewer and no pair still in reach, on either side, has a free candidate
 that the expected motion would let it move with. A hold or a redraw does not change

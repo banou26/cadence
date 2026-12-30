@@ -359,8 +359,6 @@ export const samplerOf = (moves: Map<number, number[]>) => {
   }
 }
 
-const keyOf = (q: number, c: number) => `${q} ${c}`
-
 const endOf = (q: number, n: number, misses: number, last: number) => {
   if (q < 0 || q >= n) return 'edge'
   if (misses >= REF.GAP) return 'redraws'
@@ -376,11 +374,11 @@ export const followsDirection = (step: number[], prior: number[], tolerance: num
 }
 
 /** The candidates that belong to a chain. */
-type Used = { has: (key: string) => boolean, nearest?: (key: string) => void }
+type Used = { has: (q: number, c: number) => boolean, nearest?: (q: number, c: number) => void }
 
 // Only the membership of a candidate changes during a chain search. The
-// matrices, their eight corner shifts and the keys are fixed for this call.
-type Candidates = { cs: Matrix[], shifts: number[][], keys: string[], finite: boolean }
+// matrices and their eight corner shifts are fixed for this call.
+type Candidates = { cs: Matrix[], shifts: number[][], finite: boolean }
 const candidatesOf = (pairs: LinkPair[]) => {
   const seen: Candidates[] = []
   return (q: number) => {
@@ -388,7 +386,7 @@ const candidatesOf = (pairs: LinkPair[]) => {
     if (cached) return cached
     const cs = pairs[q]!.matrices, shifts = cs.map(shift)
     const finite = shifts.every(s => s.every(Number.isFinite))
-    const pair = { cs, shifts, keys: cs.map((_, c) => keyOf(q, c)), finite }
+    const pair = { cs, shifts, finite }
     seen[q] = pair
     return pair
   }
@@ -414,11 +412,11 @@ const nearestOf = (pair: Candidates, q: number, used: Used, strict: boolean, tre
   const { expected, ones } = trendAt(trend, q)
   const big = maxAbs(expected)
   const tol = 1 + 0.05 * big, wide = 2 + big
-  const { cs, shifts, keys } = pair
+  const { cs, shifts } = pair
   const off = details ? new Map<number, number>() : undefined
   let first = -1, best = Infinity
   for (let c = 1; c < cs.length; c++) {
-    if (used.has(keys[c]!)) continue
+    if (used.has(q, c)) continue
     const s = shifts[c]!
     let distance = 0
     for (let i = 0; i < s.length; i++) {
@@ -435,8 +433,8 @@ const nearestOf = (pair: Candidates, q: number, used: Used, strict: boolean, tre
     // Dropping a loser can expose a NaN as the first distance. No later
     // candidate can beat it. Check all corners even after an early cutoff.
     if (!pair.finite || !Number.isFinite(big)) {
-      for (let c = 1; c < cs.length; c++) used.nearest(keys[c]!)
-    } else if (first >= 0 && (close || strict)) used.nearest(keys[first]!)
+      for (let c = 1; c < cs.length; c++) used.nearest(q, c)
+    } else if (first >= 0 && (close || strict)) used.nearest(q, first)
   }
   let speedsAsk = false
   if (first >= 0 && !close && strict) {
@@ -512,9 +510,18 @@ const motionFor = (plan: Plan, state: State) => state === HOLD ? IDENTITY_MATRIX
  * A retry at an existing end follows only its outward direction. A chain is worth following only if it comes to
  * `needed` moves: once no pair in reach has a candidate to move with and it has fewer, the follow ends where it is.
  * Without details keep the decisions and regions but no per-step log. */
-export const follow = async <R>(
-  ops: Ops<R>, pairs: LinkPair[], p0: number, k0: number, used: Used, strict: boolean,
+export const follow = <R>(
+  ops: Ops<R>, pairs: LinkPair[], p0: number, k0: number,
+  keys: { has: (key: string) => boolean, nearest?: (key: string) => void }, strict: boolean,
   outward?: 1 | -1, needed = 0, odds: Odds = new Map(), candidates = candidatesOf(pairs), details = true,
+): Promise<Followed<R>> => followFrom(ops, pairs, p0, k0, {
+  has: (q, c) => keys.has(`${q} ${c}`),
+  nearest: (q, c) => keys.nearest?.(`${q} ${c}`),
+}, strict, outward, needed, odds, candidates, details)
+
+const followFrom = async <R>(
+  ops: Ops<R>, pairs: LinkPair[], p0: number, k0: number, used: Used, strict: boolean,
+  outward: 1 | -1 | undefined, needed: number, odds: Odds, candidates: ReturnType<typeof candidatesOf>, details: boolean,
 ): Promise<Followed<R>> => {
   const seed = { q: p0, shift: candidates(p0).shifts[k0]! }
   let trend: Trend = { last: seed }, reverse: Trend = trend
@@ -813,26 +820,33 @@ export const seedsOf = (pairs: LinkPair[]) => {
 
 export type Chained<R> = { kept: Chain<R>[], merged: Chain<R>[], follows: (Followed<R> & { p0: number, k0: number, kept: boolean })[], agrees: { i: number, j: number, agree: boolean }[] }
 
+const TAKEN = 1, ASKED = 2
+
 /** A speculative search restarts only when an earlier chain takes a
  * candidate that can change one of its decisions. Record every dependency
  * when tracing submissions for diagnostics. */
-const viewOf = (taken: Iterable<string>) => {
-  const keys = new Set(taken), asked = new Set<string>()
+const viewOf = (used: Uint8Array, offsets: number[], earlier: number[]) => {
+  const keys = used.slice()
+  for (const key of earlier) keys[key] = TAKEN
   const all = tapOn()
   let changed = false
   return {
-    has: (key: string) => { if (all) asked.add(key); return keys.has(key) },
-    nearest: (key: string) => { asked.add(key) },
-    take: (more: string[]) => {
-      if (more.some((key) => asked.has(key) && !keys.has(key))) return false
-      for (const key of more) keys.add(key)
+    has: (q: number, c: number) => {
+      const key = offsets[q]! + c
+      if (all) keys[key]! |= ASKED
+      return !!(keys[key]! & TAKEN)
+    },
+    nearest: (q: number, c: number) => { keys[offsets[q]! + c]! |= ASKED },
+    take: (more: number[]) => {
+      if (more.some((key) => keys[key] === ASKED)) return false
+      for (const key of more) keys[key] = TAKEN
       changed = true
       return true
     },
     finish: (steps: Step[]) => {
       if (!changed) return
       for (const { q, off } of steps) {
-        for (const k of off.keys()) if (keys.has(keyOf(q, k))) off.delete(k)
+        for (const k of off.keys()) if (keys[offsets[q]! + k]! & TAKEN) off.delete(k)
       }
     },
   }
@@ -843,22 +857,28 @@ const viewOf = (taken: Iterable<string>) => {
  * Four of five seeds lead to no chain and leave only themselves behind, so where the card allows it the next ones run
  * beside a follow as if it were one of those. Without details return the kept and merged chains alone. */
 export const chains = async <R>(ops: Ops<R>, pairs: LinkPair[], strict: boolean, moves = REF.CHAIN, margin = 0, details = true): Promise<Chained<R>> => {
-  const used = new Set<string>()
+  // Give each candidate one byte. A snapshot contains only the
+  // earlier claims, including seeds that are still being followed.
+  let count = 0
+  const offsets = pairs.map(({ matrices }) => { const start = count; count += matrices.length; return start })
+  const keyOf = (q: number, c: number) => offsets[q]! + c
+  const used = new Uint8Array(count)
+  const owner = { has: (q: number, c: number) => !!used[keyOf(q, c)] }
   const kept: Chain<R>[] = []
-  const ends = new Map<string, { index: number, step: 1 | -1 }>()
+  const ends = new Map<number, { index: number, step: 1 | -1 }>()
   const follows: Chained<R>['follows'] = []
   const odds: Odds = new Map()
   const seeds = seedsOf(pairs)
   const candidates = candidatesOf(pairs)
   const start = (p: number, k: number, view: Used, outward?: 1 | -1) => {
     const own = ops.beside?.open() ?? ops
-    const done = follow(own, pairs, p, k, view, strict, outward, moves, odds, candidates, details)
+    const done = followFrom(own, pairs, p, k, view, strict, outward, moves, odds, candidates, details)
     // Nobody waits for one that is given up.
     done.catch(() => {})
     return { own, done }
   }
-  const early = new Map<string, ReturnType<typeof start> & { view: ReturnType<typeof viewOf> }>()
-  const drop = async (key: string) => {
+  const early = new Map<number, ReturnType<typeof start> & { view: ReturnType<typeof viewOf> }>()
+  const drop = async (key: number) => {
     await early.get(key)?.own.settle([])
     early.delete(key)
   }
@@ -866,26 +886,27 @@ export const chains = async <R>(ops: Ops<R>, pairs: LinkPair[], strict: boolean,
   const startFrom = (i: number) => {
     const most = ops.beside?.most() ?? 1
     if (early.size + 1 >= most) return
-    const taken = new Set(used)
+    const earlier: number[] = []
     for (let j = i; j < seeds.length && early.size + 1 < most; j++) {
       const [, p, k] = seeds[j]!, key = keyOf(p, k)
-      if (!used.has(key) && !early.has(key)) {
-        const view = viewOf(taken)
+      if (used[key]) continue
+      if (!early.has(key)) {
+        const view = viewOf(used, offsets, earlier)
         early.set(key, { ...start(p, k, view), view })
       }
-      taken.add(key)
+      earlier.push(key)
     }
   }
   try {
     for (const [i, [support, p, k]] of seeds.entries()) {
       const key = keyOf(p, k)
       const end = ends.get(key)
-      if (used.has(key) && !end) continue
+      if (used[key] && !end) continue
       // Only speculative follows can lose a candidate to a preceding seed.
       const pending = early.get(key)
-      const run = pending ?? start(p, k, used, end?.step)
+      const run = pending ?? start(p, k, owner, end?.step)
       early.delete(key)
-      used.add(key)
+      used[key] = TAKEN
       startFrom(i + 1)
       const f = await run.done
       pending?.view.finish(f.steps)
@@ -898,8 +919,8 @@ export const chains = async <R>(ops: Ops<R>, pairs: LinkPair[], strict: boolean,
       }
       if (ok) {
         const taken = [...f.chain.picks].map(([q, c]) => keyOf(q, c))
-        for (const x of taken) used.add(x)
-        for (const [x, other] of early) if (used.has(x) || !other.view.take(taken)) await drop(x)
+        for (const x of taken) used[x] = TAKEN
+        for (const [x, other] of early) if (used[x] || !other.view.take(taken)) await drop(x)
         if (end) kept[end.index] = join(kept[end.index]!, f.chain)
         else {
           // Small changes in support can give the first pick to a seed whose trend loses the

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { Answer, LinkPair, Ops, Question } from '../../src/link/chains.ts'
 import type { GFollow } from './golden.ts'
@@ -6,6 +6,7 @@ import type { GFollow } from './golden.ts'
 import { nextTask } from '../../src/completion.ts'
 import { matrixWords } from '../../src/link/card.ts'
 import { chains, follow, inverse, INVALID_MATRIX, REF } from '../../src/link/chains.ts'
+import { askTap, tapStop } from '../../src/stages.ts'
 import { CASES, caseOf, pairsOf } from './golden.ts'
 
 // Region handles depend on the operations that made them. Reordering work cannot change an answer, but using
@@ -113,6 +114,46 @@ describe('a previous follow takes a candidate while the next seed waits', () => 
     matrices: [motion(0), ...(i ? rest : [a, b]).map(motion)],
     supports: i ? [0, ...rest.map(() => 0.001)] : [0, 0.1, 0.09],
   }))
+
+  it.for(['add', 'remove'])('reads the current nearest observer on each step (%s)', async action => {
+    const pairs = Array.from({ length: 3 }, () => ({ matrices: [motion(0), motion(5)], supports: [0, 0.1] }))
+    const seen: string[] = []
+    const keys: { has: () => boolean, nearest?: (key: string) => void } = { has: () => false }
+    const once = (key: string) => { seen.push(key); delete keys.nearest }
+    if (action === 'remove') keys.nearest = once
+    const result = await follow<number>({
+      decisive: () => 1, decisiveSum: () => 100, carry: r => r, keep: r => r,
+      ask: async (q, region, asks) => {
+        if (action === 'add' && q === 1) keys.nearest = once
+        return allMoves({ q, region, asks })
+      },
+      owned: async () => [], settle: async () => undefined,
+    }, pairs, 0, 1, keys, true)
+    expect([...result.chain.picks]).toEqual([[0, 1], [1, 1], [2, 1]])
+    expect(seen).toEqual([action === 'add' ? '2 1' : '1 1'])
+  })
+
+  it('restarts a diagnostic follow for the farther candidate too', async () => {
+    askTap({ type: 'diagnostic-stages', on: true }, () => {})
+    try {
+      const result = await parallel(candidates(4, -5, [4, -5]), false, 3)
+      expect(result.kept.map(c => [...c.picks])).toEqual([1, 2].map(c => Array.from({ length: 9 }, (_, q) => [q, c])))
+    } finally { tapStop() }
+  })
+
+  it('keeps variable candidate counts separate without copying sets of ownership keys', async () => {
+    const pairs = Array.from({ length: 48 }, (_, q) => {
+      const matrices = Array.from({ length: 2 + q % 11 }, (_, c) => motion(5 * c))
+      return { matrices, supports: matrices.map((_, k) => k ? 0.1 : 0) }
+    })
+    const plain = await play(pairs, true, 0, undefined, allMoves)
+    using copies = vi.spyOn(Set.prototype, Symbol.iterator)
+    const together = await play(pairs, true, 32, undefined, allMoves, 4)
+    const copied = copies.mock.contexts.some(keys => keys instanceof Set && keys.has('47 4'))
+    expect(together.together).toBe(4)
+    expect(together.result).toEqual(plain.result)
+    expect(copied).toBe(false)
+  })
 
   it('retains the nearer candidate and removes the other from the distance map', async () => {
     const result = await parallel(candidates(4, -5, [4, -5]), false, 2)

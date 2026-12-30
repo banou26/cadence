@@ -1308,8 +1308,20 @@ four. Keep the field-specific entries from FFmpeg.
 Use signed saturation
 before the final shift of a weighted picture. At shifts through seven,
 an out-of-range sum and its saturated value clip to the same byte.
-Combine two references in signed 32-bit dot products before the final
-shift. Keep the FFmpeg inverse transforms, including the four by four
+For explicit weights, combine two references in signed 32-bit dot
+products before the final shift.
+
+A progressive 16 by 16 AVC prediction may compute all three planes
+directly for 8-bit 4:2:0. Require whole samples on both chroma axes,
+complete reference blocks inside the coded picture, matching strides
+and storage separate from the output. A frame held for delayed output
+can still have both fields. Copy a single reference or take the rounded
+average of two. For unequal implicit weights adding to 64, apply the
+smaller weight to the signed sample difference, round once and add
+the other sample before clipping. Leave explicit weights, fractional
+chroma, field motion and edge extension to FFmpeg.
+
+Keep the FFmpeg inverse transforms, including the four by four
 path for the first picture. For H.264 arithmetic decoding, count leading
 bits of the range and trailing bits of the refill marker. Preserve the original state transitions,
 refill positions and order of the two bytes read.

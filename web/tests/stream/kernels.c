@@ -755,3 +755,133 @@ int paired(int bits, int seed) {
     }
     return 2048;
 }
+
+#include "../../decoder/whole.h"
+
+/* Whole progressive macroblocks, including the last sample of each plane.
+ * Compare the prediction with signed scalar weights and preserve all padding. */
+EXPORT("macroblocks")
+int macroblocks(int seed) {
+    enum { N = 8448 };
+    static const uint8_t limits[][2] = {
+        {0,255}, {255,0}, {0,0}, {255,255}, {128,127}, {127,128}, {0,127}, {0,128}, {128,192}, {192,128},
+    };
+    static H264Context h;
+    static H264SliceContext sl;
+    static H264Picture sources[2];
+    static AVFrame frames[3];
+    static SPS sps;
+    static uint8_t want[N];
+    state = seed * 2654435761u + 1;
+    h.ps.sps = &sps, sps.chroma_format_idc = 1;
+    h.mb_width = h.mb_height = 4;
+    h.cur_pic.f = frames + 2;
+    for (int i = 0; i < 3; i++) {
+        if (!frames[i].buf[0]) frames[i].buf[0] = av_buffer_alloc(N);
+        if (!frames[i].buf[0]) return -1;
+    }
+    int count = 0;
+    /* Exercise all 193 implicit weights on the byte limits too,
+     * including (-64, 128) and its reverse. */
+    for (int t = 0; t < 4096 + 4 * 193; t++) {
+        const int limits_only = t >= 4096;
+        const int stride = sl.mb_linesize = 64 + between(0, 15);
+        const int chroma = sl.mb_uvlinesize = 32 + between(0, 15);
+        const int pos[] = { between(0, 7), 5168 + between(0, 7), 6816 + between(0, 7) };
+        const int l0 = t % 4 != 1, l1 = t % 4 != 0, weighted = t % 4 == 3;
+        const int weight = weighted ? (t / 4) % 193 - 64 : l0 && l1 ? 32 : l0 ? 64 : 0;
+        const int x = sl.mb_x = between(0, 3), y = sl.mb_y = between(0, 3);
+        const int i0 = between(0, 15), i1 = between(0, 15);
+        sl.pwt.use_weight = weighted || limits_only ? 2 : 0;
+        sl.pwt.implicit_weight[i0][i1][y & 1] = l0 && l1 ? weight : -64;
+        sl.pwt.implicit_weight[i0][i1][!(y & 1)] = 32;
+        int px[2], py[2];
+        for (int k = 0; k < 2; k++) {
+            const int index = sl.ref_cache[k][scan8[0]] = k ? i1 : i0;
+            H264Ref *r = &sl.ref_list[k][index];
+            r->reference = PICT_FRAME | ((t >> (k + 2)) & 1 ? DELAYED_PIC_REF : 0);
+            r->parent = &sources[k], sources[k].f = &frames[k];
+            px[k] = t & 8 ? (t & 16 ? 24 : 0) : between(0, 24);
+            py[k] = t & 8 ? (t & 32 ? 24 : 0) : between(0, 24);
+            sl.mv_cache[k][scan8[0]][0] = (px[k] - x * 8) * 8;
+            sl.mv_cache[k][scan8[0]][1] = (py[k] - y * 8) * 8;
+            for (int p = 0; p < 3; p++) {
+                r->data[p] = frames[k].data[p] = frames[k].buf[0]->data + pos[p];
+                r->linesize[p] = p ? chroma : stride;
+            }
+            for (int j = 0; j < N; j++) frames[k].buf[0]->data[j] = random32() >> 9;
+        }
+        if (!l0) sl.ref_cache[0][scan8[0]] = -1;
+        if (!l1) sl.ref_cache[1][scan8[0]] = -1;
+        uint8_t *out = h.cur_pic.f->buf[0]->data, *dst[3];
+        memset(out, 0x5a, N);
+        memset(want, 0x5a, N);
+        for (int p = 0; p < 3; p++) {
+            const int w = p ? 8 : 16, step = p ? chroma : stride, off = pos[p] + w * (x + y * step);
+            uint8_t *u = frames[0].data[p] + (px[0] + py[0] * step) * (p ? 1 : 2);
+            uint8_t *v = frames[1].data[p] + (px[1] + py[1] * step) * (p ? 1 : 2);
+            dst[p] = out + off;
+            for (int row = 0; row < w; row++) for (int col = 0; col < w; col++) {
+                const int j = row * step + col;
+                if (limits_only) {
+                    const uint8_t *pair = limits[(row * w + col) % FF_ARRAY_ELEMS(limits)];
+                    u[j] = pair[0], v[j] = pair[1];
+                }
+                want[off + j] = av_clip_uint8((u[j] * weight + v[j] * (64 - weight) + 32) >> 6);
+            }
+        }
+        if (!whole_mb(&h, &sl, l0, l1, dst[0], dst[1], dst[2]) || !same(out, want, N))
+            return failed(60, t, weight, x, y, stride, chroma, seed);
+        count++;
+    }
+    /* Refusals must precede even the first destination store. Start
+     * each one at an otherwise legal two-reference prediction. */
+    AVFrame shared = {0};
+    H264Picture alias = { .f = &shared };
+    shared.buf[0] = av_buffer_ref(frames[2].buf[0]);
+    if (!shared.buf[0]) return -1;
+    for (int guard = 0; guard < 25; guard++) {
+        sl.mb_x = sl.mb_y = 1;
+        sl.mb_field_decoding_flag = guard == 0;
+        sl.pwt.use_weight = guard == 1 ? 1 : 2;
+        sl.pwt.implicit_weight[0][0][1] = guard == 2 ? -65 : guard == 3 ? 129 : 32;
+        sps.chroma_format_idc = guard == 4 ? 2 : 1;
+        for (int k = 0; k < 2; k++) {
+            sl.ref_cache[k][scan8[0]] = 0;
+            sl.mv_cache[k][scan8[0]][0] = sl.mv_cache[k][scan8[0]][1] = 0;
+            H264Ref *r = &sl.ref_list[k][0];
+            r->reference = PICT_FRAME;
+            r->parent = &sources[k];
+            for (int p = 0; p < 3; p++) {
+                r->data[p] = frames[k].data[p];
+                r->linesize[p] = p ? sl.mb_uvlinesize : sl.mb_linesize;
+            }
+        }
+        H264Ref *r = &sl.ref_list[1][0];
+        if (guard >= 5 && guard <= 8) sl.mv_cache[(guard - 5) / 2][scan8[0]][(guard - 5) % 2] = guard < 7 ? 1 : 4;
+        if (guard >= 9 && guard <= 12) sl.mv_cache[1][scan8[0]][(guard - 9) % 2] = guard < 11 ? -72 : 136;
+        if (guard == 13) sl.ref_cache[0][scan8[0]] = 16;
+        if (guard == 14) sl.ref_cache[1][scan8[0]] = -1;
+        if (guard == 15) r->reference = PICT_BOTTOM_FIELD;
+        if (guard == 16) {
+            r->parent = &alias;
+            r->data[0] = shared.buf[0]->data;
+            r->data[1] = r->data[0] + 5168;
+            r->data[2] = r->data[0] + 6816;
+        }
+        if (guard >= 17 && guard < 20) r->linesize[guard - 17]++;
+        if (guard == 20) r->reference = PICT_TOP_FIELD | DELAYED_PIC_REF;
+        if (guard == 21) r->reference = DELAYED_PIC_REF;
+        if (guard == 22) r->parent = NULL;
+        if (guard == 23) sps.chroma_format_idc = 0;
+        const int lists = guard != 24;
+        uint8_t *out = frames[2].buf[0]->data;
+        memset(out, 0x5a, N), memset(want, 0x5a, N);
+        if (whole_mb(&h, &sl, lists, lists, out, out + 5168, out + 6816) || !same(out, want, N))
+            return failed(61, guard, seed, 0, 0, 0, 0, 0);
+    }
+    av_buffer_unref(&shared.buf[0]);
+    sl.mb_field_decoding_flag = 0;
+    for (int i = 0; i < 3; i++) av_buffer_unref(&frames[i].buf[0]);
+    return count;
+}

@@ -11,6 +11,7 @@ type Kernels = {
   avc: (kind: number, seed: number) => number,
   avc_bins: (seed: number) => number,
   paired: (bits: number, seed: number) => number,
+  macroblocks: (seed: number) => number,
   boundaries: (seed: number) => number,
   coefficients: (seed: number) => number,
 }
@@ -63,6 +64,10 @@ describe.skipIf(!file)('the code of decoder/ gives the same as the C code', () =
     })
     it('transforms coefficients and adds them', { timeout: 60_000 }, () => check((m, seed) => m.transforms(bits, seed), 6080))
     it('filters edges and adds offsets', { timeout: 60_000 }, () => check((m, seed) => m.loops(bits, seed), 42_304))
+  })
+  it('predicts a whole H.264 macroblock on all three planes', () => {
+    expect(kernels().macroblocks).toBeTypeOf('function')
+    check((m, seed) => m.macroblocks(seed), 4096 + 4 * 193)
   })
   it('computes HEVC deblocking strengths across complete, split and neighbouring blocks', () => {
     expect(kernels().boundaries).toBeTypeOf('function')

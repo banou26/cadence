@@ -16893,3 +16893,36 @@ own reserve. A zero allowance uses the ordinary upload. Tests
 exercise both sides of the bulk transfer threshold, a recycled
 view after a failed read, and both colour destinations after
 the ordinary buffer has been overwritten by a different picture.
+
+## Whole-sample AVC motion compensation, 30 December 2026
+
+The portable decoder can predict all three planes of an aligned
+16 by 16 macroblock together. For unequal implicit weights, the
+smaller coefficient on a signed difference fits a single rounded
+multiply. A fractional chroma position still goes through FFmpeg.
+
+Compared three modules on M6. The first was the alpha.30 candidate
+85e73c76, the second c711ddc6 with the HEVC change, the third the
+latter with the AVC change. The packet reader was identical. Each
+browser ran 31 synthetic AVC clips and four HEVC controls in both
+orders. Within each clip, the twelve measured trials per order
+used each permutation of the three decoders twice. The timed
+region includes reading and copying every frame in six-frame
+ranges. It excludes compilation, validation and motion analysis.
+
+| AVC input | Browser | Pairs | Seconds of video | First | Second | Third |
+| --- | --- | --- | --- | --- | --- | --- |
+| All | Chromium 159 | 744 | 698.698 | 6.534x | 6.557x | 6.834x |
+| All | WebKit 26.5 | 744 | 698.698 | 6.999x | 6.985x | 7.197x |
+| Above 1080p | Chromium 159 | 504 | 446.446 | 4.666x | 4.685x | 4.887x |
+| Above 1080p | WebKit 26.5 | 504 | 446.446 | 4.989x | 4.976x | 5.133x |
+
+Above 1080p, the 21 clips where the player normally prefers the
+portable decoder, the AVC change alone saved 4.13% and 3.04% of
+the second build's time. On the five AVC controls with no eligible
+blocks, times changed by less than 0.3% overall in either browser.
+All 909 frames of the 35 inputs matched FFmpeg 9.1 in each build.
+Across 204 damaged input trials the second and third modules agreed
+on errors, 935 returned pictures and 816 pictures on clean restarts.
+The test module checks 4868 predictions and 25 reasons to use the
+original path per seed. The 4096-case module fails the count check.

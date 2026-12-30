@@ -67,6 +67,8 @@ The default npm pack contains no FFmpeg binary.
 | --- | --- |
 | [packets.c](./packets.c) | What a worker calls: packets in, planes out. |
 | [avc.c](./avc.c) | 8-bit H.264 SIMD prediction, weighting and deblocking of inter and intra luma and chroma edges. |
+| [whole.h](./whole.h) | Whole-sample motion prediction across all three planes of an 8-bit 4:2:0 H.264 macroblock. |
+| [macroblock.awk](./macroblock.awk) | Add that prediction to the 16 by 16 case in FFmpeg's H.264 motion template. |
 | [avc-bin.c](./avc-bin.c) | H.264 arithmetic decoding with WebAssembly bit counts. |
 | [hevc.c](./hevc.c) | Vector code for HEVC with 8 and 10 bits: motion compensation with the unweighted filters for default weights and zero offset, inverse transforms, deblocking of luma, sample offsets. |
 | [residual.c](./residual.c) | The reading of HEVC coefficients. |
@@ -91,5 +93,12 @@ before the first prediction is written to scratch. Require exactly one
 include and one call site for each of the luma and chroma pairs. The
 original two passes remain the fallback.
 
-The FFmpeg build reports LGPL 2.1 or later, and so do `avc.c`, `avc-bin.c`, `hevc.c`, `residual.c`, `boundaries.c`, `paired.h` and `predict.awk`.
+Use the same build procedure for `h264_mc_template.c`. Require
+one include site and one prediction site. Only the simple eight-bit
+4:2:0 instance takes the shortcut. Both axes of every motion must
+land on whole chroma samples and each reference must contain the
+entire block. Keep FFmpeg's path for split blocks, explicit weights,
+field prediction and edge extension.
+
+The FFmpeg build reports LGPL 2.1 or later, and so do `avc.c`, `avc-bin.c`, `hevc.c`, `residual.c`, `boundaries.c`, `paired.h`, `predict.awk`, `whole.h` and `macroblock.awk`.
 The source archive includes its license and upstream notices.

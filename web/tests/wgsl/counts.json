@@ -4,7 +4,7 @@
     "arithmetic.wgsl": {"-": 10, "*": 6, "/": 4, "+": 7, "f32 of int": 4, "fma": 12, "fma one": 3},
     "colour-buffer.wgsl": {},
     "drag.wgsl": {"-": 1, "*": 6, "+": 2, "call div": 3, "call prod": 7, "f32 of int": 4, "sqrt": 1},
-    "evidence.wgsl": {"-": 22, "*": 15, "/": 4, "+": 33, "call bi": 2, "call mix4": 3, "call prod": 23, "call sampledRange": 1, "call samplePosition": 2, "f32 of int": 26, "fma": 11},
+    "evidence.wgsl": {"-": 19, "*": 15, "/": 4, "+": 31, "call bi": 2, "call mix4": 3, "call prod": 23, "call sampledRange": 1, "call samplePosition": 2, "f32 of int": 26, "fma": 11},
     "fft.wgsl": {},
     "gate.wgsl": {"-": 9, "*": 3, "+": 15, "call bi": 1, "call div": 1, "call movedAt": 2, "call prod": 3, "call prod3": 4, "call readPosition": 1, "call sampledRange": 1, "call texel": 7, "f32 of int": 1},
     "graphic.wgsl": {},

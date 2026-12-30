@@ -1479,6 +1479,28 @@ const pairsWords = async (g: Gpu, plant?: Plant) => {
     compare(out, 'decisive edge counts', await readAll(device, eSup, 64), e.counts)
     compare(out, 'decisive edge mask', await readAll(device, eMask, POINTS * 4), e.mask.map((v) => 3 | (3 << 13) | ((32 - Math.clz32(v)) << 28)))
     compare(out, 'decisive edge cells', await readAll(device, eCells, 2 * 32400 * 4), e.cells)
+    // Give the identity a visible brightness advantage over both other
+    // candidates. Neither a tie nor exactly twice the minimum can elect it.
+    const slots = [0, 1, 2]
+    const tied = keep(storage(device, candsBytes([...e.cands, e.cands[1]!], slots, slots)))
+    const scores = new Float32Array(3 * 32400).fill(3)
+    scores.fill(1, 0, 240)
+    const bits = 7 | (7 << 13)
+    const proof = new Uint32Array(4 * 960).fill(bits)
+    const owners = new Uint32Array(proof)
+    for (let k = 0; k < 240; k++) {
+      scores[32400 + k] = [1, 2, P.ofBits(P.bitsOf(2) + 1)][k % 3]!
+      if (k % 3 === 2) for (let i = 0; i < 4; i++) owners.fill(bits | (1 << 28), i * 960 + 4 * k, i * 960 + 4 * k + 4)
+    }
+    const field = new Float32Array(8 * W)
+    for (let y = 1; y < 8; y += 2) for (let x = 1; x < W; x += 2) field[y * W + x] = 1
+    device.queue.writeBuffer(eAround, 0, field)
+    device.queue.writeBuffer(eMask, 0, proof)
+    const winners = keep(storage(device, 64))
+    run(device, [[decisiveP, [keep(uniform(device, pairData(m.tau, 3, 3, false, [0, 1]))), undefined, undefined,
+      eXs, tied, eAround, keep(storage(device, scores)), winners, eMask, eCells], 60, 1]])
+    compare(out, 'decisive thresholds', await readAll(device, eMask, proof.byteLength), owners)
+    compare(out, 'decisive winners', await readAll(device, winners, 12), Uint32Array.of(80 * 16, 0, 0))
     // the noise's gains and rbest in the bands, then okKeys and ranks
     const gainsB = keep(storage(device, 64)), rb = keep(storage(device, POINTS * 4))
     run(device, m.bandsOf.map((band): Dispatch => {

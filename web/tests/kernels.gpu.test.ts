@@ -155,6 +155,8 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'pairs-reuse': { kernel: 'pairs', file: 'pairs.wgsl', from: 'bits &= ~1u | identity;', to: 'bits &= ~1u;' },
   'decisive-sample': { kernel: 'pairs', file: 'pairs.wgsl', from: 'unique || separated', to: 'separated' },
   'decisive-cell': { kernel: 'pairs', file: 'pairs.wgsl', from: 'unique || separated', to: 'unique' },
+  'decisive-equal': { kernel: 'pairs', file: 'pairs.wgsl', from: 'second > pmul(2.0, least, z)', to: 'second >= pmul(2.0, least, z)' },
+  'decisive-distinct': { kernel: 'pairs', file: 'pairs.wgsl', from: 'second = min(second, max(least, score));', to: 'if (score != least) { second = min(second, max(least, score)); }' },
   'decisive-runner': { kernel: 'pairs', file: 'pairs.wgsl', from: 'max(least, score)', to: 'min(least, score)' },
   'pairs-status': { kernel: 'pairs', file: 'pairs.wgsl', from: 'pk != 0u || v != allValid', to: 'v != allValid' },
   'pairs-order': {
@@ -257,6 +259,8 @@ onBoth('the pinned kernels\' words', (power) => {
         expect(r.stages[`direct ${other} table`]).toMatchObject({ words: 4, apart: 0 })
         expect(r.stages[`direct ${other} matches`]).toMatchObject({ words: 960 * 540, apart: 0 })
       }
+      expect(r.stages['decisive thresholds']).toMatchObject({ words: 4 * 960, apart: 0 })
+      expect(r.stages['decisive winners']).toMatchObject({ words: 3, apart: 0 })
       expect(r.stages['matches after reuse']).toMatchObject({ words: 960 * 540, apart: 0 })
       expect(r.stages['matches before pruning']).toMatchObject({ words: 960 * 540, apart: 0 })
       expect(r.stages.quantile).toMatchObject({ words: 10, apart: 0 })

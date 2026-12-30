@@ -3,7 +3,7 @@ import type { Output } from '../../src/stream/messages.ts'
 
 import { createHash } from 'node:crypto'
 import { expect, it } from 'vite-plus/test'
-import { checkCorpusRun, corpusCases, verifyClip } from './corpus.ts'
+import { checkCorpusRun, corpusCases, sendClip, verifyClip } from './corpus.ts'
 
 type Clip = Parameters<typeof checkCorpusRun>[0]
 type Plans = Extract<Output, { type: 'plans' }>
@@ -29,6 +29,23 @@ const reported = (reference = clip) => {
   for (const m of [receipt, { ...ready, decoder: reference.decoder }, ...reference.shots]) expect(check(m)).toBe(false)
   return check
 }
+
+it('limits each browser transfer and preserves the clip at chunk boundaries', async () => {
+  const bytes = new Uint8Array(17 * 1024 * 1024 + 3)
+  const received = new Uint8Array(bytes.length)
+  for (let i = 0; i < bytes.length; i += 997) bytes[i] = i % 251 + 1
+  bytes[bytes.length - 1] = 7
+  let next = 0
+  await sendClip(bytes, async ({ offset, chunk }) => {
+    expect(offset).toBe(next)
+    expect(chunk.buffer.byteLength).toBeLessThanOrEqual(8 * 1024 * 1024)
+    await Promise.resolve()
+    received.set(chunk, offset)
+    next += chunk.length
+  })
+  expect(next).toBe(bytes.length)
+  expect(Buffer.compare(bytes, received)).toBe(0)
+})
 
 it('requires the complete local inventory, positive fragment sizes and consecutive shots', () => {
   const check = (cases: Clip[], files = ['a.mp4']) => corpusCases({ version: 2, cases }, files)

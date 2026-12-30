@@ -121,6 +121,17 @@ export const checkCorpusRun = (clip: Clip) => {
   }
 }
 
+/** Send the clip in byte order, waiting for each browser transfer to finish. */
+export const sendClip = async (media: Uint8Array<ArrayBuffer>,
+  send: (part: { offset: number, chunk: Uint8Array<ArrayBuffer> }) => Promise<void>) => {
+  // The base64 representation of a large sample can exceed the browser's
+  // single message limit. A slice also bounds the backing buffer.
+  const step = 8 * 1024 * 1024
+  for (let offset = 0; offset < media.length; offset += step) {
+    await send({ offset, chunk: media.slice(offset, offset + step) })
+  }
+}
+
 const replay = async (browser: Browser, clip: Clip, media: Uint8Array<ArrayBuffer>,
   worker: Uint8Array<ArrayBuffer>, wasm: Uint8Array<ArrayBuffer>) => {
   const page = await browser.newPage({ serviceWorkers: 'block' })
@@ -137,6 +148,8 @@ const replay = async (browser: Browser, clip: Clip, media: Uint8Array<ArrayBuffe
     })
     await page.goto(origin)
     await page.exposeFunction('check', checkCorpusRun(clip))
+    const staged = await page.evaluateHandle(size => new Uint8Array(size), media.length)
+    await sendClip(media, part => staged.evaluate((bytes, { offset, chunk }) => bytes.set(chunk, offset), part))
     const { initBytes, pts, sizes } = clip
     await page.evaluate(async ({ media, worker, wasm, initBytes, pts, sizes }) => {
       if (document.visibilityState !== 'visible') throw new Error('Hidden corpus page')
@@ -178,7 +191,7 @@ const replay = async (browser: Browser, clip: Clip, media: Uint8Array<ArrayBuffe
         URL.revokeObjectURL(script)
         URL.revokeObjectURL(decoderUrl)
       }
-    }, { media, worker, wasm, initBytes, pts, sizes })
+    }, { media: staged, worker, wasm, initBytes, pts, sizes })
     assert.deepEqual(blocked, [])
   } finally { await page.close() }
 }

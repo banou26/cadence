@@ -2378,7 +2378,9 @@ In live frame checks, at most four measured single-pass submissions can
 share one readback. Each has its own pair of timestamps. Resolve the pairs on
 the same queue after the last pass. Charge each submission separately to
 the limits above and give display priority before every submission and
-before reading the mapped range. Report the wall wait for a readback and
+before reading the mapped range. When a pass fits, send the plan just
+priced. A rejected plan cannot cross a timing read. Recalculate the pass
+with the updated prices. Report the wall wait for a readback and
 the GPU duration of each submission separately. Reuse up to four 64-byte
 buffers for timestamps alone. Unmap each before reuse. Cancel an interrupted
 mapping and retire its slot until the card is destroyed.

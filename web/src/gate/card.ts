@@ -1187,17 +1187,19 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     // The film's word against the attempt, or a failed read, can come with a later answer while the oldest still waits.
     const failed = Promise.withResolvers<never>()
     failed.promise.catch(() => {})
-    const fits = (pending = 0, ms = 0) => {
-      if (at.unit >= units.length) return false
-      if (!sent.length && !pending) return true
+    const offered = (pending = 0, ms = 0) => {
+      if (at.unit >= units.length) return
+      if (!sent.length && !pending) return nextSubmit(units, at, costs, room)
       // A timed upload leaves up to eight submissions ahead of the checks.
       // Only the first group of at most four can join them.
-      if (!query || packs(costs) || (uploading && sent.length)) return false
+      if (!query || packs(costs) || (uploading && sent.length)) return
       for (const group of sent) {
         pending += group.submits
         ms += group.est
       }
-      return pending < SERIES && ms + nextSubmit(units, at, costs, room).pieces[0]!.est <= SERIES_MS
+      if (pending >= SERIES) return
+      const first = nextSubmit(units, at, costs, room)
+      if (ms + first.pieces[0]!.est <= SERIES_MS) return first
     }
     const encode = (s: ReturnType<typeof nextSubmit>, offset: number) => {
       const enc = device.createCommandEncoder()
@@ -1314,21 +1316,23 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     }
     // Every pass writes its own query pair. Only the last command resolves
     // them, before later work on this same queue can reuse the query set.
-    const send = async () => {
+    const send = async (first: ReturnType<typeof nextSubmit>) => {
+      let s = first
       const pieces: Piece[] = []
       let left = 0, submits = 0, est = 0
       let enc: GPUCommandEncoder
       for (;;) {
-        const s = nextSubmit(units, at, costs, room)
         await opt.pace?.()
         enc = encode(s, 2 * pieces.length)
         pieces.push(...s.pieces)
         at = s.next
         est += s.pieces.reduce((sum, p) => sum + p.est, 0)
         submits++
-        if (!opt.readingsOnly || submits >= STAMP_GROUP || !fits(submits, est)) break
+        const next = opt.readingsOnly && submits < STAMP_GROUP && offered(submits, est)
+        if (!next) break
         if (submits === 1) left = performance.now()
         submit(enc)
+        s = next
       }
       const end = at.unit >= units.length
       const stampBytes = query ? 16 * pieces.length : 0
@@ -1407,7 +1411,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     }
     try {
       while (at.unit < units.length || sent.length) {
-        while (fits()) await send()
+        // Use the accepted plan only until a read can change the prices.
+        for (let next = offered(); next; next = offered()) await send(next)
         const oldest = sent[0]!
         await take(oldest)
         uploading = false

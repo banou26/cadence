@@ -2293,6 +2293,30 @@ describe('the card on a made-up device', () => {
     return job(translation(i + 3))
   })
 
+  it('uses the price already checked for an accepted pass until the next timing read', async () => {
+    const costs = alone(1.2)
+    let price = costs.pan, reads = 0
+    Object.defineProperty(costs, 'pan', { get: () => { reads++; return price }, set: next => { price = next } })
+    const { c, words, watch } = await patient(costs, { live: true, ms: 1.2 })
+    try {
+      const done = c.batch(liveJobs(words).slice(0, 1))
+      let first: number | undefined
+      expect(await watch(done, () => { first ??= reads })).toEqual([4, 4])
+      expect(first).toBe(2)
+      expect((await done).map(r => r.bad)).toEqual([3])
+    } finally { c.destroy() }
+  })
+
+  it('reprices the next timing group when the first read reports a slower mask', async () => {
+    const { c, words, watch } = await patient(alone(1.2), { ms: 8, live: true })
+    try {
+      const done = c.batch(liveJobs(words))
+      expect((await watch(done)).slice(0, 2)).toEqual([9, 10])
+      expect((await done).map(r => r.bad)).toEqual([3, 4, 5, 6])
+      expect(c.stats.ms.masks).toBeCloseTo(32, 6)
+    } finally { c.destroy() }
+  })
+
   it('shares live timestamp reads within 12 ms and prices each pass without the gaps between submits', async () => {
     const pace = vi.fn(() => undefined)
     const { c, words, calls, watch } = await patient(alone(1.2), { ms: 1.2, gap: 20e6, live: true, pace })

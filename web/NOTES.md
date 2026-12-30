@@ -17121,3 +17121,27 @@ The two paths produced the same 534767104 and 492238752 bytes of
 uploads. Across reference shots, five planning modes including
 437 by 275 and 3840 by 2160 display, and the recorded decisions
 and approved outputs, all 159326 plans agreed with the original.
+
+## Planning each accepted frame check once, 30 December 2026
+
+With older checks pending, reuse the same pass that just fitted the
+remaining budget. Let any read that changes the estimates take effect
+before planning again. Across 3015 outputs from 14 recorded shots with
+single submissions, planner calls fell from 56315 to 34697. The 23325
+submissions, 116131 dispatches, resources and uploaded values matched.
+The packed control needed 48 calls in both arms and the clockless one
+2643 in both.
+
+Compare with alpha.30 on Ryzen AI 9 HX 370 in Node 26.14. A separate
+CPU replay modelled 4476 outputs in 38518 pieces from 12 buffered
+clips. On individual submissions, across six process orders the
+median paired reduction in retired instructions was 27.30%, or
+7.49 ms of CPU time saved in the scheduling loop per traversal.
+With combined passes, instruction counts differed by 0.27% against
+0.29% for an unchanged build. The test excludes GPU work and playback.
+
+An alternative waited for enough room to keep a complete group of
+timestamp queries together. With direct uploads in both workers
+on 2fef2554, Radeon mappings for the checks fell from 12701 to 11355
+over 12 pairs but total analysis time rose 1.01%. On M6 over 16 pairs
+the total rose 1.26%. Keep the ordinary scheduling order.

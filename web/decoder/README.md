@@ -71,8 +71,10 @@ The default npm pack contains no FFmpeg binary.
 | [hevc.c](./hevc.c) | Vector code for HEVC with 8 and 10 bits: motion compensation with the unweighted filters for default weights and zero offset, inverse transforms, deblocking of luma, sample offsets. |
 | [residual.c](./residual.c) | The reading of HEVC coefficients. |
 | [boundaries.c](./boundaries.c) | HEVC deblocking strengths for intra blocks and unsplit inter predictions. |
+| [paired.h](./paired.h) | HEVC whole-sample averaging for two references with neutral weights. |
+| [predict.awk](./predict.awk) | Insert the two guarded calls into a temporary copy of FFmpeg's HEVC decoder. |
 
-FFmpeg's archive stays unmodified. `avc.c` includes the H.264 initializers under local names
+The downloaded FFmpeg source archive stays unmodified. `avc.c` includes the H.264 initializers under local names
 and replaces selected entries in their tables. `avc-bin.c` includes FFmpeg's H.264 CABAC
 decoder with a replacement for its inline context operation. `hevc.c` defines the function with which
 FFmpeg fills in its table for this processor. `residual.c` includes FFmpeg's own
@@ -81,5 +83,13 @@ FFmpeg fills in its table for this processor. `residual.c` includes FFmpeg's own
 slice and tile boundaries, and other layouts. The linker takes these definitions
 before looking in the archive.
 
-The FFmpeg build reports LGPL 2.1 or later, and so do `avc.c`, `avc-bin.c`, `hevc.c`, `residual.c` and `boundaries.c`.
+In the temporary build directory, save the original `hevc/hevcdec.c`
+with an extra `.in` suffix and use awk to generate the file compiled
+under its original name. This keeps FFmpeg's per-file flags and object
+order. Both reference blocks are available after edge extension and
+before the first prediction is written to scratch. Require exactly one
+include and one call site for each of the luma and chroma pairs. The
+original two passes remain the fallback.
+
+The FFmpeg build reports LGPL 2.1 or later, and so do `avc.c`, `avc-bin.c`, `hevc.c`, `residual.c`, `boundaries.c`, `paired.h` and `predict.awk`.
 The source archive includes its license and upstream notices.

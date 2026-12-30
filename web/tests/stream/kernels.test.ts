@@ -10,6 +10,7 @@ type Kernels = {
   transforms: (bits: number, seed: number) => number, loops: (bits: number, seed: number) => number, compare: (seed: number) => number,
   avc: (kind: number, seed: number) => number,
   avc_bins: (seed: number) => number,
+  paired: (bits: number, seed: number) => number,
   boundaries: (seed: number) => number,
   coefficients: (seed: number) => number,
 }
@@ -56,6 +57,10 @@ describe.skipIf(!file)('the code of decoder/ gives the same as the C code', () =
         const cases = mode === 'bi_w' ? 7 : mode === 'uni_w' ? 4 : 1
         check((m, seed) => m.motion(bits, plane === 'chroma' ? 1 : 0, kind, seed), (plane === 'chroma' ? 7680 : 1536) * cases)
       })
+    it('averages two whole HEVC references only with neutral weights and safe output', () => {
+      expect(kernels().paired).toBeTypeOf('function')
+      check((m, seed) => m.paired(bits, seed), 2048)
+    })
     it('transforms coefficients and adds them', { timeout: 60_000 }, () => check((m, seed) => m.transforms(bits, seed), 6080))
     it('filters edges and adds offsets', { timeout: 60_000 }, () => check((m, seed) => m.loops(bits, seed), 42_304))
   })

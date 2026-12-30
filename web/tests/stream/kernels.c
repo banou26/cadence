@@ -654,3 +654,104 @@ int boundaries(int seed) {
     }
     return 8192;
 }
+
+#include "../../decoder/paired.h"
+
+/* Compare whole-sample pairs with both FFmpeg calls, including the
+ * bytes between output rows. The two references may be the same. */
+EXPORT("paired")
+int paired(int bits, int seed) {
+    static const int sizes[] = { 3, 5, 6, 7, 8, 9 };
+    const int z = SIZE(bits), max = (1 << bits) - 1;
+    state = seed * 2654435761u + 1;
+    ff_hevc_dsp_init(&plain, bits);
+    memset(a, 0x5a, sizeof a), memset(b, 0x5a, sizeof b);
+    const uint8_t *src = source + STRIDE, *ref = source + 4 * STRIDE;
+    for (int i = 0; i < 2; i++) {
+        const int short_row = i ? -STRIDE : 7 * z;
+        if (average_pair(b + STRIDE, short_row, src, STRIDE, ref, STRIDE, 8, 2, bits) ||
+            average_pair(b, STRIDE, src, short_row, ref, STRIDE, 8, 2, bits) ||
+            average_pair(b, STRIDE, src, STRIDE, ref, short_row, 8, 2, bits) ||
+            average_pair(b, STRIDE, src, STRIDE, ref, STRIDE, 8, 2, i ? 9 : 12) ||
+            average_pair(b, STRIDE, src, STRIDE, ref, STRIDE, 8, i ? 65 : 0, bits) ||
+            !same(a, b, sizeof a)) return failed(13, bits, i, 0, 0, 0, 0, 0);
+        const int bad = i ? -1 : 16;
+        SliceHeader sh = { .luma_log2_weight_denom = 8, .chroma_log2_weight_denom = i ? -1 : 8 };
+        const MvField mv = { .ref_idx = { 0, 0 } };
+        if (plain_pair(&sh, &mv, -1, 1, 0, 0, 0, 0) || plain_pair(&sh, &mv, 0, 1, 0, 0, 0, 0) ||
+            plain_pair(&sh, &mv, i ? -2 : 2, 0, 0, 0, 0, 0)) return failed(14, bits, i, 0, 0, 0, 0, 0);
+        sh.luma_log2_weight_denom = 0;
+        for (int list = 0; list < 2; list++) {
+            MvField invalid = mv;
+            invalid.ref_idx[list] = bad;
+            if (plain_pair(&sh, &invalid, -1, 1, 0, 0, 0, 0)) return failed(15, bits, list, bad, 0, 0, 0, 0);
+        }
+    }
+    for (int i = 0; i < 10; i++) {
+        const int w = widths[i];
+        if ((w & 7) && (average_pair(b, STRIDE, source, STRIDE, source + STRIDE, STRIDE, w, 8, bits) ||
+                        !same(a, b, sizeof a))) return failed(12, bits, w, 0, 0, 0, 0, 0);
+    }
+    for (int n = 0; n < 2048; n++) {
+        const int i = sizes[n % 6], w = widths[i], h = 2 * between(1, 32);
+        const int c = between(-1, 1), den = between(0, 7), unit = 1 << den;
+        const int l = between(0, 15), r = between(0, 15), weighted = (n >> 1) & 1;
+        const MvField mv = { .ref_idx = { l, r }, .pred_flag = PF_BI };
+        SliceHeader sh = { .luma_log2_weight_denom = c < 0 ? den : (den + 1) & 7,
+                           .chroma_log2_weight_denom = c < 0 ? (den + 1) & 7 : den };
+        int16_t *w0 = c < 0 ? &sh.luma_weight_l0[l] : &sh.chroma_weight_l0[l][c];
+        int16_t *w1 = c < 0 ? &sh.luma_weight_l1[r] : &sh.chroma_weight_l1[r][c];
+        int16_t *o0 = c < 0 ? &sh.luma_offset_l0[l] : &sh.chroma_offset_l0[l][c];
+        int16_t *o1 = c < 0 ? &sh.luma_offset_l1[r] : &sh.chroma_offset_l1[r][c];
+        *w0 = *w1 = unit, *o0 = between(-127, 127), *o1 = -*o0;
+        if (!plain_pair(&sh, &mv, c, weighted, 0, 0, 0, 0)) return failed(8, n, bits, c, den, l, r, 0);
+        for (int k = 0; k < 4; k++)
+            if (plain_pair(&sh, &mv, c, weighted, k == 0, k == 1, k == 2, k == 3)) return failed(8, n, bits, c, den, l, r, k + 1);
+        int16_t *terms[] = { w0, w1, o0, o1 };
+        for (int k = 0; k < 4; k++) {
+            (*terms[k])++;
+            if (plain_pair(&sh, &mv, c, 1, 0, 0, 0, 0) || !plain_pair(&sh, &mv, c, 0, 0, 0, 0, 0))
+                return failed(8, n, bits, c, den, l, r, k + 5);
+            (*terms[k])--;
+        }
+        const int ds = z * (w + between(0, 13)), as = z * (w + between(0, 11)), bs = z * (w + between(0, 9));
+        const int d = z * between(1, 8);
+        uint8_t *p = source + z * between(0, 7), *q = source + sizeof(source) / 2 + z * between(0, 7);
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            sample(p + y * as, x, n % 5 ? random32() & max : (x & 1) * max, bits);
+            sample(q + y * bs, x, n % 5 ? random32() & max : (y & 1) * max, bits);
+        }
+        const uint8_t *second = n % 7 ? q : p;
+        const int stride = n % 7 ? bs : as;
+        memset(a, 0x5a, sizeof a), memset(b, 0x5a, sizeof b);
+        (c < 0 ? plain.put_hevc_qpel : plain.put_hevc_epel)[i][0][0](other, p, as, h, 0, 0, w);
+        if (weighted)
+            (c < 0 ? plain.put_hevc_qpel_bi_w : plain.put_hevc_epel_bi_w)[i][0][0](
+                a + d, ds, second, stride, other, h, den, unit, unit, 0, 0, 0, w);
+        else
+            (c < 0 ? plain.put_hevc_qpel_bi : plain.put_hevc_epel_bi)[i][0][0](a + d, ds, second, stride, other, h, 0, 0, w);
+        if (!average_pair(b + d, ds, p, as, second, stride, w, h, bits) || !same(a, b, sizeof a))
+            return failed(9, n, bits, w, h, as, stride, ds);
+        if (average_pair(b + d + ds, ds, b + d, ds, q, bs, w, h, bits) ||
+            average_pair(b + d, ds, p, as, b + d + ds, ds, w, h, bits) || !same(a, b, sizeof a))
+            return failed(10, n, bits, w, h, as, stride, ds);
+        if (bits == 10) {
+            // Force either input to take the signed path. Keep independent
+            // inputs so even a change to a reference during fallback is visible.
+            uint8_t original[sizeof source];
+            if (n & 1) sample(p, 0, 1024, bits);
+            else sample(q + (h - 1) * bs, w - 1, 1024, bits);
+            memcpy(original, source, sizeof source);
+            if (average_pair(b + d, ds, p, as, q, bs, w, h, bits) || !same(source, original, sizeof source))
+                return failed(11, n, bits, w, h, 0, 0, 0);
+            const Put put = (c < 0 ? plain.put_hevc_qpel : plain.put_hevc_epel)[i][0][0];
+            const Bi bi = (c < 0 ? plain.put_hevc_qpel_bi : plain.put_hevc_epel_bi)[i][0][0];
+            put(other, original + (p - source), as, h, 0, 0, w);
+            bi(a + d, ds, original + (q - source), bs, other, h, 0, 0, w);
+            put(other, p, as, h, 0, 0, w);
+            bi(b + d, ds, q, bs, other, h, 0, 0, w);
+            if (!same(a, b, sizeof a)) return failed(16, n, bits, w, h, as, bs, ds);
+        }
+    }
+    return 2048;
+}

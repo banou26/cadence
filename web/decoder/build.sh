@@ -30,6 +30,10 @@ flags="-O3 -flto -msimd128 -mno-bulk-memory -mno-bulk-memory-opt -fvisibility=hi
   --disable-autodetect --disable-debug --disable-shared --enable-static --enable-decoder=h264,hevc \
   --extra-cflags="$flags -D_WASI_EMULATED_SIGNAL -ffunction-sections -fdata-sections" \
   --extra-ldflags=-lwasi-emulated-signal
+# Keep FFmpeg's per-file flags and the original position in the static library.
+cp "$here/paired.h" libavcodec/hevc/
+mv libavcodec/hevc/hevcdec.c libavcodec/hevc/hevcdec.c.in
+awk -f "$here/predict.awk" libavcodec/hevc/hevcdec.c.in > libavcodec/hevc/hevcdec.c
 make -j"${JOBS:-4}" libavcodec/libavcodec.a libavutil/libavutil.a
 
 compile() { clang $flags -std=gnu17 -DHAVE_AV_CONFIG_H -I. -Wno-pointer-sign -c "$1" -o "$2"; }

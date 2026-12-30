@@ -16766,3 +16766,45 @@ and both sides of the 1.1 ms tolerance.
 This reproduces one timing error. A recorded gap starting at 2.0022
 seconds ended at 2.4062. A forced tie close to it recovered much sooner.
 A long delay delivering pictures is a separate failure.
+
+## Whole-sample HEVC prediction from two references, 30 December 2026
+
+The first reference normally passes through a 14-bit intermediate.
+When both predictions read whole samples with neutral weights in
+this plane, the two shifts and rounding give (a + b + 1) >> 1.
+Read both extended references together and use an unsigned vector
+average. Keep the original calls when the destination might overlap
+either input or a ten-bit source contains an out-of-range value.
+
+Against the alpha.30 candidate (85e73c76), the ordered decoder gave
+the same 1463 pictures as the old module and native FFmpeg 9.1 on
+43 synthetic files. The two portable modules also agreed over 204
+seeks and 456 trials with changed, missing or repeated packets.
+An earlier build placed the decoder object ahead of the static
+archive and moved the frame storage. One damaged sample changed even
+with the fast path disabled. Compile the temporary source as the
+original object to keep its position and flags. The corrected build
+reproduced the 2904733-byte module from the pinned source archive.
+
+The test compares the complete output including row padding. Use
+different luma and chroma weight denominators and check both inputs
+for invalid ten-bit words. The extended module matched 131072 pairs
+over 32 seeds at both depths. All ten deliberate changes to the
+selected divisor, source checks, dimensions or strides were caught.
+
+On M6, read six pictures at a time, rotating all six orders of three
+decoders equally and reversing the 43 files in a second pass. Each
+browser timed 984 comparisons on 41 HEVC inputs, plus 48 on AVC.
+
+| Total HEVC decode time | alpha.29 | alpha.30 candidate | Direct average |
+| --- | ---: | ---: | ---: |
+| Chromium 159 | 39.350 s | 38.073 s | 37.453 s |
+| WebKit 26.5 | 39.442 s | 38.097 s | 37.478 s |
+
+On the twelve files where at least 20% of samples qualified, time
+fell 6.20% and 6.01% relative to the alpha.30 candidate. On fourteen
+HEVC files without a qualifying block the totals changed by under
+0.1%. Some individual clips took longer. One ten-bit P-only control
+took 268 instead of 264 ms in WebKit over 24 comparisons. On the
+Ryzen AI 9 HX 370 both P-only controls also used about 2% more CPU
+time while the 41 HEVC files together used 2.13% less.

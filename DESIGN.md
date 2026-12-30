@@ -1333,6 +1333,16 @@ filter only when each weight equals its divisor and the combined offset is zero.
 For a single whole-sample reference, copy the visible block directly only when
 the two memory ranges are disjoint. Otherwise keep the original column order.
 
+After extending the reference edges, a whole-sample HEVC prediction
+from two pictures can use their rounded-up average directly. Both
+motions must land on whole samples in this plane. If weighting is
+enabled, require both weights to equal the divisor and their offsets
+to sum to zero in the same plane. Use this path only for widths in
+multiples of eight and when neither reference overlaps the output.
+Read just the selected samples. For a ten-bit block with any sample
+outside its range, overwrite the entire tentative output using the
+original signed arithmetic before handing it on.
+
 The portable decoder can drain a closed group immediately, including an open HEVC group with its
 required predecessor. A single worker can read two groups continuously
 when both are ready before the job starts, the first starts on its own

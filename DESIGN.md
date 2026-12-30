@@ -1629,6 +1629,22 @@ as well. Use only actual full rows from the recent measurements for
 this decision. Extrapolated partial rows can still guide scheduling. Both live paths still omit untextured tiles and unneeded
 second correlations.
 
+In live checks borrow the filter temporary for both sets of spectra
+and the lighting scratch for the inverse surfaces. Each piece follows
+the current output's lighting, mask and detail work and completes
+both correlations before any later output or seam reuses that space.
+The renderer retains ownership of both pictures. Keep the detail ring,
+block tables, tile records and counts separate.
+
+Start with two tiles. Allow at most one row at a time until the last
+sixteen measurements include a piece of at least fourteen tiles.
+On separate submissions allow two or three complete rows within
+both the submission target and the 12 ms queue budget. Three rows
+twice leave one row to measure for the peak choice. If an intervening
+mask reading enables packing, return to one row per piece. Price
+each piece from its own measurements. Diagnostic checks retain their
+own one-row spectra and surfaces.
+
 After the peak merge, the second live inverse needs only a maximum
 over the tile and three circular 3 by 3 neighbourhoods. Save the
 maximum of each lane's 16 values and the three rows around each

@@ -6,8 +6,8 @@ import type { Plan } from '../../src/render/host.ts'
 import type { Size } from '../../src/source/size.ts'
 import type { Image } from './drag-model.ts'
 
-import { batchOf, BLOCK_DONE, callWordsAt, DETAIL, DONE, DRAG_FIRST, estOf, gateOn, learn, MOST_OUTPUTS, nextSubmit, RESULT_WORDS, RESULTS, spanOf, unitsOf } from '../../src/gate/card.ts'
-import { CALL_PASSES, CALL_RAN, callsOf, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, gridOf, JUDGED_AT, MOST_CALLS, PEAK, R, RECORD, slotOf, sourceBand, spreadOf, standardCalls, STRIDE, TEXTURED_PIXELS, TEXTURE_AT, TILE, TILE_COLS, TILE_ROWS, TILES } from '../../src/gate/drag.ts'
+import { batchOf, BLOCK_DONE, callWordsAt, cardBytes, DETAIL, DONE, DRAG_FIRST, estOf, gateOn, gatePipes, learn, MOST_OUTPUTS, nextSubmit, RECENT, RESULT_WORDS, RESULTS, spanOf, unitsOf } from '../../src/gate/card.ts'
+import { CALL_PASSES, CALL_RAN, callsOf, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, gridOf, JUDGED_AT, MOST_CALLS, PEAK, R, RECORD, slotOf, sourceBand, spreadOf, SPECTRUM_BYTES, standardCalls, STRIDE, SURFACE_BYTES, TEXTURED_PIXELS, TEXTURE_AT, TILE, TILE_COLS, TILE_ROWS, TILES } from '../../src/gate/drag.ts'
 import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
 import { STEP } from '../../src/pace.ts'
 import { f32, H, W } from '../../src/host.ts'
@@ -342,6 +342,120 @@ const fill = (words: Uint32Array, fresh: boolean[], calls = 0, pair: [number, nu
   }
 }
 const FOUR = () => [job(5, 0), job(5, 1), job(5, 2), job(6, 3)]
+
+describe('live reversal pieces', () => {
+  const wide = 3 * GROUP
+  const measured = (ms: number, n = RECENT) => {
+    const costs = fast()
+    delete costs.drag
+    for (let i = 0; i < RECENT; i++) learn(costs, 'masks', H, 1.5)
+    for (let i = 0; i < n; i++) learn(costs, 'drag', GROUP, ms)
+    return costs
+  }
+  const live = (costs: Costs, aim = 12, band = H) => {
+    const tight = { ...room, aim, band }
+    const call = unitsOf([{ kind: 'pan', prepare: false, drag: true }], [1, 0], true, { costs, room: tight }).at(-1)!
+    const pieces = []
+    let at = { unit: 0, y0: 0 }
+    for (let i = 0; i < TILES && !at.unit; i++) {
+      const next = nextSubmit([call], at, costs, tight)
+      pieces.push(...next.pieces)
+      at = next.next
+    }
+    expect(at).toEqual({ unit: 1, y0: 0 })
+    expect(pieces.flatMap(p => Array.from({ length: p.rows }, (_, i) => p.y0 + i))).toEqual(Array.from({ length: TILES }, (_, i) => i))
+    return pieces
+  }
+  it('waits for measured rows, retains a full row for the peak choice and respects a tighter target', () => {
+    expect(live({})[0]!.rows).toBe(2)
+    expect(live(measured(1, RECENT - 1)).map(p => p.rows)).toEqual(Array(7).fill(GROUP))
+    expect(live(measured(1)).map(p => p.rows)).toEqual([wide, wide, GROUP])
+    expect(live({ ...measured(1), masks: { rows: H, ms: 0 } }).map(p => p.rows)).toEqual(Array(7).fill(GROUP))
+    expect(live(measured(1), 12, 9).every(p => p.rows <= 9)).toBe(true)
+    expect(live(measured(1), 0.5).every(p => p.rows <= 6 && p.est <= 0.5)).toBe(true)
+    const slow = measured(7)
+    expect(live(slow, 30).every(p => p.rows <= GROUP)).toBe(true)
+    for (let i = 0; i < RECENT; i++) learn(slow, 'drag', 8, 0.1)
+    expect(live(slow).every(p => p.rows <= GROUP)).toBe(true)
+  })
+  it('returns to one row per piece when an earlier mask makes packing possible mid-batch', () => {
+    const costs = measured(1)
+    const tight = { ...room, aim: 12 }
+    const call = unitsOf([{ kind: 'pan', prepare: false, drag: true }], [1, 0], true, { costs, room: tight }).at(-1)!
+    const first = nextSubmit([call], { unit: 0, y0: 0 }, costs, tight)
+    expect(first.pieces.map(p => p.rows)).toEqual([wide])
+    for (let i = 0; i < RECENT; i++) learn(costs, 'masks', H, 0)
+    const rest = nextSubmit([call], first.next, costs, tight)
+    expect(rest.pieces.map(p => [p.y0, p.rows])).toEqual([[42, 14], [56, 14], [70, 14], [84, 14]])
+    expect(rest.next).toEqual({ unit: 1, y0: 0 })
+  })
+  it.for([[STEP, 0.8, 64], [0.8, STEP, 8]] as const)('votes only on measured single rows between larger pieces, %j', async ([row, other, groups]) => {
+    const costs = measured(other)
+    for (let i = 0; i < RECENT; i++) learn(costs, 'drag', i % 3 ? wide : GROUP, i % 3 ? other : row)
+    const { c, e, words, peaks, inverse, calls, stale, made, device } = await card(costs, true, { width: 720, height: 480 })
+    const entries: Uint32Array[] = []
+    const write = device.queue.writeBuffer
+    device.queue.writeBuffer = (b, at, data, offset, size) => {
+      if (data instanceof Uint32Array && (b as GPUBuffer).size === 1024 * 256) {
+        for (let i = 0; i < size!; i += 64) if (data[i + 6] === callWordsAt(0)) entries.push(data.slice(i, i + 16))
+      }
+      write(b, at, data, offset, size)
+    }
+    fill(words, [false, false, false, false], 1, [3, 41])
+    for (let k = 0; k < 4; k++) words[k * RESULT_WORDS + DONE + 3] = 0
+    words[callWordsAt(0) + TEXTURE_AT] = TILES
+    expect((await c.batch(FOUR()))[3]!.drag).toEqual([3, 41])
+    const widths = [wide, wide, GROUP]
+    expect(peaks).toEqual(widths.map(n => n * groups))
+    expect(inverse).toEqual(widths.flatMap(n => [n * TILE / 4, n * TILE / 4]))
+    expect(entries.map(w => [w[0], w[1], w[10], w[11], w[12]])).toEqual(widths.flatMap((n, j) =>
+      [[wide * j, n, groups === 8 ? 1 : 2, 0, 0], [wide * j, n, groups === 8 ? 1 : 2, 48, 56]]))
+    expect([c.stats.pieces.drag, c.stats.encoded.drag]).toEqual([3, 3])
+    const id = (b: GPUBuffer) => (b as GPUBuffer & { id: number }).id
+    const bindings = calls.filter(line => line.startsWith('createBindGroup ') && line.includes(' 18:buffer '))
+    for (const [slot, b, bytes] of [[14, e.sides.tmp, 2 * wide * SPECTRUM_BYTES], [15, e.sides.n, wide * SURFACE_BYTES]] as const) {
+      expect(b.size).toBeGreaterThanOrEqual(bytes)
+      const bound = bindings.filter(line => line.includes(` ${slot}:buffer `))
+      expect(bound.length).toBeGreaterThan(0)
+      for (const line of bound) expect(line).toContain(` ${slot}:buffer #${id(b)} `)
+    }
+    expect(c.dragBytes).not.toHaveProperty('spectra')
+    expect(c.dragBytes).not.toHaveProperty('surfaces')
+    expect(c.dragBytes.blocks).toBe(wide * 256 * 3 * 8)
+    expect(c.bytes).toBe(cardBytes({ timestamps: true, moving: 1, readingsOnly: true }))
+    c.destroy()
+    for (const b of [e.sides.tmp, e.sides.n]) expect(calls).not.toContain(`destroy #${id(b)}`)
+    e.destroy()
+    for (const b of [e.sides.tmp, e.sides.n]) expect(calls.filter(x => x === `destroy #${id(b)}`)).toHaveLength(1)
+    expect(stale).toEqual([])
+    expect(made.every(b => b.destroyed)).toBe(true)
+  })
+  it('warms the same live stride and refuses undersized scratch before any allocation', async () => {
+    const { g, calls, made } = recorder({ timestamps: true })
+    const e = await engine(g, 'reference', units16())
+    await gatePipes(g.device, e.source, e.sides.unit16)
+    const pipelines = () => calls.filter(x => x.includes('createComputePipelineAsync ') && x.includes(' drag '))
+    const before = pipelines()
+    const c = await gateOn(g, e, { readingsOnly: true })
+    expect(pipelines()).toEqual(before)
+    expect(before.length).toBeGreaterThan(0)
+    const diagnostic = await gateOn(g, e)
+    expect(pipelines()).toEqual(before)
+    diagnostic.destroy()
+    c.destroy()
+    const n = made.length
+    for (const [key, size] of [['tmp', 2 * wide * SPECTRUM_BYTES], ['n', wide * SURFACE_BYTES]] as const) {
+      const small = g.device.createBuffer({ size: size - 16, usage: GPUBufferUsage.STORAGE })
+      const sides = { ...e.sides, [key]: small }
+      await expect(gateOn(g, { ...e, sides }, { readingsOnly: true })).rejects.toThrow('reversal scratch')
+      small.destroy()
+    }
+    const aliased = { ...e.sides, tmp: e.sides.v }
+    await expect(gateOn(g, { ...e, sides: aliased }, { readingsOnly: true })).rejects.toThrow('reversal scratch')
+    expect(made).toHaveLength(n + 2)
+    e.destroy()
+  })
+})
 
 describe('the card\'s calls on a made-up device', () => {
   it('frames 5, 5, 5, 6: the call closes at the fourth output; its pair comes back there, the others carry none', async () => {

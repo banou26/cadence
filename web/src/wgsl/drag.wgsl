@@ -3,7 +3,7 @@
 // The forward and inverse column transforms share one workgroup. The detail maps (each output's channel mean
 // less its 9 x 9 mean, ev:273-274) are made by gate.wgsl `gateDetail` into a ring of three slots.
 //
-// A call's 98 tiles go in pieces of at most GROUP tiles (src/gate/drag.ts); a tile's whole chain runs inside its piece,
+// A call's 98 tiles go in pieces of one or more rows, or partial rows. Each tile's whole chain runs inside its piece,
 // tile j of the piece in slot j of `sp` and `surf`, in this order (one dispatch each):
 //   dragTexture            readings only: mark tiles with too few pixels of B over 2 tau
 //   dragRowsAB             forward rows of A (before) and B (here) into sets 0 and 1
@@ -21,7 +21,7 @@
 // of which did not run whole; dragDecide adds the call's dragged and judged peaks.
 //
 // Bindings past fft.wgsl's (0 to 11): 12 drag (uniform, a piece's entry), 13 detail (the ring), 14 sp (two spectra
-// sets of GROUP tiles, 0 for A then C and each cross, 1 for B), 15 surf (GROUP surfaces), 16 blocks (each 32 x 32 block's tops),
+// sets, 0 for A then C and each cross, 1 for B), 15 surf (one surface per tile), 16 blocks (each 32 x 32 block's tops),
 // 17 rec (each call's tile records, drag.ts RECORD), 18 dres (the gate's results).
 
 override GROUP: u32 = 14u;
@@ -90,7 +90,8 @@ fn tileAt(t: u32) -> u32 { return (t / TCOLS) * STEP * W + (t % TCOLS) * STEP; }
 // Store two pairs of columns side by side so both directions have
 // nearby addresses. The pair containing Nyquist has a strip of its own.
 fn pairAt(s: u32, j: u32, pair: u32, y: u32) -> u32 {
-  let offset = (s * GROUP + j) * TS * PAIRS;
+  // Keep one row of slots for short pieces. A wider piece fits both sets in the temporary picture.
+  let offset = (s * max(GROUP, drag.count) + j) * TS * PAIRS;
   if (pair == PAIRS - 1u) { return offset + TS * (PAIRS - 1u) + y; }
   return offset + ((pair / 2u) * TS + y) * 2u + pair % 2u;
 }

@@ -227,6 +227,9 @@ export const unitsOf = (outputs: {
 }[], moving: Moving = [1, 0], readingsOnly = false, budget?: { costs: Costs, room: Room }): Unit[] => {
   const units: Unit[] = []
   const batch = budget && budgetOf(budget.costs, budget.room)
+  // Widen only when each pass goes alone. Keep the cost of a packed batch unchanged.
+  const recent = readingsOnly && !batch?.grouped && budget?.costs.drag
+  const most = recent && recent.told?.length === RECENT && recent.rows >= GROUP ? LIVE_GROUP : GROUP
   const limit = Math.min(outputs.length, batch?.limit ?? Infinity)
   for (let output = 0; output < limit; output++) {
     const o = outputs[output]!, start = units.length
@@ -244,7 +247,7 @@ export const unitsOf = (outputs: {
     }
     if (windowsOf(o.passes)) for (const kind of readingsOnly ? PATCHES : WINDOWS) units.push({ kind, output, rows: H, job: false })
     if (o.detail) units.push({ kind: 'detail', output, rows: DETAIL_ROWS, job: false })
-    if (o.drag) units.push({ kind: 'drag', output, rows: TILES, job: false, most: GROUP, first: DRAG_FIRST })
+    if (o.drag) units.push({ kind: 'drag', output, rows: TILES, job: false, most, first: DRAG_FIRST })
     if (batch && !batch.take(units, start, output)) {
       if (output) units.length = start
       break
@@ -254,6 +257,8 @@ export const unitsOf = (outputs: {
 }
 /** The tiles of a `dragged` call's first piece while its cost is unmeasured (a tile's chain is about 20 dispatches). */
 export const DRAG_FIRST = 2
+// Three rows twice leave one full row of measured work for the peak choice.
+const LIVE_GROUP = 3 * GROUP
 
 /** The median of readings (the upper one of an even count). */
 const typicalOf = (ms: number[]) => {
@@ -286,11 +291,17 @@ const perRow = (costs: Costs, u: Unit, grouped?: boolean) => {
  * `band` rows at most. By rows, not rows of work (`pricedAt`): where the idle rows of a workgroup cost as much as the
  * others, a band may take up to 15 rows more than its estimate counts, 8% of a band of 200 rows. */
 export const spanOf = (u: Unit, y0: number, costs: Costs, aim: number, band = H) =>
-  spanAt(u, y0, u.rows === 1 ? undefined : perRow(costs, u)?.most, aim, band)
-const spanAt = (u: Unit, y0: number, per: number | undefined, aim: number, band = H) => {
+  spanAt(u, y0, u.rows === 1 ? undefined : perRow(costs, u)?.most, aim, band, packs(costs))
+const spanAt = (u: Unit, y0: number, per: number | undefined, aim: number, band = H, grouped = false) => {
   if (u.rows === 1) return 1
   const tracks = u.moving ? Math.max(1, u.moving[0] + u.moving[1]) : 1
-  return Math.min(u.rows - y0, band, u.most ?? Infinity, per ? Math.max(1, Math.floor(aim / per)) : Math.max(1, Math.floor((u.first ?? FIRST) / tracks)))
+  const rows = Math.min(u.rows - y0, band, u.most ?? Infinity, per ? Math.max(1, Math.floor(aim / per)) : Math.max(1, Math.floor((u.first ?? FIRST) / tracks)))
+  // A mask read can enable packing after the batch was planned.
+  if (rows > GROUP && u.kind === 'drag' && per) {
+    if (grouped) return GROUP
+    return GROUP * Math.max(1, Math.floor(Math.min(rows, SERIES_MS / per) / GROUP))
+  }
+  return rows
 }
 /** A unit's `rows` at their typical reading, and at most: a unit cut in pieces by what the card holds (`most`, a call's
  * tiles) stalls in one piece, as `packOf` prices a submit's pieces (the review of step 7, 2: every piece of a call priced
@@ -355,8 +366,8 @@ export const packsOf = (c: NonNullable<Costs[string]>, before = false) => {
 // Only full rows of tiles may establish that the dense pass takes at
 // most two clock steps. An upper median needs a strict majority.
 const cheapReversal = (c: Costs[string]) => {
-  if (c?.rows !== GROUP) return false
-  if (!c.told) return typicalOf(c.seen ?? [c.ms]) <= 2 * STEP
+  if (!c) return false
+  if (!c.told) return c.rows === GROUP && typicalOf(c.seen ?? [c.ms]) <= 2 * STEP
   let balance = 0
   for (const [rows, ms] of c.told) if (rows === GROUP) balance += ms <= 2 * STEP ? 1 : -1
   return balance > 0
@@ -378,7 +389,7 @@ export const nextSubmit = (units: Unit[], at: At, costs: Costs, room: Room) => {
       per = perRow(costs, u, together)
       priced = unit
     }
-    const rows = spanAt(u, y0, per?.most, room.aim, room.band), est = estimate(u, rows, per)
+    const rows = spanAt(u, y0, per?.most, room.aim, room.band, together), est = estimate(u, rows, per)
     held += u.kind === 'seam' ? rows : 1
     if (pieces.length && (pack.with(est) > room.aim || jobs + (u.job ? 1 : 0) > room.slots || held > room.cap)) break
     pieces.push({ unit, y0, rows, est: est.most })
@@ -435,7 +446,7 @@ const budgetOf = (costs: Costs, room: Room) => {
     if (proofs) for (const h of proofs) holds.add(h)
     return true
   }
-  return { take, limit: grouped ? MOST_OUTPUTS : room.lone ?? LONE_OUTPUTS }
+  return { take, grouped, limit: grouped ? MOST_OUTPUTS : room.lone ?? LONE_OUTPUTS }
 }
 
 /** How many of the outputs (their units in order) one batch takes: as many whole outputs as one submit holds by the
@@ -573,8 +584,9 @@ const NONE = 0xffffffff
  * `dragged` call takes and where it closes follow from it. Plans and shots stay immutable across batches. */
 export type Job = { plan: Plan, tau: number, base?: number, shot: Shot, k?: number }
 
-const dragSizes = (spread = 1) => ({
-  ring: (2 * spread + 1) * W * DETAIL_ROWS * 4, spectra: 2 * GROUP * SPECTRUM_BYTES, surfaces: GROUP * SURFACE_BYTES, blocks: GROUP * 256 * 3 * 8,
+const dragSizes = (spread = 1, live = false) => ({
+  ring: (2 * spread + 1) * W * DETAIL_ROWS * 4, blocks: (live ? LIVE_GROUP : GROUP) * 256 * 3 * 8,
+  spectra: live ? 0 : 2 * GROUP * SPECTRUM_BYTES, surfaces: live ? 0 : GROUP * SURFACE_BYTES,
   records: MOST_CALLS * TILES * RECORD * 4,
   tables: twiddles(TILE).byteLength + hann(TILE).byteLength, uniforms: 32,
 })
@@ -593,7 +605,7 @@ export const cardBytes = (o: { timestamps: boolean, moving: number, readingsOnly
   const timestamps = o.timestamps ? 16 * PIECES + (o.readingsOnly ? STAMP_BYTES * STAMP_SLOTS : 0) : 0
   return 2 * W * H * 4 + resultsSize(o.seam) + (o.seam ? bandsSize : 0) + ENTRIES_MOST * ENTRY + timestamps
     + (o.readingsOnly ? finalBytes(o.timestamps, o.seam) : 0)
-    + wordsOf(Math.max(1, o.moving)) * 4 + (o.proof ? sum(proofSizes(o.proof.tab, o.proof.others)) : 0) + (o.drags === false ? 0 : sum(dragSizes(o.spread)))
+    + wordsOf(Math.max(1, o.moving)) * 4 + (o.proof ? sum(proofSizes(o.proof.tab, o.proof.others)) : 0) + (o.drags === false ? 0 : sum(dragSizes(o.spread, o.readingsOnly)))
 }
 
 /** The gate's passes on one engine (its device, its store and source). `costs` the caller keeps across attempts;
@@ -635,6 +647,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   const drags = opt.drags !== false, spread = opt.spread ?? 1
   const planned = opt.readingsOnly && opt.primaryCalls ? new Set([...opt.primaryCalls, ...opt.standardCalls ?? []]) : undefined
   const needsDetail = (k: number) => drags && (!planned || planned.has(k) || planned.has(k + spread) || planned.has(k + 2 * spread))
+  if (drags && opt.readingsOnly && (e.sides.tmp === e.sides.v || e.sides.tmp.size < 2 * LIVE_GROUP * SPECTRUM_BYTES ||
+    e.sides.n.size < LIVE_GROUP * SURFACE_BYTES)) throw new Error('gate: insufficient reversal scratch')
   // The seams find theirs made.
   const { passes: { layout, pipes, detailPipe, diagonal }, holds: hp, drags: dp } = await gatePipes(device, e.source, e.sides.unit16, opt.seam, drags)
   opt.beforeAllocate?.()
@@ -662,7 +676,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   const mask = device.createBuffer({ size: W * H * 4, usage })
   // The gate already binds eight storage buffers. Place the detail ring
   // after the dilation and row sums so a mask pass can write both.
-  const sizes = drags ? dragSizes(spread) : undefined
+  const sizes = drags ? dragSizes(spread, opt.readingsOnly) : undefined
   const sums = device.createBuffer({ size: W * H * 4 + (sizes?.ring ?? 0), usage })
   const results = device.createBuffer({ size: resultsSize(opt.seam !== undefined), usage })
   const bands = opt.seam && device.createBuffer({ size: bandsSize, usage })
@@ -679,9 +693,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     query?.destroy()
     throw err
   }) : undefined
-  // (step 7) `dragged`'s other buffers: GROUP tiles' two
-  // spectra sets and surfaces, each 32 x 32 block's tops, the tile records of MOST_CALLS calls, fft.wgsl's tables at
-  // TILE points and the shared batch uniform
+  // A live reversal follows the whole output and all its lighting and detail passes.
+  // Each piece finishes both inverses before the next piece, output or seam can reuse tmp and n.
+  // Only diagnostic calls own their spectra and surfaces.
   const dragBuffers = sizes
     ? (() => {
         const size = sizes
@@ -696,8 +710,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         batch.setFloat32(20, 0, true)
         batch.setFloat32(24, 1 / (TILE * TILE), true)
         return {
-          spectra: device.createBuffer({ size: size.spectra, usage }),
-          surfaces: device.createBuffer({ size: size.surfaces, usage }),
+          ...(size.spectra && {
+            spectra: device.createBuffer({ size: size.spectra, usage }),
+            surfaces: device.createBuffer({ size: size.surfaces, usage }),
+          }),
           blocks: device.createBuffer({ size: size.blocks, usage }),
           records: device.createBuffer({ size: size.records, usage }),
           tw: table(twiddles(TILE)), hann: table(hann(TILE)),
@@ -1159,7 +1175,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           if (fft) {
             r[0] = b.batch
             r[3] = b.tw
-            r[14] = b.spectra
+            r[14] = b.spectra ?? e.sides.tmp
           }
           if (name === 'dragRowsAB' || name === 'dragRowsC') {
             r[6] = b.hann
@@ -1167,7 +1183,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           }
           r[12] = { buffer: params, offset: d * ENTRY, size: DRAG_BYTES }
           if (name === 'dragTexture' || name === 'dragRowsAB' || name === 'dragRowsC' || name === 'dragSpan') r[13] = { buffer: sums, offset: W * H * 4 }
-          if (name === 'dragInverse' || name === 'dragTops' || name === 'dragSpan' || name === 'dragDecide') r[15] = b.surfaces
+          if (name === 'dragInverse' || name === 'dragTops' || name === 'dragSpan' || name === 'dragDecide') r[15] = b.surfaces ?? e.sides.n
           if (name === 'dragInverse' || name === 'dragTops' || name === 'dragMerge' || name === 'dragSpan' || name === 'dragDecide') r[16] = b.blocks
           r[17] = b.records
           r[18] = results

@@ -17298,3 +17298,32 @@ The independent scalar model agreed on 874 motion cases and 1719
 trails at both alignments in Node, Chromium and Firefox. The full
 reference replay also passed. These are isolated CPU measurements,
 excluding playback.
+
+## Reversals in the renderer's working pictures, 30 December 2026
+
+After an output's lighting and detail passes, the temporary filter
+picture and lighting field are no longer read. Keep reversal spectra
+in the first and inverse surfaces in the second until the next
+output. The two dedicated allocations used 7454720 and 3670016 bytes.
+Two extra rows of block records cost 172032 bytes, a net saving of
+10952704 bytes per live card. The first measurement still uses two
+tiles. Use at most 42 tiles at once only for a measured pass going
+on its own. Keep one row per piece when packing. A synthetic change
+of mask timings midway through a batch made the first version still
+plan 42 and 14 instead of four rows of 14. Check the current packing
+decision every time.
+
+On Radeon 890M in Chrome 158, compare the 42-tile trial against
+ebfd3152 before the additional check for changes of packing within
+a batch. In 48 interleaved trials with 11 synthetic outputs and four
+reversals each, reversal GPU time fell from 22.312 to 20.789 ms on
+average, 6.83% less. Whole gate time fell from 86.040 to 85.238 ms.
+Reusing scratch without widening was slower on those reversals.
+Widening packed submissions too caused four extra overruns in a
+synthetic M6 queue replay. Keep that schedule unchanged.
+
+On three 1080p AVC clips, 790272 tile words and 848 output
+timestamps agreed. The 12 paired uninstrumented runs took 155.856 s
+and 154.326 s respectively. The trial won seven pairs but the sign
+depended on which ran first. The laptop was heavily loaded, so use
+the allocation and GPU evidence independently of that timing.

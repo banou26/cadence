@@ -1,3 +1,4 @@
+import type { Feed, FrameReader } from '../../src/source/decode.ts'
 import type { Clock, Output } from '../../src/stream/messages.ts'
 import type { GateAsk } from '../../src/analyse/shadow.ts'
 
@@ -9,7 +10,7 @@ import { MAX_BYTES } from '../../src/stream/window.ts'
 const mock = vi.hoisted(() => ({
   packet: new Uint8Array(1),
   cut: 48, extraCuts: [] as number[], keys: [] as number[],
-  scouted: 0,
+  hevc: [] as number[], scouted: 0,
   thirdScout: undefined as Promise<void> | undefined,
   moving: false,
   onPicture: undefined as ((n: number) => void) | undefined,
@@ -18,12 +19,38 @@ const mock = vi.hoisted(() => ({
 
 vi.mock('../../src/stream/mp4.ts', () => ({
   videoTrack: () => ({
-    config: { codec: 'avc1.640028', codedWidth: 8, codedHeight: 8, hardwareAcceleration: 'prefer-software' },
+    config: { codec: mock.hevc.length ? 'hev1.1.6.L90.90' : 'avc1.640028', codedWidth: 8, codedHeight: 8, hardwareAcceleration: 'prefer-software' },
     timescale: 90000,
   }),
-  videoSamples: (_: unknown, data: ArrayBuffer) => [...new Uint16Array(data)].map(n => ({
-    time: n / 24, key: mock.keys.length ? mock.keys.includes(n) : n === 0 || n === 140 || (n === 180 && mock.packet.length > 1), data: mock.packet,
-  })),
+  videoSamples: (_: unknown, data: ArrayBuffer) => [...new Uint16Array(data)].map(i => {
+    const n = mock.hevc[i - 350] ?? i
+    return {
+      time: n / 24, key: mock.keys.length ? mock.keys.includes(n) : n === 0 || n === 140 || (n === 180 && mock.packet.length > 1),
+      open: n === mock.hevc[0], data: mock.hevc.length ? mock.packet.subarray(n, mock.packet.length - 720 + n) : mock.packet,
+    }
+  }),
+}))
+vi.mock('../../src/stream/decoder.ts', () => ({
+  decoderFrom: async () => ({}),
+  packetReaders: () => (feed: Feed): FrameReader => {
+    const order = new Uint32Array(feed.units.length)
+    feed.units.forEach((u, i) => { order[u.n] = i })
+    return {
+      close() {}, untilClosed: p => p,
+      range: async (first, last, take) => {
+        if (first < feed.units[0]!.n) throw new Error('Missing previous key.')
+        for (let n = first; n <= last; n++) {
+          const sample = await feed.data(order[n]!) as Uint8Array
+          // The byte offset identifies the picture without allocating a full packet budget.
+          const bytes = new Uint8Array(96)
+          bytes[0] = sample.byteOffset
+          bytes[1] = sample.byteOffset >>> 8
+          await take(n, bytes, [0, 0, 0], { native: true, format: 'I420', matrix: 'bt709' })
+        }
+        return { verdict: 'frames', rejected: [], failed: [], flushed: [], passes: 1 }
+      },
+    }
+  },
 }))
 vi.mock('../../src/device.ts', async original => ({
   ...await original<typeof import('../../src/device.ts')>(),
@@ -158,7 +185,7 @@ const open = (stall?: 'copy' | 'second copy' | 'queue' | 'first batch' | 'second
     pending.resolve()
     await nextTurn()
   }
-  handle({ type: 'start', init: new ArrayBuffer(0), pts: 0, from: 0 })
+  handle({ type: 'start', init: new ArrayBuffer(0), pts: 0, from: 0, decoderUrl: mock.hevc.length ? '/decoder.wasm' : undefined })
   clock()
   append(0, packets)
   const rate = (pictureRate: 36 | 48) => handle({ type: 'picture-rate', pictureRate })
@@ -174,6 +201,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   mock.packet = new Uint8Array(1)
   mock.cut = 48
+  mock.hevc = []
   mock.scouted = 0
   mock.thirdScout = undefined
   mock.moving = false
@@ -673,5 +701,51 @@ it('keeps the measured rate on replay of an unfinished pan, then accepts the new
       [0, false, 36], [1, false, 36], [2, false, 36], [3, true, 36], [undefined, undefined, 48],
     ])
     expect(mock.scouted).toBe(5)
+  } finally { await run.close() }
+})
+
+it.for(['both keys', 'evicted', 'one picture', 'interrupted', 'cut', 'gone'])('replays from a retained HEVC key (%s)', async action => {
+  mock.hevc = action === 'one picture' ? [365, ...Array.from({ length: 15 }, (_, i) => 350 + i)] : [352, 350, 351, 355, 353, 354]
+  mock.keys = [0, mock.hevc[0]!, 366]
+  mock.cut = action === 'cut' ? 390 : -1
+  mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 367) + 720)
+  const seen: number[] = []
+  mock.onPicture = n => { seen.push(n) }
+  const run = open(undefined, 0)
+  try {
+    run.clock({ pieces: true })
+    run.append(0, 367)
+    await nextTurn()
+    expect(seen).toEqual(Array.from({ length: 366 }, (_, i) => i))
+    expect(run.shots().map(row => row.slice(0, 2))).toEqual([[0, 119], [120, 239]])
+    run.clock({ pieces: true, background: true })
+    const more = action === 'gone' ? 351 : action === 'both keys' ? 0 : 70
+    if (more) run.append(367, more)
+    if (action !== 'interrupted') run.end()
+    run.clock({ pieces: true, ended: true, time: (367 + more) / 24 })
+    await nextTurn()
+    expect({ ...mock.live }).toEqual(released)
+    seen.length = 0
+    run.clock({ pieces: true })
+    await nextTurn()
+    if (action === 'interrupted') {
+      expect(seen).toEqual(Array.from({ length: 14 }, (_, i) => 352 + i))
+      expect(run.shots()).toHaveLength(2)
+      run.clock({ pieces: true, ended: true })
+      await nextTurn()
+      seen.length = 0
+      run.end()
+      run.clock({ pieces: true })
+      await nextTurn()
+    }
+    const first = action === 'gone' ? 366 : action === 'both keys' ? 0 : mock.hevc[0]!
+    expect(seen).toEqual(Array.from({ length: 367 + more - first }, (_, i) => first + i))
+    if (action !== 'both keys') {
+      expect(run.shots()[2]).toEqual([first, action === 'cut' ? 389 : 366 + more, 'partial shot'])
+      expect(run.parent(2)).toBe(action === 'gone' ? undefined : 0)
+      if (action !== 'gone') expect(run.sections()[2]).toEqual([2, true, undefined])
+      if (action === 'cut') expect(run.shots()[3]).toEqual([390, 436, 'still'])
+    }
+    expect({ ...mock.live }).toEqual(released)
   } finally { await run.close() }
 })

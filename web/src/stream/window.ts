@@ -109,7 +109,7 @@ export const append = (s: Window, samples: Sample[], end = false) => {
     s.bytes += sample.data.byteLength
     s.pending.push(sample)
     if (s.pending.length > MAX_GROUP) throw new Error('No usable random access point in twenty seconds.')
-    while (s.groups.length && (s.bytes > MAX_BYTES || s.next + s.pending.length - s.groups[0]!.first > KEEP)) {
+    while (s.groups.length && (s.bytes > MAX_BYTES || s.next + s.pending.length - s.groups[0]!.samples[0]!.n > KEEP)) {
       s.bytes -= s.groups.shift()!.bytes
     }
     if (s.bytes > MAX_BYTES) throw new Error('A single decode group exceeds the compressed video budget.')
@@ -117,6 +117,13 @@ export const append = (s: Window, samples: Sample[], end = false) => {
   if (end) {
     finish(s)
     s.complete = true
+  }
+  const head = s.groups[0]
+  if (head && head.samples[0]!.n > head.first) {
+    // Only the leading pictures needed the evicted key. Replace the group
+    // so queued jobs cannot supply them. Packed bytes can share a buffer.
+    const first = head.samples[0]!.n
+    s.groups[0] = { ...head, first, times: head.times.slice(first - head.first), samples: head.samples.filter(p => p.n >= first) }
   }
 }
 

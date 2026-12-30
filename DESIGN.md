@@ -1533,7 +1533,11 @@ Within a group, read adjacent presentation times together. At a boundary,
 look up the next picture in the current window. Keep a decoder feed's
 private list of packet references in decode order, including any required
 predecessor. Add lookahead only to this list. Later group eviction must
-leave a feed already in use intact.
+leave a feed already in use intact. If the first retained HEVC group
+loses its predecessor, remove its leading pictures and keep the rest
+from its key with the original frame numbers. Replace the group so
+a prepared job with the old origin cannot be claimed. Count its full
+compressed bytes until eviction because packets can share storage.
 
 WebCodecs still needs 48 packets of lookahead. After a verified AVC IDR the
 worker can borrow real packets from the unfinished group for this purpose. Borrowing a packet never

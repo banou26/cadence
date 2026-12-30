@@ -880,3 +880,53 @@ describe('the rolling stream', () => {
     expect(() => append(windowOf(track, 0), group(0, 481))).toThrow(/access point/)
   })
 })
+
+it('preserves the trailing pictures and numbering of an open HEVC group when its predecessor leaves', async () => {
+  const s = windowOf({ ...track, config: { codec: 'hev1.1.6.L90.90' } }, 0)
+  const packet = new Uint8Array(Math.floor(MAX_BYTES / 13))
+  const data = [0, 1, 2, 3, 6, 4, 5, 9, 7, 8, 10, 11, 12].map(n => ({
+    ...sample(n, n === 0 || n === 6 || n === 12), open: n === 6, data: packet,
+  }))
+  append(s, data)
+  const previous = feedOf(s, 4, 11)!
+  expect(previous.base).toBe(0)
+  expect(previous.feed.units.map(x => x.n)).toEqual([0, 1, 2, 3, 6, 4, 5, 9, 7, 8, 10, 11])
+  append(s, [{ ...sample(13), data: packet }])
+  expect(s.groups[0]!.first).toBe(6)
+  expect(s.groups[0]!.last).toBe(11)
+  expect(s.groups[0]!.times).toEqual(group(6, 6).map(x => x.time))
+  expect(feedOf(s, 4, 11)).toBeUndefined()
+  const retained = feedOf(s, 6, 11)!
+  expect(retained.base).toBe(6)
+  expect(retained.feed.units.map(x => x.n)).toEqual([0, 3, 1, 2, 4, 5])
+  expect(previous.feed.units.map(x => x.n)).toEqual([0, 1, 2, 3, 6, 4, 5, 9, 7, 8, 10, 11])
+  expect(await previous.feed.data(4)).toBe(packet)
+  expect(s.next).toBe(12)
+})
+
+it('waits for an open HEVC group to close if the preceding key has already left', () => {
+  const s = windowOf({ ...track, config: { codec: 'hev1.1.6.L90.90' } }, 0)
+  const packet = new Uint8Array(Math.floor(MAX_BYTES / 8))
+  append(s, [0, 1, 2, 3, 6, 4, 5, 9, 7, 8].map(n => ({
+    ...sample(n, n === 0 || n === 6), open: n === 6, data: packet,
+  })))
+  expect(s.groups).toEqual([])
+  expect(feedOf(s, 6, 9)).toBeUndefined()
+  expect(s.next).toBe(4)
+  append(s, [], true)
+  expect(feedOf(s, 6, 9)!.feed.units.map(u => u.n)).toEqual([0, 3, 1, 2])
+  expect(s.next).toBe(10)
+  expect(s.bytes).toBe(6 * packet.length)
+})
+
+it.for([0, 2160, 2161, 2164, 2165])('retains the same HEVC key across the time limit when split at %i', split => {
+  const s = windowOf({ ...track, config: { codec: 'hev1.1.6.L90.90' } }, 0)
+  const packets = Array.from({ length: 2165 }, (_, i) => {
+    const n = [6, 4, 5, 9, 7, 8][i - 4] ?? i
+    return { ...sample(n, n === 0 || n === 6 || n >= 12 && (n - 12) % 96 === 0), open: n === 6 }
+  })
+  append(s, packets.slice(0, split))
+  append(s, packets.slice(split), true)
+  expect(s.groups[0]!.first).toBe(6)
+  expect(timeAt(s, 6)).toBe(sample(6).time)
+})

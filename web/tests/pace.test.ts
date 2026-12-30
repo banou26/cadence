@@ -285,6 +285,19 @@ describe('the same work whole or in pieces, whichever the card finishes sooner',
     }
   })
 
+  it('marks a fixed layout only after collecting both sets of readings', () => {
+    const next = fasterOf(true, 1)
+    const first = next(), second = next(), late = next()
+    expect(first.took(2)).toBe(false)
+    expect(next().settled).toBeFalsy()
+    expect(second.took(1)).toBe(true)
+    expect(late.took(0.01)).toBe(false)
+    expect(next().settled).toBe(true)
+    expect(next().pieces).toBe(true)
+    expect(next().took(3)).toBe(false)
+    expect(fasterOf(false)().settled).toBe(true)
+  })
+
   it('says once that the question is settled, at the reading that settles it', () => {
     const next = fasterOf(true)
     const settled = Array.from({ length: 40 }, () => { const way = next(); return way.took(way.pieces ? 1 : 2) })

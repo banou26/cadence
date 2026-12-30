@@ -109,6 +109,7 @@ export const PACK_UNIT = 1
  * ends packing for the shot. */
 export const packerOf = (aim = ALIGN_AIM, unit = PACK_UNIT) => {
   const lone: number[] = []
+  let middle: number | undefined
   let samples = 0, slow = 0, grown = 0, off = false
   const alone = () => samples >= 3 && slow >= 2 && 4 * slow >= samples
   const packs = () => !off && samples >= 3 && !alone()
@@ -125,14 +126,18 @@ export const packerOf = (aim = ALIGN_AIM, unit = PACK_UNIT) => {
     room: (quarter = 0) => {
       if (!packs()) return 0
       if (grown === aim) return aim
-      const sorted = [...lone].sort((x, y) => x - y)
-      const first = Math.max(STEP, sorted[Math.floor(sorted.length / 2)]!, quarter <= unit ? quarter : 0)
+      middle ??= [...lone].sort((x, y) => x - y)[Math.floor(lone.length / 2)]!
+      const first = Math.max(STEP, middle, quarter <= unit ? quarter : 0)
       return Math.min(aim, Math.max(grown, 2 * first))
     },
     /** a submit of `n` units estimated at `sum` ms took `ms` (`loneSums`: one quarter of a job's sums, alone) */
     seen: (n: number, ms: number, loneSums: boolean, sum = ms) => {
       // Keep the latest 64 for the median and count every reading for the slow card rule.
-      if (n === 1 && loneSums) { lone[samples++ % 64] = ms; if (ms > unit) slow++ }
+      if (n === 1 && loneSums) {
+        lone[samples++ % 64] = ms
+        middle = undefined
+        if (ms > unit) slow++
+      }
       if (n > 1 && ms <= 1.5 * sum + 1) grown = Math.min(aim, Math.max(grown, 2 * sum))
       if (ms > 2 * aim) off = true
     },
@@ -145,8 +150,13 @@ export const packOf = (cost: (u: number) => number, u0: number, count: number, r
   // (wire3, the review of 7af19b1, B6) a unit estimated over PACK_UNIT ms goes alone: one lone quarter of 7 ms on the
   // integrated GPU (a chunk measured afresh in each call) let about five of them be packed to 40 ms estimated, which
   // that card runs many times over (150 to 251 ms measured); the 5090's units are well under 1 ms
-  if (cost(u0) > unit) return { n, sum }
-  while (u0 + n < count && Number.isFinite(sum) && cost(u0 + n) <= unit && sum + cost(u0 + n) <= room) sum += cost(u0 + n++)
+  if (sum > unit) return { n, sum }
+  while (u0 + n < count && Number.isFinite(sum)) {
+    const next = cost(u0 + n)
+    if (!(next <= unit && sum + next <= room)) break
+    sum += next
+    n++
+  }
   return { n, sum }
 }
 
@@ -181,20 +191,31 @@ type Sent = { n: number, sum: number }
  * without an estimate. A price learnt on packs over few points is too low for the next ones, which can hold a hundred
  * times as many: whatever the prices, the estimates themselves stay within `most` together. */
 export const flightOf = (most = 4 * SERIES_MS) => {
-  const least = { unit: 1, pack: 0 }, price = { unit: 1, pack: Infinity }
-  const kindOf = (x: Sent) => x.n > 1 ? 'pack' : 'unit'
-  const msOf = (x: Sent) => price[kindOf(x)] * x.sum
+  let unitPrice = 1, packPrice = Infinity
+  const msOf = (x: Sent) => (x.n > 1 ? packPrice : unitPrice) * x.sum
   return {
     /** Whether `next` may follow the ones of `sent` without a wait. */
     fits: (sent: Sent[], next: Sent) => {
-      const total = (of: (x: Sent) => number) => sent.reduce((sum, x) => sum + of(x), of(next))
-      return sent.length < SERIES && total(msOf) <= SERIES_MS && total((x) => x.sum) <= most
+      if (sent.length >= SERIES) return false
+      // Add next first in both totals. Rounding at a limit can change the wait.
+      let ms = msOf(next), sum = next.sum
+      for (const x of sent) {
+        ms += msOf(x)
+        sum += x.sum
+      }
+      return ms <= SERIES_MS && sum <= most
     },
     landed: (sent: Sent[], ms: number[]) => {
-      for (const kind of ['unit', 'pack'] as const) {
-        const seen = sent.flatMap((x, i) => kindOf(x) === kind && x.sum < Infinity ? [(ms[i]! + STEP) / x.sum] : [])
-        if (seen.length) price[kind] = Math.max(least[kind], price[kind] < Infinity ? price[kind] / 2 : 0, ...seen)
+      let unit: number | undefined, pack: number | undefined
+      for (let i = 0; i < sent.length; i++) {
+        const { n, sum } = sent[i]!
+        if (!(sum < Infinity)) continue
+        const price = (ms[i]! + STEP) / sum
+        if (n > 1) pack = Math.max(pack ?? 0, price)
+        else unit = Math.max(unit ?? 1, price)
       }
+      if (unit !== undefined) unitPrice = Math.max(unit, unitPrice < Infinity ? unitPrice / 2 : 0)
+      if (pack !== undefined) packPrice = Math.max(pack, packPrice < Infinity ? packPrice / 2 : 0)
     },
   }
 }
@@ -543,10 +564,11 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
             // The jobs of a chunk can cost very differently. Measure each one before a series crosses them.
             const step = iterationAt(units[at]!), piece = partAt(units[at]!)
             if (series.length && step === 0 && (piece < 0 || piece % 4 === 0)) break
-            queued += costAt(at)
+            const price = at === u0 ? sum : costAt(at)
+            queued += price
             if (queued > SERIES_MS) break
             const end = upTo(at + 1)
-            series.push({ units: units.slice(at, end), n: 1, sum: costAt(at) })
+            series.push({ units: units.slice(at, end), n: 1, sum: price })
             at = end
           }
         }
@@ -583,11 +605,12 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         // Timing a series does not prove what a single quarter costs from idle.
         else packer.seen(1, ms, series.length === 1 && kind(series[0]!.units[0]!) === 'sums')
         series.forEach(({ units, n, sum }, i) => {
-          // Up to one piece, both ways do the same work at once.
-          const { all, largest } = loadOf(units)
-          // At half resolution a lone quarter is one 32-group dispatch in
-          // both layouts. Its full measurement survives the choice of layout.
-          if (largest > piece && tried[i]!.took(each[i]! / all) && piece < 32) est.quarter = undefined
+          const way = tried[i]!
+          if (!way.settled) {
+            const { all, largest } = loadOf(units)
+            // A half-resolution quarter uses 32 workgroups in both layouts.
+            if (largest > piece && way.took(each[i]! / all) && piece < 32) est.quarter = undefined
+          }
           const chunk = chunkAt(units[0]!)
           if (n === 1) return learn(kind(units[0]!), chunk, Math.max(STEP, each[i]!))
           packer.seen(n, each[i]!, false, sum)

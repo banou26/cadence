@@ -284,6 +284,41 @@ describe('the alignments on a recording card', () => {
     else expect(told).toBe(0)
   })
 
+  it('leaves the number of packs sharing a wait to the diagnostic flight policy', async () => {
+    const r = recorder({ timestamps: true, rate: () => 100 })
+    const times = always(false, alignmentTimes(0.25))
+    times.levels.set(1920, { prep: 0.125, step: 0.125, quarter: 0.125 })
+    times.packer.room = () => 0.25
+    times.flight.fits = () => true
+    const al = await alignOn(r.g, undefined, times)
+    const map = storage(r.g.device, 32400 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 240, factor: 8, cells: 32400 }
+    try {
+      await al.align({ w: 1920, h: 1080, a: map, b: map }, [job], 'translation', 0.02, 9)
+      expect(waitsOf(r.calls)).toEqual([23])
+    } finally { al.destroy(); map.destroy() }
+  })
+
+  it('stops pricing the layout once settled while continuing to time and pace every submit', async () => {
+    const r = recorder({ timestamps: true, rate: (name) => name === 'measure sums' ? 4000 : 100 })
+    selectedPoints(r, 131071)
+    const times = alignmentTimes()
+    let told = 0, paced = 0
+    times.ways.set(1920, () => ({ pieces: false, settled: true, took: () => { told++; return false } }))
+    const al = await alignOn(r.g, () => { paced++; return undefined }, times)
+    const map = storage(r.g.device, 32400 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 240, factor: 8, cells: 32400 }
+    await al.align({ w: 1920, h: 1080, a: map, b: map }, [job, job], 'translation', 0.02, 6)
+    expect(al.stats.steps).toBe(6)
+    expect(al.stats.timed).toBeGreaterThan(1)
+    expect(al.stats.timed).toBe(al.stats.submits)
+    expect(al.stats.paced).toBe(al.stats.submits)
+    expect(paced).toBeGreaterThanOrEqual(al.stats.submits)
+    expect(told).toBe(0)
+    al.destroy()
+    map.destroy()
+  })
+
   it('tells a way what one workgroup with points took, whatever a submit holds', async () => {
     const told: number[] = []
     const run = async (rate: (group: number) => number, points: number, calls: number[]) => {

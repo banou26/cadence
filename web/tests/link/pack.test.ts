@@ -5,6 +5,38 @@ import { STEP } from '../../src/pace.ts'
 
 describe('the submits that share a wait', () => {
   const unit = (sum: number) => ({ n: 1, sum }), pack = (sum: number) => ({ n: 3, sum })
+  it('prices each candidate once, including the first one refused', () => {
+    const reads: number[] = []
+    const cost = (i: number) => { reads.push(i); return [9, 0.25, 0.5, 0.5, 0.1][i]! }
+    expect(packOf(cost, 1, 5, 1)).toEqual({ n: 2, sum: 0.75 })
+    expect(reads.splice(0)).toEqual([1, 2, 3])
+    expect(packOf(cost, 0, 5, 10)).toEqual({ n: 1, sum: 9 })
+    expect(reads).toEqual([0])
+    expect(packOf((i) => i ? NaN : 0.5, 0, 2, 1)).toEqual({ n: 1, sum: 0.5 })
+  })
+
+  it('adds the next estimate first when rounding can change the wait boundary', () => {
+    const f = flightOf()
+    const tiny = unit(2 ** -50)
+    expect(f.fits([tiny, tiny], unit(12))).toBe(true)
+    expect(f.fits([unit(12), tiny], tiny)).toBe(true)
+    expect(f.fits([tiny, unit(12)], tiny)).toBe(false)
+    f.landed([pack(4)], [0])
+    const small = pack(2 ** -48)
+    expect(f.fits([small, small], pack(48))).toBe(true)
+    expect(f.fits([small, pack(48)], small)).toBe(false)
+  })
+
+  it('keeps the two prices separate as a mixed series lands', () => {
+    const f = flightOf()
+    f.landed([pack(2), unit(1), pack(Infinity), unit(Infinity)], [8 - STEP, 2 - STEP, 99, 99])
+    expect(f.fits([unit(4)], pack(1))).toBe(true)
+    expect(f.fits([unit(4)], pack(1.01))).toBe(false)
+    f.landed([pack(2), unit(Infinity)], [0.1, 0])
+    expect(f.fits([unit(5)], pack(1))).toBe(true)
+    expect(f.fits([unit(5.01)], pack(1))).toBe(false)
+  })
+
   it('lets the first pack and a submit without an estimate go alone', () => {
     const flight = flightOf()
     expect(flight.fits([], pack(0.1))).toBe(false)
@@ -67,6 +99,16 @@ describe('the alignments\' packs', () => {
     expect(packOf(() => slow!, 0, 8, 40).n).toBe(1)
   })
   const fast = (p: ReturnType<typeof packerOf>) => { for (let k = 0; k < 3; k++) p.seen(1, 0.2, true) }
+  it('uses the current quarter and refreshes the middle price as lone readings wrap', () => {
+    const p = packerOf()
+    for (let i = 0; i < 64; i++) p.seen(1, i < 32 ? 0.75 : 0.125, true)
+    expect(p.room()).toBe(1.5)
+    expect(p.room(1)).toBe(2)
+    expect(p.room()).toBe(1.5)
+    p.seen(1, 0.125, true)
+    expect(p.room()).toBe(0.25)
+  })
+
   it('shares a wait only for individually submitted quarters within the time budget', () => {
     const p = packerOf()
     expect(p.canShareWait(0.2)).toBe(false)

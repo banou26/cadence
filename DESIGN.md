@@ -2511,6 +2511,10 @@ the median is lower. In live analysis, limit the estimated work combined into
 one alignment submission to 12 ms, as for the scout and frame checks. Keep the
 ordinary limit for reference measurements. A single unmeasured or expensive
 unit can still take longer.
+Read each candidate price once per packing decision. Reuse the upper
+middle reading until another lone quarter enters the 64-sample window.
+Once the layout is fixed, keep measuring and pacing every submission
+without recounting workgroups for the layout comparison.
 Build each pair's two image levels inside the measured preparation of
 that pair. Include the conversions in its cost even when several pairs
 fit in the same submission. After waiting for display, check again for
@@ -2573,7 +2577,9 @@ wait for every one.
 
 By these prices 12 ms is no bound. A price learnt on few points is too low
 for the next submissions, which can hold a hundred times as many. So their
-estimates may not come to more than 48 ms together, whatever the price. More
+estimates may not come to more than 48 ms together, whatever the price.
+For both totals add the proposed submission first, then the queued
+submissions in order. Rounding can decide a wait at an exact limit. More
 waits in the queue only where pieces take longer than they were measured to,
 beside other work on the device. The chains' questions have no estimate in
 milliseconds, only a price for each slot. At most four of them share a wait.

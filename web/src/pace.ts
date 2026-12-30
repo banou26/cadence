@@ -77,25 +77,28 @@ export const pacer = (target = TARGET, ...recover: string[]): Pace => {
  * a picture can cost very differently. Without the card's clock (`timed`) the work always goes whole. */
 export const fasterOf = (timed: boolean, tries = 8) => {
   const whole: number[] = [], small: number[] = []
-  let sent = 0, kept = timed ? undefined : false
-  return () => {
+  const fixed = (pieces: boolean) => ({ pieces, settled: true, took: () => false })
+  let sent = 0, kept = timed ? undefined : fixed(false)
+  return (): Way => {
+    if (kept) return kept
     let odd = 0
-    if (kept === undefined) for (let n = sent++; n; n >>= 1) odd ^= n & 1
-    const pieces = kept ?? odd === 1
+    for (let n = sent++; n; n >>= 1) odd ^= n & 1
+    const pieces = odd === 1
     return {
       pieces,
       took: (ms: number) => {
         if (kept !== undefined) return false
         ;(pieces ? small : whole).push(ms)
         if (Math.min(whole.length, small.length) < tries) return false
-        kept = median(small) < median(whole)
+        kept = fixed(median(small) < median(whole))
         return true
       },
     }
   }
 }
 export type FasterOf = ReturnType<typeof fasterOf>
-export type Way = ReturnType<FasterOf>
+/** A settled choice needs no further measurements of the work per dispatch. */
+export type Way = { pieces: boolean, took: (ms: number) => boolean, settled?: boolean }
 
 export type Timed = { ms: number, clean: boolean, gpu?: boolean }
 

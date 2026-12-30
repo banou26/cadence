@@ -2334,6 +2334,34 @@ it.for(['seek', 'hidden', 'end', 'dispose', 'timeout', 'original', 'stall'])('re
   } finally { vi.useRealTimers() }
 })
 
+it.for(['next pan', 'late error'])('discards the offered device before display in the same epoch on %s', async (why) => {
+  twoPans()
+  const { handle, frames } = setup()
+  handle(pausedAt(1, 0))
+  handle(fragment(0, 48))
+  handle({ type: 'end' })
+  await nextTurn()
+  expect(mock.release).toHaveBeenCalledOnce()
+  expect(mock.destroyed).not.toHaveBeenCalled()
+  const device = mock.open.mock.calls[0]![0]
+  const time = why === 'next pan' ? 1.1 : 0.1
+  if (why === 'next pan') {
+    handle(pausedAt(1, time))
+    await nextTurn()
+    expect(mock.destroyed).toHaveBeenCalledExactlyOnceWith(1)
+  } else device.uncaptured.push('delayed scan error')
+  expect(mock.paint).not.toHaveBeenCalled()
+  handle(clock(1, time))
+  await nextTurn()
+  expect(mock.device).toHaveBeenCalledTimes(2)
+  expect(mock.destroyed).toHaveBeenCalledExactlyOnceWith(1)
+  expect(mock.paint.mock.calls[0]![0]).not.toBe(device)
+  expect(frames().length).toBeGreaterThan(0)
+  expect(frames()[0]!.join.shot).toBe(why === 'next pan' ? 24 : 0)
+  handle({ type: 'give-end', from: 0, to: 0 })
+  expect(mock.destroyed.mock.calls).toEqual([[1], [2]])
+})
+
 it('does not hand off a finished scan device to a display that is opening', async () => {
   const pending = Promise.withResolvers<void>(), cleanup = Promise.withResolvers<void>()
   const open = mock.device.getMockImplementation()!

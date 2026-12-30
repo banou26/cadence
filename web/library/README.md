@@ -375,8 +375,9 @@ An event reports Auto's flags when the section was checked. Read the current
 plan for holds added or released at a join.
 
 `cadence.stats()` returns a snapshot. `longShots` reports the setting and `pieces`
-counts section events. `shots` counts each parent once and `approved` counts it
-once if Auto approved any section. `held` counts Auto's flagged outputs.
+counts section events. `shots` counts each reported parent once, even if the
+first section left the buffer before it could be reported. `approved` counts
+the parent once if Auto approved any reported section. `held` counts Auto's flagged outputs.
 A shot analysed again in a new run counts again. A shot left for lack of time can still convert after a pause
 or a jump back, and one without a camera move after a second search. Only `plans()` and `decisions()` show that:
 its event and these counters stay as they were.
@@ -461,7 +462,10 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   buffers, the worker compares the same bytes in JavaScript. Hosts that disallow WebAssembly
   can omit `decoderUrl`.
 - The overlay is hidden during pause, buffering, seeking, a hidden tab and native video picture-in-picture.
-  Analysis can run ahead during a visible pause. A pause or switch to Original can retain the current
+  During a visible pause, analysis can start on verified pictures from the first
+  closed H.264 group through 1080p while more packets arrive. The worker still
+  waits for a cut or the actual end before judging a whole shot. Replaying can
+  finish pending analysis and revisit shots that ran out of time. A pause or switch to Original can retain the current
   shot's decoder and textures within the existing budget, so playback can resume without starting at
   the last keyframe. In the background the worker accepts buffered input and suspends analysis between
   operations. The display device is released in the background and at the end.

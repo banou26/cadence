@@ -37,7 +37,8 @@ const need = (b: Box, bytes: number) => {
   if (b.body + bytes > b.end) fail(`Incomplete ${b.type} box.`)
 }
 
-const boxes = (v: DataView, parent?: Box, skip = 0) => {
+/** List the complete immediate MP4 boxes inside a file or container, in byte order. */
+export const boxes = (v: DataView, parent?: Box, skip = 0) => {
   const end = parent?.end ?? v.byteLength
   const out: Box[] = []
   for (let start = (parent?.body ?? 0) + skip; start < end;) {

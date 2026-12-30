@@ -238,7 +238,6 @@ export const attachCadence = ({
   const doc = video.ownerDocument
   const queue: Queued[] = []
   const totals = { runs: 0, fragments: 0, bytes: 0, shots: 0, pieces: 0, approved: 0, held: 0, received: 0, shown: 0, expired: 0, discarded: 0 }
-  let approved = false
   let init: ArrayBuffer | undefined
   let zero: number | undefined
   let colour: DisplayColour | undefined
@@ -767,6 +766,7 @@ export const attachCadence = ({
     worker = w
     totals.runs++
     let answered = false
+    let parent: number | undefined, approved = false
     w.onerror = () => {
       if (worker !== w) return
       // A response of any kind proves the module started. Only a silent
@@ -839,7 +839,9 @@ export const attachCadence = ({
       // The card can be full for a moment, or gone while its driver starts again.
       if (m.type === 'original') { fallback(m.reason, !('final' in m)); return }
       if (m.type === 'shot') {
-        if (!m.piece || m.piece.index === 0) { totals.shots++; approved = false }
+        // Earlier sections can leave the buffer before the first report.
+        if (!m.piece || m.piece.shotStart !== parent) { totals.shots++; approved = false }
+        parent = m.piece?.shotStart
         if (m.piece) totals.pieces++
         if (m.converted && !approved) { totals.approved++; approved = true }
         totals.held += m.held

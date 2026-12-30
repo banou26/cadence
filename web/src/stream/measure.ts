@@ -136,6 +136,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     shot: number, shotStart: number, pictureRate: Window['pictureRate'], from: number, done: number, moved: number, previous?: Shot,
   }
   let long: Long | undefined
+  let verified: { first: number, through: number } | undefined
   // Several sections can run back to back in one decode group. Some GPU processes
   // reclaim destroyed targets only seconds later, in the middle of playback.
   const spare: SectionBuffers = { luma: [], colour: [] }
@@ -190,7 +191,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   }
   const judge = async ({ frames: [a, b], whole }: NonNullable<Verdict['finished']>, part?: Piece): Promise<Decision> => {
     const original = (reason: string) => ({ first: a, last: b, reason })
-    if (!whole) return original('partial shot')
+    if (!whole || part && timeAt(stream, part.shot) === undefined) return original('partial shot')
     if (discardUntilCut) return original('long shot')
     const at = part && long ? a - long.from : 0
     const luma = part ? frames.slice(at, at + b - a + 1) : frames
@@ -500,6 +501,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       next = group.first
       const whole = next === 0 && stream.fromStart
       find.restart(next, whole)
+      verified = undefined
       discardUntilCut = !whole
       if (tapOn()) { verdicts.clear(); planeHashes.clear() }
     }
@@ -554,6 +556,12 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
                 const pictureRate = hooks.unfinished?.shot === shot ? hooks.unfinished.pictureRate : stream.pictureRate
                 long = { shot, shotStart, pictureRate, from: shot, done: 0, moved: 0 }
               } else { release(); discardUntilCut = true }
+            }
+            // A section search can suspend this loop. The remaining cut
+            // verdicts already prove continuity up to the next boundary.
+            if (!verified || v.finished) verified = { first: v.n, through: v.n - 1 }
+            if ((long || discardUntilCut) && verified.through < v.n) {
+              verified.through = results.find(r => r.n > v.n && r.finished)?.finished?.frames[1] ?? last
             }
             if (discardUntilCut) {
               saved.advance(v.n + 1)
@@ -648,7 +656,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   }
   return {
     scan, lead, ready, again, pause, trimSpare: saved.trimSpare, loans: saved, destroy,
-    // A decoder can be several frames ahead of the settled cut verdicts.
-    get openSection() { return long && { shot: long.shot, through: long.from + frames.length - 1 } },
+    // A replay can extend an earlier section even without its luma or first key.
+    get verifiedRange() { return verified && verified.first <= verified.through ? verified : undefined },
   }
 }

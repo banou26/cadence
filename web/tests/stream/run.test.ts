@@ -3097,6 +3097,93 @@ it.for([true, false])('honours the host WASM policy for native display reads at 
   expect(mock.paint.mock.calls[0]![3]).toBe(enabled)
 })
 
+const twoUhdPans = (closer?: Promise<void>) => {
+  mock.size = { codedWidth: 3840, codedHeight: 2160 }
+  const { handle, sent } = setup(-9)
+  const confirmations = () => sent.filter(m => m.type === 'plans').filter(m => m.settled)
+  const moved = (first: number): Decision => ({ first, last: first + 23, reason: 'moved', shot: {
+    frames: [first, first + 23], verdict: 'moved', ...outputsIn(first, first + 23, 48), moved: { tracks: [], lead: 0, tau: 0.02 },
+  } })
+  const again = vi.fn(async (_a: number, _b: number, _c: Links, apply: (d: Decision) => void) => {
+    await closer
+    apply(moved(0))
+  })
+  const original = mock.open.getMockImplementation()!
+  mock.open.mockImplementationOnce(async (g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    ...await original(g, s, hooks), again, ready: () => true,
+    scan: async () => {
+      hooks.decision(closer ? { first: 0, last: 23, reason: 'no move', closer: [] } : moved(0))
+      hooks.decision(moved(24))
+    },
+  }))
+  return { handle, sent, confirmations, again }
+}
+
+it.for(['approved', 'failed'])('waits for a closer search reopened during display preparation (%s)', async outcome => {
+  const prime = Promise.withResolvers<void>(), retry = Promise.withResolvers<void>()
+  mock.prime.mockReturnValueOnce(prime.promise)
+  const { handle, sent, confirmations, again } = twoUhdPans(retry.promise)
+  try {
+    handle(pausedAt(1, 1.5))
+    handle(fragment(0, 48))
+    handle({ type: 'end', confirm: true })
+    await nextTurn()
+    expect(mock.prime).toHaveBeenCalledOnce()
+    expect(again).not.toHaveBeenCalled()
+    handle(pausedAt(2, 0))
+    await nextTurn()
+    expect(again).toHaveBeenCalledOnce()
+    prime.resolve()
+    await nextTurn()
+    expect(confirmations()).toEqual([])
+    if (outcome === 'failed') retry.reject(new Error('retry failed'))
+    else retry.resolve()
+    await nextTurn()
+    if (outcome === 'failed') {
+      expect(sent.at(-1)).toEqual({ type: 'original', reason: 'retry failed' })
+      expect(confirmations()).toEqual([])
+    } else {
+      expect(confirmations().map(m => m.decisions.map(d => d.converted))).toEqual([[true, true]])
+    }
+  } finally {
+    prime.resolve()
+    retry.resolve()
+    handle({ type: 'give-end', from: 0, to: 0 })
+  }
+})
+
+it.for(['refused', 'failed'])('settles only after the last UHD display preparation is %s', async outcome => {
+  const { handle, sent, confirmations } = twoUhdPans()
+  const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>()
+  mock.prime.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+  try {
+    handle(pausedAt(1, 0))
+    handle(fragment(0, 48))
+    handle({ type: 'end', confirm: true })
+    await nextTurn()
+    expect(mock.prime).toHaveBeenCalledOnce()
+    expect(confirmations()).toEqual([])
+    first.reject(new UnverifiedPictures(REFUSED))
+    await nextTurn()
+    expect(mock.prime).toHaveBeenCalledTimes(2)
+    expect(confirmations()).toEqual([])
+    second.reject(outcome === 'refused' ? new UnverifiedPictures(REFUSED) : new Error('display failed'))
+    await nextTurn()
+    if (outcome === 'failed') {
+      expect(sent.at(-1)).toEqual({ type: 'original', reason: 'display failed' })
+      expect(confirmations()).toEqual([])
+    } else {
+      expect(confirmations()).toEqual([expect.objectContaining({ plans: [], decisions: [
+        expect.objectContaining({ converted: false }), expect.objectContaining({ converted: false }),
+      ] })])
+    }
+  } finally {
+    first.resolve()
+    second.resolve()
+    handle({ type: 'give-end', from: 0, to: 0 })
+  }
+})
+
 it('prepares a UHD pan during a visible pause without presenting it or reading twice on play', async () => {
   mock.size = { codedWidth: 3840, codedHeight: 2160 }
   const { handle, frames } = setup(-6)
@@ -3917,6 +4004,34 @@ const missedShots = (o: { count?: number, complete?: boolean, piece?: boolean, c
   const asked = () => again.mock.calls.map(([first, last]) => [first, last])
   return { again, asked, ready, moved, order, handle, sent, latest, released }
 }
+
+it.for(['ordinary', 'confirm', 'error'])('confirms a diagnostic end only after the closer search settles (%s)', async mode => {
+  const retry = Promise.withResolvers<void>()
+  const { handle, ready, again, moved, sent, latest } = missedShots({ count: 96, closer: [] })
+  ready.mockImplementation(first => first === 24)
+  again.mockImplementationOnce(async (first, last) => { await retry.promise; return moved(first, last) })
+  const settled = () => sent.filter(m => m.type === 'plans' && m.settled)
+  try {
+    handle(pausedAt(2, 0))
+    handle(mode === 'ordinary' ? { type: 'end' } : { type: 'end', confirm: true })
+    await nextTurn()
+    expect(again).toHaveBeenCalledOnce()
+    expect(latest()?.decisions).toHaveLength(4)
+    expect(settled()).toHaveLength(0)
+    if (mode === 'error') retry.reject(new Error('closer search failed'))
+    else retry.resolve()
+    await nextTurn()
+    expect(settled()).toHaveLength(mode === 'confirm' ? 1 : 0)
+    if (mode === 'error') expect(sent.at(-1)).toEqual({ type: 'original', reason: 'closer search failed' })
+    else expect(latest()?.decisions.map(d => d.converted)).toEqual([false, true, false, false])
+    handle(pausedAt(3, 0))
+    await nextTurn()
+    expect(settled()).toHaveLength(mode === 'confirm' ? 1 : 0)
+  } finally {
+    retry.resolve()
+    handle({ type: 'give-end', from: 0, to: 0 })
+  }
+})
 
 it.for(['hide', 'strict'])('returns an unopened second look when it leaves the display selection (%s)', async (action) => {
   const { again, ready, moved, handle, latest, released } = missedShots()

@@ -279,6 +279,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   const devices = new Set<Gpu>()
   const plans: Plan[] = []
   let changed = false
+  let confirmation: 'scan' | 'plans' | undefined
   // Reclaiming several sections' GPU resources can stall the next draw. The clock
   // still runs during that wait. Send finished work only at the selected lead.
   const deliver = (active: Current | undefined, discard = false) => {
@@ -504,8 +505,30 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   // An expired picture must still let that section inherit the reader.
   const drawing = (warming = false) => presenting(warming) && !!current &&
     clock.time < (warming ? current.plan.end : current.plan.selected?.continues ?? current.plan.end)
+  const publish = (s: Window, settled = false) => {
+    changed = false
+    const active = plans.flatMap((p) => {
+      const { start, end, selected, piece } = p
+      if (!selected) return []
+      const heldOutputs = selected.moved?.held?.map((h) => h.k) ?? []
+      if (piece && p.tail !== 'draw') {
+        const limit = tailStart(p, selected, s) - selected.first
+        for (let k = limit; k < selected.outputs; k++) {
+          if (skipTail(p, selected.first + k, selected) && !heldOutputs.includes(k)) heldOutputs.push(k)
+        }
+        heldOutputs.sort((a, b) => a - b)
+      }
+      return [{ start, end, outputs: selected.outputs, heldOutputs, ...reportedRate(selected, s.pictureRate), ...(piece && { piece: piece.index }) }]
+    })
+    const decisions = plans.map(({ start, end, selected, reason, independentShare, piece }) => ({
+      start, end, converted: !!selected, reason,
+      ...(piece && { piece: piece.index }),
+      ...(independentShare !== undefined && { independentPercent: independentShare * 100 }),
+    }))
+    post({ type: 'plans', revision: clock.revision, plans: active, decisions, ...(settled && { settled: true as const }) })
+  }
   const render = task(async (s) => {
-    const { time, epoch, rate, mode, revision } = clock
+    const { time, epoch, rate, mode } = clock
     const base = firstReadable(s)
     choose(s)
     // Reading from the last key frame and filling a cold texture array can take seconds
@@ -545,28 +568,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       release(plans.shift()!)
       changed = true
     }
-    if (changed) {
-      changed = false
-      const active = plans.flatMap((p) => {
-        const { start, end, selected, piece } = p
-        if (!selected) return []
-        const heldOutputs = selected.moved?.held?.map((h) => h.k) ?? []
-        if (piece && p.tail !== 'draw') {
-          const limit = tailStart(p, selected, s) - selected.first
-          for (let k = limit; k < selected.outputs; k++) {
-            if (skipTail(p, selected.first + k, selected) && !heldOutputs.includes(k)) heldOutputs.push(k)
-          }
-          heldOutputs.sort((a, b) => a - b)
-        }
-        return [{ start, end, outputs: selected.outputs, heldOutputs, ...reportedRate(selected, s.pictureRate), ...(piece && { piece: piece.index }) }]
-      })
-      const decisions = plans.map(({ start, end, selected, reason, independentShare, piece }) => ({
-        start, end, converted: !!selected, reason,
-        ...(piece && { piece: piece.index }),
-        ...(independentShare !== undefined && { independentPercent: independentShare * 100 }),
-      }))
-      post({ type: 'plans', revision, plans: active, decisions })
-    }
+    if (changed) publish(s)
     for (const p of plans) if (p.pixels && (away || p.end <= time || (!p.selected && p !== current?.plan))) release(p)
     if (away || (painter && !plan && !current && Math.abs(time - lastDisplay) >= lead)) {
       painter?.destroy()
@@ -730,11 +732,20 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     // Release the scanner only after the render task drains pending clocks.
     urgent?.resolve()
     urgent = undefined
+    // A refused display read can schedule another pass with a different pan.
+    if (confirmation === 'plans' && stream && !closed && !hidden && !clock.ended) {
+      confirmation = undefined
+      publish(stream, true)
+    }
   })
   // A scan can own a decoder, queued pictures and a cut history even
   // when no shot has been reported yet.
   const interruptScan = () => {
     if (!analyst || interrupting) return
+    const range = analyst.verifiedRange
+    if (unfinished && range && range.first >= unfinished.shot && range.first <= unfinished.through) {
+      unfinished.through = Math.max(unfinished.through, range.through)
+    }
     interrupting = true
     analyst.pause('dispose')
     // Wake waits belonging to this scan. A new scan must still yield
@@ -757,8 +768,6 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     prefixPackets = undefined
     ahead?.close()
     ahead = undefined
-    const section = analyst?.openSection
-    if (unfinished && section?.shot === unfinished.shot) unfinished.through = Math.max(unfinished.through, section.through)
     await analyst?.destroy()
     interrupting = false
     analyst = undefined
@@ -1023,13 +1032,23 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           if (sample) post({ ...sample, matrix: matrixOf(s) }, [sample.codes.buffer])
         },
         decision: (d) => {
-          if (interrupting || d.last < reported) return
-          if (d.first < reported) d = { first: reported, last: d.last, reason: 'partial shot' }
+          const base = firstReadable(s)
+          // The scan can prove continuity across a key that the next append evicted.
+          const measured = Math.max(reported, d.first)
+          const first = Math.max(measured, base)
+          if (interrupting || d.last < first) return
+          // Hidden appends can evict the beginning of a shot or a section's
+          // left margin. Account for the readable suffix without converting it.
+          if (d.first < first || d.piece && d.piece.shot < base) {
+            const { last, piece, pictureRate } = d
+            d = { first, last, pictureRate, reason: 'partial shot',
+              piece: piece && { ...piece, frames: [first, last], core: [first, last] } }
+          }
           const start = timeAt(s, d.first), last = timeAt(s, d.last)
           if (closed || start === undefined || last === undefined) return
           // Finish an interrupted long shot with an original section so
           // the previous core can release its pending last drawing.
-          if (unfinished && !d.piece && !d.shot && (d.first === reported || d.first <= unfinished.through)) {
+          if (unfinished && !d.piece && !d.shot && (measured === reported || measured <= unfinished.through)) {
             d = { ...d, pictureRate: unfinished.pictureRate, piece: {
               shot: unfinished.shot, shotStart: unfinished.shotStart, index: unfinished.index + 1,
               frames: [d.first, d.last], core: [d.first, d.last], final: true, end: s.complete && d.last === s.next - 1,
@@ -1104,11 +1123,20 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     }
   }
   const analyse = task(async (s) => {
+    // Seeking during display preparation can make a closer search eligible again.
+    if (confirmation === 'plans') confirmation = 'scan'
     try {
       await advanceScan(s)
     } catch (error) {
       if (!interrupting || !(error instanceof Error && error.name === 'AbortError')) throw error
       await finishScan()
+    }
+  }, () => {
+    // A first decision for every shot can still precede a closer search.
+    // Let the render task publish the selection after the scan goes idle.
+    if (confirmation === 'scan' && !closed && !hidden && !clock.ended && stream?.complete && next === stream.next) {
+      confirmation = 'plans'
+      render()
     }
   })
   const handle = (message: Input) => {
@@ -1184,6 +1212,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (group && (!stream.groups.includes(group) || opening?.prefix && probeReady(stream, group))) dropProbe()
         if (starting && stream.fromStart && stream.origin !== undefined) post({ type: 'origin', time: stream.origin })
         if (plans.length && plans[0]!.first < firstReadable(stream)) render()
+        if (message.type === 'end' && message.confirm) confirmation = 'scan'
         analyse()
       }
     } catch (error) {

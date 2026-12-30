@@ -10,6 +10,7 @@ const mock = vi.hoisted(() => ({
   packet: new Uint8Array(1),
   cut: 48, extraCuts: [] as number[], keys: [] as number[],
   scouted: 0,
+  thirdScout: undefined as Promise<void> | undefined,
   moving: false,
   onPicture: undefined as ((n: number) => void) | undefined,
   live: { decoders: 0, pictures: 0, luma: 0 },
@@ -49,7 +50,7 @@ vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: true 
 vi.mock('../../src/analyse/compile.ts', () => ({ compileScan: async () => {}, compileAhead: async () => {} }))
 vi.mock('../../src/scout/index.ts', () => ({ scout: async () => ({
   run: async () => {
-    mock.scouted++
+    if (++mock.scouted === 3 && mock.thirdScout) await mock.thirdScout
     return mock.moving ? { verdict: 'goes on', pairs: [], noise: {}, stride: 1 } : { verdict: 'still' }
   },
   destroy: async () => {},
@@ -173,6 +174,7 @@ afterEach(() => {
   mock.packet = new Uint8Array(1)
   mock.cut = 48
   mock.scouted = 0
+  mock.thirdScout = undefined
   mock.moving = false
   mock.extraCuts = []
   mock.keys = []
@@ -445,6 +447,169 @@ it.for([244, 350, 365, 366])('keeps the parent only through the last verified pi
     await nextTurn()
     expect(run.shots().at(-1)).toEqual([first, 436, 'partial shot'])
     expect(run.sections().at(-1)).toEqual(first < 366 ? [2, true, undefined] : [undefined, undefined, undefined])
+    expect({ ...mock.live }).toEqual(released)
+  } finally { await run.close() }
+})
+
+it.for([
+  { cut: 370, first: 350, keys: [0, 350, 366, 375], count: 423, more: 1 },
+  { cut: -1, first: 384, keys: [0, 365, 384, 390], count: 438, more: 366 },
+  { cut: 384, first: 384, keys: [0, 365, 384, 390], count: 438, more: 366 },
+  { cut: 385, first: 384, keys: [0, 365, 384, 390], count: 438, more: 366 },
+  { cut: -1, first: 389, keys: [0, 365, 389, 390], count: 438, more: 366 },
+])('retains the verified parent at frame $first through an interrupted section with cut $cut', async ({ cut, first, keys, count, more }) => {
+  const scout = Promise.withResolvers<void>()
+  mock.thirdScout = scout.promise
+  mock.cut = cut
+  mock.keys = keys
+  mock.packet = new Uint8Array(Math.floor(MAX_BYTES / count))
+  const run = open(undefined, 0)
+  try {
+    run.clock({ pieces: true })
+    run.append(0, count)
+    await nextTurn()
+    expect(mock.scouted).toBe(3)
+    expect(run.sections()).toHaveLength(2)
+    run.clock({ pieces: true, background: true })
+    run.append(count, more)
+    run.end()
+    run.clock({ pieces: true, ended: true, time: (count + more) / 24 })
+    scout.resolve()
+    await nextTurn()
+    expect({ ...mock.live }).toEqual(released)
+    run.clock({ pieces: true })
+    await nextTurn()
+    const last = cut > first ? cut - 1 : count + more - 1
+    expect(run.shots()[2]).toEqual([first, last, 'partial shot'])
+    const same = first <= 388 && cut !== first
+    expect(run.sections()[2]).toEqual(same ? [2, true, undefined] : [undefined, undefined, undefined])
+    if (cut > first) expect(run.shots()[3]?.[0]).toBe(cut)
+    expect({ ...mock.live }).toEqual(released)
+  } finally { scout.resolve(); await run.close() }
+})
+
+it.for([false, true])('keeps a parent across two overlapping retained scans (interrupt again %s)', async interrupt => {
+  mock.cut = -1
+  mock.keys = [0, 350, 366, 375, 390]
+  mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 414))
+  const run = open(undefined, 0)
+  try {
+    run.clock({ pieces: true })
+    run.append(0, 414)
+    await nextTurn()
+    expect(run.sections()).toHaveLength(2)
+    run.clock({ pieces: true, ended: true, time: 414 / 24 })
+    await nextTurn()
+    run.append(414, 9)
+    run.clock({ pieces: true })
+    await nextTurn()
+    expect(run.sections()).toHaveLength(2)
+    run.clock({ pieces: true, background: true })
+    run.append(423, 342)
+    run.end()
+    if (interrupt) {
+      run.clock({ pieces: true, ended: true, time: 765 / 24 })
+      await nextTurn()
+    }
+    run.clock({ pieces: true })
+    await nextTurn()
+    expect(run.shots().slice(2)).toEqual([[366, 764, 'partial shot']])
+    expect(run.sections().slice(2)).toEqual([[2, true, undefined]])
+    expect({ ...mock.live }).toEqual(released)
+  } finally { await run.close() }
+})
+
+it('keeps the original section number when hidden appends evict both earlier cores before reporting', async () => {
+  const scout = Promise.withResolvers<void>()
+  mock.thirdScout = scout.promise
+  mock.cut = 10
+  mock.extraCuts = [20, 381]
+  mock.keys = [0, 300, 390]
+  mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 438))
+  const run = open(undefined, 0)
+  try {
+    run.clock({ pieces: true })
+    run.append(0, 438)
+    await nextTurn()
+    expect(mock.scouted).toBe(3)
+    run.clock({ pieces: true, background: true })
+    run.append(438, 1)
+    run.end()
+    run.clock({ pieces: true })
+    scout.resolve()
+    await nextTurn()
+    expect(run.shots().slice(2)).toEqual([[300, 380, 'partial shot'], [381, 438, 'still']])
+    expect(run.sections()[2]).toEqual([2, true, undefined])
+    expect({ ...mock.live }).toEqual(released)
+  } finally { scout.resolve(); await run.close() }
+})
+
+it('keeps verified continuity after the viewer turns section analysis off and releases the luma', async () => {
+  mock.cut = -1
+  mock.keys = [0, 350, 366, 375]
+  mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 414))
+  const run = open(undefined, 0)
+  try {
+    run.clock({ pieces: true })
+    run.append(0, 414)
+    await nextTurn()
+    expect(run.sections()).toHaveLength(2)
+    run.clock({ pieces: false })
+    run.append(414, 9)
+    await nextTurn()
+    expect(mock.live.luma).toBe(0)
+    run.clock({ background: true })
+    run.end()
+    run.clock({ ended: true, time: 423 / 24 })
+    await nextTurn()
+    run.clock({ pieces: true })
+    await nextTurn()
+    expect(run.shots().at(-1)).toEqual([350, 422, 'partial shot'])
+    expect(run.sections().at(-1)).toEqual([2, true, undefined])
+  } finally { await run.close() }
+})
+
+it.for([-1, 390])('reports the retained tail after a hidden append without a playback restart (cut %i)', async cut => {
+  mock.cut = cut
+  mock.keys = [0, 365, 366]
+  mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 414))
+  const run = open(undefined, 0)
+  try {
+    run.clock({ pieces: true })
+    run.append(0, 414)
+    await nextTurn()
+    expect(run.sections()).toHaveLength(2)
+    run.clock({ pieces: true, background: true })
+    run.append(414, 23)
+    run.end()
+    run.clock({ pieces: true })
+    await nextTurn()
+    const tail = cut < 0 ? [[365, 436, 'partial shot']] : [[365, 389, 'partial shot'], [390, 436, 'still']]
+    expect(run.shots().slice(2)).toEqual(tail)
+    expect(run.decisions()).toEqual(tail)
+    expect(run.sections()[2]).toEqual([3, true, undefined])
+    expect({ ...mock.live }).toEqual(released)
+  } finally { await run.close() }
+})
+
+it('keeps a long shot original on foreground return when only its first key was evicted', async () => {
+  mock.moving = true
+  mock.cut = -1
+  mock.keys = [0, 61, 366]
+  mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 414))
+  const run = open(undefined, 0)
+  try {
+    run.clock({ pieces: true })
+    run.append(0, 414)
+    await nextTurn()
+    expect(run.shots('converted')).toEqual([[0, 119, true], [120, 239, true]])
+    run.clock({ pieces: true, background: true })
+    run.append(414, 23)
+    run.end()
+    run.clock({ pieces: true })
+    await nextTurn()
+    expect(run.shots('converted').slice(2)).toEqual([[240, 359, false], [360, 436, false]])
+    expect(mock.scouted).toBe(2)
     expect({ ...mock.live }).toEqual(released)
   } finally { await run.close() }
 })

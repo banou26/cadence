@@ -113,6 +113,31 @@ checks the GPU size limit and requires extra memory.
 
 [tools/golden.py](tools/golden.py) and [tools/record.py](tools/record.py) generate the reference data outside git. Use `record --readings` with a default run and its per-shot policy files to include the readings of each attempt. The `case` command takes `--fill own` for the thin edge strips and defaults to `neighbour` for older comparisons. [NOTES.md](NOTES.md) records the measurements.
 
+### Compare the built worker with a private set of clips
+
+From `web/`, run the following with a local reference directory and the
+decoder that matches the build. This optional check runs one clip at a
+time in a fresh worker on a visible pause, with Auto and long shots on.
+It compares all shot events and the final decisions and plans, including
+the output positions held after a closer search. Keep clips and reference
+data outside Git. The reference machine and browser should match the
+test machine and browser for exact numerical comparisons.
+
+```sh
+"$cap" -m 12 corpus node tests/stream/corpus.ts "$CORPUS" library/dist/worker.js "$CADENCE_DECODER"
+```
+
+Use one `<id>.mp4` per case. Join the remuxer's initialization segment and
+its nonempty video fragments byte for byte, in order. The accompanying
+`manifest.json` contains `version` 2 and a nonempty `cases` list. Each case
+records the file stem `id`, its `sha256`, the initialization length
+`initBytes`, ordered fragment lengths `sizes`, timestamp offset `pts`,
+selected `decoder`, raw `shots` and the settled `final` selection.
+Use the complete `revision`, `decisions` and `plans` from an independently
+checked worker's response to `{ type: 'end', confirm: true }`. The final
+response has `settled: true`. Earlier selections can change. The check
+rejects missing, extra or changed input and incomplete output.
+
 ### Replay reported scenes
 
 Keep private clips outside the checkout. The [case list](tests/stream/scenes.ts) records

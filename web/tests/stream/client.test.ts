@@ -153,6 +153,27 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it('counts each reported parent once even if its first sections were evicted', () => {
+    const r = rig()
+    const report = (worker: number, shotStart: number, index: number, final: boolean, converted: boolean) => {
+      const start = shotStart + 5 * index
+      r.workers[worker]!.onmessage({ data: {
+        type: 'shot', start, end: start + 5, reason: converted ? 'moved' : 'partial shot',
+        converted, outputs: converted ? 300 : 0, held: 0, heldOutputs: [], piece: { index, final, shotStart },
+      } })
+    }
+    r.start()
+    report(0, 0, 0, true, true)
+    report(0, 5, 2, true, false)
+    report(0, 20, 1, false, true)
+    report(0, 20, 2, true, true)
+    expect(r.c.stats()).toMatchObject({ shots: 3, approved: 2, pieces: 4 })
+    r.start()
+    report(1, 20, 2, true, true)
+    expect(r.c.stats()).toMatchObject({ shots: 4, approved: 3, pieces: 5 })
+    r.c.destroy()
+  })
+
   it('makes no player requests, copies the init and transfers only its own copy of a fragment', () => {
     const r = rig()
     const init = r.start()

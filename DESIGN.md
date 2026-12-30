@@ -1109,6 +1109,15 @@ The worker has no source URL, stored measurements, episode index or per-title de
 It can load an optional decoder supplied by the host.
 The video element owns time and sound. Falling behind cannot delay a media append.
 
+For a private replay check, the end message may request confirmation.
+After consuming every group and finishing the eligible closer searches,
+the scan asks the render task for one settled list of decisions and
+display plans. Wait until the renderer has handled any rejected picture
+and any preparation it triggered. If the clock reopens analysis during
+preparation, wait for that pass too. An initial shot report can precede
+a revised selection.
+The ordinary player sends no confirmation request.
+
 Once a key packet is pending on a visible run, a preferred portable
 decoder can begin downloading while the group closes. A pending group
 cannot start a GPU, a decode or an error report. Use the same promise
@@ -1175,9 +1184,18 @@ when its earlier display plans have left the buffer.
 If the start of a long shot was evicted or section analysis is now off,
 finish any unreported remainder as an original section. After a gap,
 preserve its parent only if the retained start falls within the earlier
-continuous cut measurements. Pictures queued for decoding are insufficient.
+continuous cut measurements. Include the settled batch up to the
+next cut, even if a section search has paused consumption of those
+results. Save this bound before interrupting a final section search or
+releasing its luma. Pictures queued for decoding are insufficient.
+A foreground return after eviction reports the retained part as original when
+the start of the shot or a required section margin is gone.
 A hidden tab without an end can resume with its cut state and verified
-pictures intact.
+pictures intact. Two overlapping scans can extend that continuity even
+when the original key and then the overlap leave the window. Use the
+measured start to identify the parent and the readable start to report
+the remainder. Count each reported parent once per run by its start
+time, even when its first reported section has an index above zero.
 
 Through 1080p the first scan may take the verified probe picture and
 continue with the same decoder. The group, configuration and timestamps

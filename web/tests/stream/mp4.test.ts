@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vite-plus/test'
+import { createHash } from 'node:crypto'
+import { verifyClip } from './corpus.ts'
 
 import { hevcCodec, videoSamples, videoTrack } from '../../src/stream/mp4.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
@@ -13,7 +15,7 @@ const pad = (n: number) => new Uint8Array(n)
 
 const identity = u32(65536, 0, 0, 0, 65536, 0, 0, 0, 1 << 30)
 const init = (codec = 'avc1', width = 1920, extra = pad(0), matrix = identity, version = 0, height = 1080, displayWidth = width,
-  header = box('avcC', bytes(1, 100, 0, 40, 255, 225, 0, 1, 103, 1, 0, 1, 104))) => {
+  header = box('avcC', bytes(1, 100, 0, 40, 255, 225, 0, 1, 103, 1, 0, 1, 104)), multiplexed = true) => {
   const entry = box(codec, pad(24), u32((width << 16) + height), pad(50), header, extra)
   const table = box('stbl', box('stsd', u32(0, 1), entry))
   const handler = (kind: string) => box('hdlr', pad(8), ascii(kind))
@@ -21,19 +23,44 @@ const init = (codec = 'avc1', width = 1920, extra = pad(0), matrix = identity, v
   const video = box('trak', box('tkhd', u32(version << 24), pad(version ? 16 : 8), u32(3),
     pad(version ? 28 : 24), matrix, u32(displayWidth << 16, height << 16)), media)
   const audio = box('trak', box('mdia', handler('soun')))
-  return box('moov', audio, video, box('mvex', box('trex', u32(0, 3, 1, 3750, 6, 0x1010000)))).buffer
+  return box('moov', multiplexed ? audio : pad(0), video, box('mvex', box('trex', u32(0, 3, 1, 3750, 6, 0x1010000)))).buffer
 }
 
 const sample = (kind: number, value: number) => bytes(0, 0, 0, 2, kind, value)
-const fragment = (offset = 0, count = 3, hevc?: number, shifts = [0, 3750, -3750]) => {
+const fragment = (offset = 0, count = 3, hevc?: number, shifts = [0, 3750, -3750], multiplexed = true) => {
   const header = box('tfhd', u32(0x20038, 3, 3750, 6, 0x1010000))
   const t = box('tfdt', u32(0x1000000, 0, 900000))
   const moof = (n: number) => box('moof',
-    box('traf', box('tfhd', u32(0x20000, 2))),
+    multiplexed ? box('traf', box('tfhd', u32(0x20000, 2))) : pad(0),
     box('traf', header, t, box('trun', u32(0x1000805, count, n, 0x2000000, ...shifts))),
   )
   return join(moof(moof(0).length + 8 + offset), box('mdat', sample(hevc === undefined ? 101 : hevc << 1, 10), sample(65, 12), sample(1, 11)))
 }
+
+it('requires video alone in the reference and video samples in every declared fragment', () => {
+  const video = new Uint8Array(init('avc1', 1920, pad(0), identity, 0, 1080, 1920, undefined, false))
+  const part = fragment(0, 3, undefined, undefined, false)
+  const verify = (header: Uint8Array, ...parts: Uint8Array[]) => {
+    const data = join(header, ...parts)
+    const shot = { type: 'shot' as const, start: 10, end: 10 + 2 / 24 + 1 / 24, converted: false,
+      reason: 'still', outputs: 0, held: 0, heldOutputs: [] }
+    verifyClip({
+      id: 'test', sha256: createHash('sha256').update(data).digest('hex'),
+      initBytes: header.length, sizes: parts.map(p => p.length), pts: 0, decoder: 'webcodecs', shots: [shot],
+      final: { revision: 1, decisions: [shot], plans: [] },
+    }, data)
+  }
+  expect(() => verify(video, part)).not.toThrow()
+  expect(() => verify(new Uint8Array(init()), part)).toThrow(/track/i)
+  expect(() => verify(video, fragment())).toThrow(/track/i)
+  expect(() => verify(join(video, part), part)).toThrow(/initialization/i)
+  expect(() => verify(video, join(new Uint8Array(init()), part))).toThrow(/initialization/i)
+  expect(() => verify(video, part, box('free', pad(12)))).toThrow(/samples/i)
+  const empty = fragment(0, 0, undefined, [], false)
+  expect(() => verify(video, join(part, empty))).toThrow(/samples/i)
+  expect(() => verify(video, join(empty, part))).toThrow(/samples/i)
+  expect(() => verify(video, part, box('moof', box('traf', box('tfhd', u32(0x20000, 2)))))).toThrow(/track/i)
+})
 
 describe('the fragments passed to MediaSource', () => {
   it('reads video configuration and track defaults independently of the audio track', () => {

@@ -102,7 +102,8 @@ export type Input =
   | { type: 'start', init: ArrayBuffer, pts: number, from: number, zero?: number, decoderUrl?: string, pictureRate?: CadencePictureRate }
   | { type: 'picture-rate', pictureRate: CadencePictureRate }
   | { type: 'fragment', data: ArrayBuffer }
-  | { type: 'end' }
+  /** Diagnostic confirmation of the plans after the final buffered searches. */
+  | { type: 'end', confirm?: true }
   | { type: 'surface', time: number, frame: VideoFrame }
   | Clock
 
@@ -146,4 +147,4 @@ export type Output = CadenceEvent | Picture | Swatch | { type: 'received', bytes
   | Diagnostic
   | { type: 'saved-end', samples: Sample[] }
   | { type: 'surface', time: number, grid?: Uint8ClampedArray<ArrayBuffer> }
-  | { type: 'plans', revision: number, plans: CadencePlan[], decisions: CadenceDecision[] }
+  | { type: 'plans', revision: number, plans: CadencePlan[], decisions: CadenceDecision[], settled?: true }

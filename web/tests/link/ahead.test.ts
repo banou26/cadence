@@ -35,11 +35,12 @@ const recorded = ({ q, asks }: Question<number>, f: GFollow): Answer => {
   return { sum: s.sum, answers }
 }
 
-const play = async (pairs: LinkPair[], strict: boolean, room: number, follows?: GFollow[], respond = scripted, most = 1, margin = 0) => {
+const play = async (pairs: LinkPair[], strict: boolean, room: number, follows?: GFollow[], respond = scripted, most = 1, margin = 0, details = true) => {
   let current: GFollow | undefined
   let submits = 0, batches = 0, peak = 0, carries = 0, opened = 0, running = 0, together = 0
   const answer = (query: Question<number>) => current ? recorded(query, current) : respond(query)
   const ops: Ops<number> = {
+    skipRejected: !details,
     decisive: (q, k) => hash([q, k]),
     decisiveSum: (q, k) => {
       current = follows?.find((f) => f.p0 === q && f.k0 === k)
@@ -84,7 +85,7 @@ const play = async (pairs: LinkPair[], strict: boolean, room: number, follows?: 
       settle: async () => { over = true; running-- },
     }
   }
-  const result = await chains(most > 1 ? { ...ops, beside: { most: () => most, open } } : ops, pairs, strict, REF.CHAIN, margin).catch((error: unknown) => {
+  const result = await chains(most > 1 ? { ...ops, beside: { most: () => most, open } } : ops, pairs, strict, REF.CHAIN, margin, details).catch((error: unknown) => {
     // none goes on beside the one that failed
     expect(running).toBe(1)
     throw error
@@ -94,6 +95,75 @@ const play = async (pairs: LinkPair[], strict: boolean, room: number, follows?: 
 }
 
 const motion = (dx: number) => [1, 0, dx, 0, 1, 0, 0, 0, 1]
+
+describe('a previous follow takes a candidate while the next seed waits', () => {
+  const allMoves = ({ asks }: Question<number>): Answer => ({
+    sum: 100, answers: asks.map(a => a.ms.map(() => [0, 1, 0, 1])),
+  })
+  const parallel = async (pairs: LinkPair[], strict: boolean, opened: number) => {
+    const plain = await play(pairs, strict, 0, undefined, allMoves)
+    for (const room of [0, 32]) {
+      const got = await play(pairs, strict, room, undefined, allMoves, 2)
+      expect(got.result).toEqual(plain.result)
+      expect(got.opened).toBe(opened)
+    }
+    return plain.result
+  }
+  const candidates = (a: number, b: number, rest: number[]) => Array.from({ length: 9 }, (_, i) => ({
+    matrices: [motion(0), ...(i ? rest : [a, b]).map(motion)],
+    supports: i ? [0, ...rest.map(() => 0.001)] : [0, 0.1, 0.09],
+  }))
+
+  it('retains the nearer candidate and removes the other from the distance map', async () => {
+    const result = await parallel(candidates(4, -5, [4, -5]), false, 2)
+    expect(result.kept).toHaveLength(2)
+    for (const step of result.follows[1]!.steps) expect([...step.off.keys()]).toEqual([2])
+  })
+
+  it('retains a non-strict miss even when its nearest candidate was taken', async () => {
+    const result = await parallel(candidates(10, -2, [10]), false, 2)
+    expect(result.kept).toHaveLength(1)
+  })
+
+  it.for([false, true])('restarts if a new first candidate has an invalid far corner, strict %s', async (strict) => {
+    // All coefficients are finite. At the right edge y / (1919 - x)
+    // is 0/0. The first corner alone can already lose the comparison.
+    const pairs = candidates(3, 2, [3, 0, 2])
+    for (const pair of pairs.slice(1)) pair.matrices[2] = [1, 0, 100, 0, 1, 0, -1, 0, 1919]
+    const result = await parallel(pairs, strict, 3)
+    expect(result.kept).toHaveLength(1)
+    expect(result.follows[1]!.kept).toBe(false)
+    for (const room of [0, 32]) {
+      const live = await play(pairs, strict, room, undefined, allMoves, 2, 0, false)
+      expect(live.result).toEqual({ ...result, follows: [], agrees: [] })
+    }
+  })
+
+  it('starts over on a tie even when the two candidates share the same matrix object', async () => {
+    const pairs = candidates(4, 4, [4, 4])
+    for (const pair of pairs) pair.matrices[2] = pair.matrices[1]!
+    const result = await parallel(pairs, false, 3)
+    expect(result.follows[1]!.chain.picks.get(1)).toBe(2)
+  })
+
+  it('retries a pruned seed after a previous chain claims its third step’s nearest strict miss', async () => {
+    const pairs = candidates(1, 10, [1, 21])
+    pairs[1]!.matrices[2] = motion(10)
+    const plain = await play(pairs, true, 0, undefined, allMoves)
+    expect(plain.result.kept).toHaveLength(2)
+    expect(plain.result.kept[1]!.picks.get(2)).toBe(2)
+    for (const room of [0, 32]) {
+      const live = await play(pairs, true, room, undefined, allMoves, 2, 0, false)
+      expect(live.opened).toBe(3)
+      expect(live.result).toEqual({ ...plain.result, follows: [], agrees: [] })
+    }
+  })
+
+  it('starts over when losing the first strict miss exposes a change of speed', async () => {
+    const result = await parallel(candidates(1, 10, [1, 21]), true, 3)
+    expect(result.follows[1]!.steps[0]!.speeds).toEqual([0, 1, 0, 1])
+  })
+})
 
 describe('an invalid prediction is not a measurement', () => {
   const scale = (x: number) => [x, 0, 0, 0, 1, 0, 0, 0, 1]
@@ -290,5 +360,68 @@ describe.skipIf(!CASES.length).for(CASES)('the recorded votes of %s by seed and 
       }
       expect(steps.map((s) => [s.q, s.state, s.cands])).toEqual(w.steps!.slice(0, kept ? undefined : steps.length).map((s) => [s.q, s.state, s.cands]))
     })
+  })
+})
+
+describe('a seed still needing two moves', () => {
+  const step = (x: number | undefined) => ({
+    matrices: x === undefined ? [motion(0)] : [motion(0), motion(x)],
+    supports: x === undefined ? [1] : [0, 0.1],
+  })
+  const probe = async (pairs: LinkPair[], seed: number, skip: boolean, strict = false, redraw: number[] = [], stop = -1, needed = 3) => {
+    const asked: number[] = []
+    const ops: Ops<number> = {
+      skipRejected: skip,
+      decisive: () => 1, decisiveSum: () => 100,
+      carry: (region, m) => { matrixWords(inverse(m)); return hash([region, m]) },
+      keep: (region, q, k) => hash([region, q, k]),
+      ask: async (q, _region, asks) => {
+        asked.push(q)
+        const answers = asks.map(a => a.ms.map(m => {
+          matrixWords(m)
+          return pairs[q]!.matrices.length > 1 ? [0, 1, 0, 1] : redraw.includes(q) ? [0, 0, 0, 0] : [1, 0, 1, 1]
+        }))
+        return { sum: q === stop ? 0 : 50, answers }
+      },
+      owned: async () => [], settle: async () => {},
+    }
+    return { asked, result: await follow(ops, pairs, seed, 1, new Set(), strict, undefined, needed) }
+  }
+
+  it.for([false, true])('rejects an isolated second move before reading the gap, reverse %s', async (reverse) => {
+    const pairs = [4, undefined, 6, 400, 401].map(step)
+    if (reverse) pairs.reverse()
+    const seed = reverse ? 4 : 0
+    expect((await probe(pairs, seed, false)).asked).toHaveLength(2)
+    expect((await probe(pairs, seed, true)).asked).toEqual([])
+    expect((await probe(pairs, seed, true, false, [], -1, 2)).result).toEqual((await probe(pairs, seed, false, false, [], -1, 2)).result)
+  })
+
+  it.for([
+    { moves: [4, 0.75, -2.5], seed: 0 },
+    { moves: [4, undefined, 7, 6], seed: 0 },
+    { moves: [4, 4, undefined, 9], seed: 1 },
+    { moves: [14, undefined, 4, -1], seed: 2 },
+    { moves: [4, 9, 19], seed: 0, strict: true },
+    { moves: [4, undefined, undefined, undefined, -1, undefined, undefined, undefined, -6, -7.25], seed: 0, redraw: [1, 2, 3] },
+    { moves: [4, ...Array(7).fill(undefined), 6, ...Array(7).fill(undefined), 6], seed: 0 },
+  ])('preserves a possible third move with seed $seed and moves $moves', async ({ moves, seed, strict, redraw }) => {
+    const pairs = moves.map(step)
+    const want = await probe(pairs, seed, false, strict, redraw)
+    expect(want.result.chain.picks.size).toBeGreaterThanOrEqual(3)
+    expect(await probe(pairs, seed, true, strict, redraw)).toEqual(want)
+  })
+
+  it('keeps the failure of a singular second move inside the search radius', async () => {
+    const pairs = [2000, undefined, 2000].map(step)
+    pairs[2]!.matrices[1]![4] = 0
+    for (const skip of [false, true]) await expect(probe(pairs, 0, skip)).rejects.toBe(INVALID_MATRIX)
+  })
+
+  it('rechecks the original path on an invalid motion without promoting an unused alternative to an error', async () => {
+    const pairs = [4, undefined, 4].map(step)
+    pairs[2]!.matrices.push(motion(-Number.MAX_VALUE))
+    for (const skip of [false, true]) await expect(probe(pairs, 0, skip)).rejects.toBe(INVALID_MATRIX)
+    expect(await probe(pairs, 0, true, false, [], 1)).toEqual(await probe(pairs, 0, false, false, [], 1))
   })
 })

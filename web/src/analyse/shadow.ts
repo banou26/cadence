@@ -656,7 +656,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       let aligned: ReadonlySet<number> | undefined
       let secondary: Track[] = []
       try {
-        const ch = await chains(chainCard, linkPairs, stride === 1 && !s.noise!.stepped, REF.CHAIN, local ? LINK_MARGIN : 0)
+        const ch = await chains(chainCard, linkPairs, stride === 1 && !s.noise!.stepped, REF.CHAIN, local ? LINK_MARGIN : 0, tapOn())
         if (tapOn()) tapStage('chains', chainsValue(ch))
         const scratch = new Float32Array(18)
         const rigid = await rigidOf(chainCard, linkPairs, ch.merged, tapOn() ? undefined : (m) => matrixWords(m, scratch))

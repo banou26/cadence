@@ -223,6 +223,44 @@ describe('a follow\'s rules on made-up pairs', () => {
     }
   })
 
+  it.for([false, true])('retains the chains and every read without a distance or merge log, strict %s', async (strict) => {
+    const pairs = Array.from({ length: 13 }, (_, q) => ({
+      matrices: [T(0), T(q === 3 ? 4.8 : 4), T(-6), T(q === 3 ? 4.8 : 10)],
+      supports: [0, 0.1 - q * 0.0001, 0.07, 0],
+    }))
+    const run = async (details: boolean) => {
+      const reads: number[][] = []
+      const ops = scripted(50, (q, asks) => asks.map(a => a.ms.map(m => {
+        reads.push([q, ...m])
+        return MOVES
+      })))
+      const result = await chains(ops, pairs, strict, REF.CHAIN, 0.001, details)
+      return { reads, ...result }
+    }
+    const full = await run(true)
+    expect(full.kept.length).toBeGreaterThan(1)
+    expect(full.agrees.length).toBeGreaterThan(0)
+    expect(full.follows.some(f => f.steps.some(s => s.off.size))).toBe(true)
+    expect(await run(false)).toEqual({ ...full, follows: [], agrees: [] })
+  })
+
+  it.for([true, false])('keeps the exact nearer candidate after a late corner or an exact tie, details %s', async (details) => {
+    const first = T(3), second = T(3 + 2 * Number.EPSILON)
+    first[0] = 1 + Number.EPSILON
+    const pairs = [2, 3, 4].map((x, q) => ({
+      matrices: q === 1 ? [T(0), first, second] : [T(0), T(x)],
+      supports: q === 1 ? [0, 0.001, 0.001] : [0, q ? 0.001 : 0.1],
+    }))
+    const ops = scripted(50, (_q, asks) => asks.map(a => a.ms.map(() => MOVES)))
+    const read = async () => (await chains(ops, pairs, true, REF.CHAIN, 0, details)).kept[0]!.picks.get(1)
+    expect(await read()).toBe(2)
+    pairs[1]!.matrices = [T(0), second, first]
+    expect(await read()).toBe(1)
+    first[0] = 1
+    first[2] = second[2]!
+    expect(await read()).toBe(1)
+  })
+
   it('uses the current ownership set directly for serial follows', async () => {
     const pairs = Array.from({ length: 8 }, (_, i) => ({ matrices: [T(0), T(4)], supports: [0, 0.1 - i / 1000] }))
     const ops = scripted(0, () => [])

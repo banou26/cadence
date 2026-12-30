@@ -16541,3 +16541,21 @@ workload with four fifths of starts outside the retained window used
 than 0.2% in both comparisons. These Node 26.14.0 measurements cover
 packet lists, timestamp lookups and presentation intervals. They
 exclude decoding, picture checks, rendering and player timing.
+
+## Stop a motion search before an unreachable third move, 30 December 2026
+
+A search needs three moves. Test where the seed can reach and where
+one more move can lead, including a hold, a change of speed and a
+return past the seed. When a prior search takes a candidate, reconsider
+a search that needed it, including a strict miss that hid a possible
+speed change. Preserve every dependency on a nonfinite displacement.
+Keep diagnostic searches complete.
+
+Compared with alpha.29 (51d0461c), the replay of 48 recorded shots on
+a Ryzen AI 9 HX 370 used 2668 instead of 2994 million instructions
+in the median of twelve trials with four concurrent searches. This
+measures CPU work with recorded answers. With one search, 1534 instead
+of 1546 million. The three schedules kept every accepted chain and
+region in order. The negative controls removed the third-move test,
+a strict dependency, the return after a hold and the singular-matrix
+check separately. Each changed a test result.

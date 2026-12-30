@@ -1886,6 +1886,11 @@ Once at least one move is shared, stop if every possible completion of
 the overlap gives the same decision at 80%. Disjoint chains outside
 the allowed gap need no projection.
 
+Outside diagnostic recording, keep the accepted chains and their
+merges. Omit the per-step distance maps and history of attempts.
+Stop measuring a competing candidate at the first corner already
+as far as the current nearest, since a tie keeps the earlier one.
+
 For solved tracks, compare each step and check the total displacement
 of each run where both tracks move. A failed run ends the comparison.
 So does a shortfall that even agreement on every remaining step cannot
@@ -1932,8 +1937,15 @@ prediction. Check the actual path normally. Device errors still stop the run.
 Four of five seeds lead to no chain. On such a device follow the next three
 beside the current one, each as if all seeds before it had led nowhere. Take
 the results in the order of the seeds. A chain that is kept takes its
-candidates, and whatever had asked about one of them starts again. So the
-chains are those of one seed after the other. Their questions leave once the
+candidates. Restart a later search if it lost its seed, a chosen nearest
+candidate or the nearest candidate of a strict miss. A strict miss
+can expose a speed change. A non-strict miss already excludes every
+candidate farther away. Retain the first on a tie. For any nonfinite
+corner displacement or prediction, track every candidate since a
+removal can expose a NaN as the first distance. Remove newly claimed
+candidates from recorded distance maps, even for a search that kept
+its answer. During diagnostics restart on every claimed candidate
+examined, including the more distant ones. Their questions leave once the
 worker has nothing else to do, each chain's in a submission of its own, and
 share a wait within the limits below. Consult playback before each submission,
 and again each time that it held one back. Send nothing for chains that ended
@@ -1948,6 +1960,13 @@ A chain counts only with its least number of moves, usually three. End a follow
 once it has fewer and no pair still in reach, on either side, has a free candidate
 that the expected motion would let it move with. A hold or a redraw does not change
 the expected motion, so this needs no reading. The chain is refused either way.
+When the seed still needs two moves and only accepted chains are
+required, try every possible next move before a new read. A hold in
+the gap leaves that move alone in the new fit. A gap of at most four
+pairs may keep the seed as well. After a forward move, test the return
+past the seed with the same choice of slope. Stop only when none of
+these possibilities reaches a third move. Keep the usual reads for
+a possible invalid matrix, an outward retry and a diagnostic call.
 Reuse these nearest candidates only until the next measured move in this
 follow. Check ownership even when computing a candidate for later use.
 For each direction keep the nearest move and its

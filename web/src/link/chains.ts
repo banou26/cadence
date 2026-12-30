@@ -7,6 +7,7 @@ import type { Matrix } from '../seeds/host.ts'
 
 import { f32, power } from '../host.ts'
 import { IDENTITY_MATRIX, shift } from '../seeds/host.ts'
+import { tapOn } from '../stages.ts'
 
 /** The reference's constants of the chains, by name (tracks.py and the defaults of its functions). */
 export const REF = {
@@ -47,6 +48,8 @@ type Counts = [number, number]
 /** What the card does for the chains. Regions are handles the card keeps; `ask` is the one read-back of a pair: the
  * f32 sum of `region` and every ask's numbers. */
 export type Ops<R> = {
+  /** Only accepted chains are needed. Omit further steps of a provably rejected seed. */
+  skipRejected?: boolean
   /** pair q's candidate k's decisive cells as a region, and their sum */
   decisive: (q: number, k: number) => R
   decisiveSum: (q: number, k: number) => number
@@ -369,16 +372,21 @@ export const followsDirection = (step: number[], prior: number[], tolerance: num
 }
 
 /** The candidates that belong to a chain. */
-type Used = { has: (key: string) => boolean }
+type Used = { has: (key: string) => boolean, nearest?: (key: string) => void }
 
 // Only the membership of a candidate changes during a chain search. The
 // matrices, their eight corner shifts and the keys are fixed for this call.
-type Candidates = { cs: Matrix[], shifts: number[][], keys: string[] }
+type Candidates = { cs: Matrix[], shifts: number[][], keys: string[], finite: boolean }
 const candidatesOf = (pairs: LinkPair[]) => {
   const seen: Candidates[] = []
   return (q: number) => {
-    const cs = pairs[q]!.matrices
-    return seen[q] ??= { cs, shifts: cs.map(shift), keys: cs.map((_, c) => keyOf(q, c)) }
+    const cached = seen[q]
+    if (cached) return cached
+    const cs = pairs[q]!.matrices, shifts = cs.map(shift)
+    const finite = shifts.every(s => s.every(Number.isFinite))
+    const pair = { cs, shifts, keys: cs.map((_, c) => keyOf(q, c)), finite }
+    seen[q] = pair
+    return pair
   }
 }
 
@@ -398,22 +406,34 @@ const trendAt = ({ last, prior }: Trend, q: number) => {
 }
 
 /** The motion expected at pair q and the free candidate nearest it: what a step can move with, before any reading. */
-const nearestOf = (pair: Candidates, q: number, used: Used, strict: boolean, trend: Trend) => {
+const nearestOf = (pair: Candidates, q: number, used: Used, strict: boolean, trend: Trend, details: boolean) => {
   const { expected, ones } = trendAt(trend, q)
   const big = maxAbs(expected)
   const tol = 1 + 0.05 * big, wide = 2 + big
   const { cs, shifts, keys } = pair
-  const off = new Map<number, number>()
-  let first = -1
+  const off = details ? new Map<number, number>() : undefined
+  let first = -1, best = Infinity
   for (let c = 1; c < cs.length; c++) {
     if (used.has(keys[c]!)) continue
     const s = shifts[c]!
     let distance = 0
-    for (let i = 0; i < s.length; i++) distance = Math.max(distance, Math.abs(s[i]! - expected[i]!))
-    off.set(c, distance)
-    if (first < 0 || distance < off.get(first)!) first = c
+    for (let i = 0; i < s.length; i++) {
+      distance = Math.max(distance, Math.abs(s[i]! - expected[i]!))
+      if (!off && first >= 0 && distance >= best) break
+    }
+    off?.set(c, distance)
+    if (first < 0 || distance < best) { first = c; best = distance }
   }
-  const close = first >= 0 && off.get(first)! < (ones || strict ? tol : wide)
+  const close = first >= 0 && best < (ones || strict ? tol : wide)
+  // Removing a more distant candidate cannot change the nearest one.
+  // A strict miss can hide a speed change. A non-strict miss rules out all others.
+  if (used.nearest) {
+    // Dropping a loser can expose a NaN as the first distance. No later
+    // candidate can beat it. Check all corners even after an early cutoff.
+    if (!pair.finite || !Number.isFinite(big)) {
+      for (let c = 1; c < cs.length; c++) used.nearest(keys[c]!)
+    } else if (first >= 0 && (close || strict)) used.nearest(keys[first]!)
+  }
   let speedsAsk = false
   if (first >= 0 && !close && strict) {
     speedsAsk = followsDirection(shifts[first]!, trend.last.shift, tol)
@@ -486,10 +506,11 @@ const motionFor = (plan: Plan, state: State) => state === HOLD ? IDENTITY_MATRIX
 
 /** tracks._follow: the chain from candidate k0 of pair p0, forwards then backwards.
  * A retry at an existing end follows only its outward direction. A chain is worth following only if it comes to
- * `needed` moves: once no pair in reach has a candidate to move with and it has fewer, the follow ends where it is. */
+ * `needed` moves: once no pair in reach has a candidate to move with and it has fewer, the follow ends where it is.
+ * Without details keep the decisions and regions but no per-step log. */
 export const follow = async <R>(
   ops: Ops<R>, pairs: LinkPair[], p0: number, k0: number, used: Used, strict: boolean,
-  outward?: 1 | -1, needed = 0, odds: Odds = new Map(), candidates = candidatesOf(pairs),
+  outward?: 1 | -1, needed = 0, odds: Odds = new Map(), candidates = candidatesOf(pairs), details = true,
 ): Promise<Followed<R>> => {
   const seed = { q: p0, shift: candidates(p0).shifts[k0]! }
   let trend: Trend = { last: seed }, reverse: Trend = trend
@@ -503,26 +524,59 @@ export const follow = async <R>(
   let prior: { expected: number[], m: Matrix } | undefined
   const planAt = (q: number, trend: Trend, known?: ReturnType<typeof nearestOf>) => {
     const pair = candidates(q)
-    const near = known ?? nearestOf(pair, q, used, strict, trend)
+    const near = known ?? nearestOf(pair, q, used, strict, trend, details)
     const { expected } = near
     if (expected !== prior?.expected) prior = { expected, m: motionOf(expected) }
     return planOf(pair, q, near, prior.m)
   }
   // Holds and redraws leave the fit unchanged. A competing pick already asked about invalidates the whole follow.
   const reachable = new Map<number, ReturnType<typeof nearestOf>>()
-  const mayMove = (q: number, step: 1 | -1, trend: Trend) => {
+  let onward: Map<number, boolean> | undefined
+  const mayMove = (q: number, step: 1 | -1, trend: Trend, known?: typeof reachable, needTwo = false): boolean => {
     for (; !endOf(q, pairs.length, 0, trend.last.q); q += step) {
-      // An identity alone can never extend a chain with a move.
       if (pairs[q]!.matrices.length === 1) continue
-      let near = reachable.get(q)
+      let near = known?.get(q)
       if (!near) {
-        near = nearestOf(candidates(q), q, used, strict, trend)
-        reachable.set(q, near)
+        near = nearestOf(candidates(q), q, used, strict, trend, details && !!known)
+        known?.set(q, near)
       }
-      if (near.close || near.speedsAsk) return true
+      if (!near.close && !near.speedsAsk) continue
+      if (!needTwo) return true
+      // Before the first move the trend is the seed alone. A hold drops
+      // the seed from the new fit. Only consecutive redraws keep it.
+      let enough = onward?.get(q)
+      if (enough === undefined) {
+        const next = { q, shift: candidates(q).shifts[near.first]! }
+        const another = (line: boolean) =>
+          mayMove(q + step, step, { last: next, prior: line ? seed : undefined }) ||
+          (step === 1 && mayMove(p0 - 1, -1, { last: seed, prior: line ? next : undefined }))
+        const gap = Math.abs(q - p0)
+        enough = (gap > 1 && another(false)) || (gap <= REF.GAP && another(true))
+        ;(onward ??= new Map()).set(q, enough)
+      }
+      if (enough) return true
     }
     return false
   }
+  // A refused path could still have encountered an invalid vote or
+  // carry before its only possible move. In doubt measure it as usual.
+  const safe = () => predicted(() => {
+    const finite = (m: Matrix) => {
+      if (m.length !== 9) return false
+      for (const x of m) if (!Number.isFinite(f32(x))) return false
+      return true
+    }
+    const valid = (m: Matrix) => {
+      const inv = inverse(m)
+      return finite(m) && finite(finer(inv, 0.125)) && finite(finer(inverse(inv), 0.125))
+    }
+    if (!valid(motionOf(seed.shift))) return false
+    for (const near of reachable.values()) {
+      if (!near.cs.every(finite)) return false
+      if ((near.close || near.speedsAsk) && !valid(near.cs[near.first]!)) return false
+    }
+    return true
+  })
   for (const step of [1, -1] as const) {
     if (outward && outward !== step) continue
     let region = step === 1 ? ops.carry(ops.decisive(p0, k0), pairs[p0]!.matrices[k0]!) : ops.decisive(p0, k0)
@@ -606,45 +660,47 @@ export const follow = async <R>(
     }
     for (;;) {
       why = endOf(q, pairs.length, misses, trend.last.q)
-      if (!why && picks.size < needed && !mayMove(q, step, trend) && (step === -1 || outward || !mayMove(p0 - 1, -1, reverse))) why = 'short'
+      if (!why && picks.size < needed) {
+        const two = !!ops.skipRejected && needed === 3 && picks.size === 1 && !outward && !pending
+        const possible = (second: boolean) => mayMove(q, step, trend, reachable, second) ||
+          (step === 1 && !outward && mayMove(p0 - 1, -1, reverse, reachable, second))
+        if (!possible(two) && (!two || !onward || safe() || !possible(false))) why = 'short'
+      }
       if (why) break
       const current: Reading<R> = pending ?? await read()
       const { expected, ones, tol, wide, off, cs, first, close, speedsAsk, expectedMotion, back } = current.plan
       const { sum, answers } = current.answer
       if (!(sum > least)) { why = 'sliver'; break }
-      let cands: number[] = []
-      let speeds: number[] | undefined
-      if (close) cands = [first]
-      else if (speedsAsk) {
-        speeds = answers[1]![0]!
-        if (speeds[2]! < 1 / 3 && speeds[3]! >= 0.1) cands = [first]
+      const speeds = speedsAsk ? answers[1]![0]! : undefined
+      const matched = close || (!!speeds && speeds[2]! < 1 / 3 && speeds[3]! >= 0.1)
+      const vote = matched || !speedsAsk ? answers[0]![0]! : answers[0]![1]!
+      const m = matched ? cs[first]! : expectedMotion
+      const rec: Step | undefined = off && { q, step, expected, ones, tol, wide, off, cands: matched ? [first] : [], m, vote, state: REDRAW }
+      if (rec) {
+        if (speeds) rec.speeds = speeds
+        steps.push(rec)
       }
-      const vote = cands.length || !speedsAsk ? answers[0]![0]! : answers[0]![1]!
-      const m = cands.length ? cs[cands[0]!]! : expectedMotion
-      const rec: Step = { q, step, expected, ones, tol, wide, off, cands, m, vote, state: REDRAW }
-      if (speeds) rec.speeds = speeds
-      steps.push(rec)
       let motion: Matrix
       if (vote[2]! >= 0.5 && vote[0]! >= 0.75) {
         states.set(q, HOLD)
         motion = IDENTITY_MATRIX
         misses = 0
-      } else if (cands.length && vote[1]! >= 0.5) {
+      } else if (matched && vote[1]! >= 0.5) {
         states.set(q, MOVE)
-        picks.set(q, cands[0]!)
+        picks.set(q, first)
         motion = m
-        trend = moved(trend, q, candidates(q).shifts[cands[0]!]!, misses)
+        trend = moved(trend, q, candidates(q).shifts[first]!, misses)
         // The first forward move can also set the slope when returning past the seed.
         if (step === 1 && trend.prior === seed) reverse = { last: seed, prior: trend.last }
         misses = 0
         reachable.clear()
       } else {
-        rec.back = back
+        if (rec) rec.back = back
         if (back.length) {
           const explains = answers[0]!.slice(speedsAsk ? 2 : 1).map((v) => v[1]!)
-          rec.explains = explains
+          if (rec) rec.explains = explains
           if (Math.max(...explains) >= Math.max(0.5, vote[1]!)) {
-            rec.state = 'snap back'
+            if (rec) rec.state = 'snap back'
             why = 'snap back'
             break
           }
@@ -653,13 +709,14 @@ export const follow = async <R>(
         motion = expectedMotion
         misses++
       }
-      rec.state = states.get(q)!
-      oddsOf(odds, current.plan, states.get(q - step)!, states.get(q - 2 * step))[rec.state]++
-      pending = current.next?.get(rec.state)
+      const state = states.get(q)!
+      if (rec) rec.state = state
+      oddsOf(odds, current.plan, states.get(q - step)!, states.get(q - 2 * step))[state]++
+      pending = current.next?.get(state)
       // The selected child was advanced from this exact state. On a backward
       // redraw even a missed prediction already carried the expected motion for the vote.
-      const r = pending?.prior ?? advance(ops, step, region, q, motion, picks.get(q), rec.state === REDRAW ? current.seen : undefined)
-      if (adopt && (pending?.prior || (rec.state === REDRAW && current.seen !== undefined))) {
+      const r = pending?.prior ?? advance(ops, step, region, q, motion, picks.get(q), state === REDRAW ? current.seen : undefined)
+      if (adopt && (pending?.prior || (state === REDRAW && current.seen !== undefined))) {
         adopt(r.here)
         if (r.next !== r.here) adopt(r.next)
       }
@@ -752,17 +809,27 @@ export const seedsOf = (pairs: LinkPair[]) => {
 
 export type Chained<R> = { kept: Chain<R>[], merged: Chain<R>[], follows: (Followed<R> & { p0: number, k0: number, kept: boolean })[], agrees: { i: number, j: number, agree: boolean }[] }
 
-/** The candidates in use as one follow sees them. It remembers those it has asked about, since one of them taken
- * afterwards makes the follow worthless. */
+/** A speculative search restarts only when an earlier chain takes a
+ * candidate that can change one of its decisions. Record every dependency
+ * when tracing submissions for diagnostics. */
 const viewOf = (taken: Iterable<string>) => {
   const keys = new Set(taken), asked = new Set<string>()
+  const all = tapOn()
+  let changed = false
   return {
-    has: (key: string) => { asked.add(key); return keys.has(key) },
-    /** Take more of them. False: the follow has asked about one of these. */
+    has: (key: string) => { if (all) asked.add(key); return keys.has(key) },
+    nearest: (key: string) => { asked.add(key) },
     take: (more: string[]) => {
       if (more.some((key) => asked.has(key) && !keys.has(key))) return false
       for (const key of more) keys.add(key)
+      changed = true
       return true
+    },
+    finish: (steps: Step[]) => {
+      if (!changed) return
+      for (const { q, off } of steps) {
+        for (const k of off.keys()) if (keys.has(keyOf(q, k))) off.delete(k)
+      }
     },
   }
 }
@@ -770,8 +837,8 @@ const viewOf = (taken: Iterable<string>) => {
 /** tracks._chains: strongest seeds first. A chain needs CHAIN moves and more moves than redraws.
  * With a support margin a nearly tied seed at a broken end can extend its own chain once.
  * Four of five seeds lead to no chain and leave only themselves behind, so where the card allows it the next ones run
- * beside a follow as if it were one of those. A chain that is kept starts those again that looked at its candidates. */
-export const chains = async <R>(ops: Ops<R>, pairs: LinkPair[], strict: boolean, moves = REF.CHAIN, margin = 0): Promise<Chained<R>> => {
+ * beside a follow as if it were one of those. Without details return the kept and merged chains alone. */
+export const chains = async <R>(ops: Ops<R>, pairs: LinkPair[], strict: boolean, moves = REF.CHAIN, margin = 0, details = true): Promise<Chained<R>> => {
   const used = new Set<string>()
   const kept: Chain<R>[] = []
   const ends = new Map<string, { index: number, step: 1 | -1 }>()
@@ -781,7 +848,7 @@ export const chains = async <R>(ops: Ops<R>, pairs: LinkPair[], strict: boolean,
   const candidates = candidatesOf(pairs)
   const start = (p: number, k: number, view: Used, outward?: 1 | -1) => {
     const own = ops.beside?.open() ?? ops
-    const done = follow(own, pairs, p, k, view, strict, outward, moves, odds, candidates)
+    const done = follow(own, pairs, p, k, view, strict, outward, moves, odds, candidates, details)
     // Nobody waits for one that is given up.
     done.catch(() => {})
     return { own, done }
@@ -811,13 +878,20 @@ export const chains = async <R>(ops: Ops<R>, pairs: LinkPair[], strict: boolean,
       const end = ends.get(key)
       if (used.has(key) && !end) continue
       // Only speculative follows can lose a candidate to a preceding seed.
-      const run = early.get(key) ?? start(p, k, used, end?.step)
+      const pending = early.get(key)
+      const run = pending ?? start(p, k, used, end?.step)
       early.delete(key)
       used.add(key)
       startFrom(i + 1)
       const f = await run.done
-      const redraws = [...f.chain.states.values()].filter((s) => s === REDRAW).length
-      const ok = f.chain.picks.size >= moves && f.chain.picks.size > redraws
+      pending?.view.finish(f.steps)
+      let ok = f.chain.picks.size >= moves
+      if (ok) {
+        let redraws = 0
+        for (const state of f.chain.states.values()) {
+          if (state === REDRAW && ++redraws >= f.chain.picks.size) { ok = false; break }
+        }
+      }
       if (ok) {
         const taken = [...f.chain.picks].map(([q, c]) => keyOf(q, c))
         for (const x of taken) used.add(x)
@@ -840,14 +914,14 @@ export const chains = async <R>(ops: Ops<R>, pairs: LinkPair[], strict: boolean,
         }
       }
       await run.own.settle(ok ? [...f.chain.regions.values()] : [])
-      follows.push({ ...f, p0: p, k0: k, kept: ok })
+      if (details) follows.push({ ...f, p0: p, k0: k, kept: ok })
     }
   } finally {
     // All at once: one that cannot settle leaves no other running.
     await Promise.all([...early.keys()].map(drop))
   }
   const agrees: Chained<R>['agrees'] = []
-  return { kept, merged: merge(kept, pairs, agrees), follows, agrees }
+  return { kept, merged: merge(kept, pairs, details ? agrees : undefined), follows, agrees }
 }
 
 /** Exact sum of doubles (Python's math.fsum, Shewchuk's partials). */

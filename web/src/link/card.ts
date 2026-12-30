@@ -547,6 +547,7 @@ export const cardOn = async (
       }
     }
     const chainOps = {
+      skipRejected: !keepParts && !tapOn(),
       decisive: (q: number, k: number) => {
         const source = candidate(q, k)
         if (typeof source === 'number') return source

@@ -1250,6 +1250,50 @@ describe('the card on a made-up device', () => {
     await expect(c.batch([move(5.4)])).rejects.toThrow('heldRows')
   })
 
+  it('keeps neighbour records across a rest and protects the retained slot in the next batch', async () => {
+    const costs = { ...fast(), ['follows 1+0 selected']: { rows: H, ms: 0 }, ['stuck 1+0 selected']: { rows: H, ms: 0 } }
+    const { c, e, g, words } = await card(32, undefined, costs, false, false, true)
+    const move = pan([6])
+    const writes: number[] = [], used: number[] = []
+    const upload = g.device.queue.writeBuffer.bind(g.device.queue)
+    using calls = vi.spyOn(g.device.queue, 'writeBuffer').mockImplementation((...args) => {
+      const [b, at, data, , size] = args
+      if (b === c.follow && at >= frameAt(0, 1) * 4 && at < outputAt(0, 1) * 4) writes.push(at / 4)
+      if (!at && b.size === 2 * PIECES * 256 && data instanceof Uint32Array) {
+        for (let i = 0; i < size!; i += 64) {
+          const p = data[i + 6]!
+          if (p >= frameAt(0, 1) && p < outputAt(0, 1)) used.push(p)
+        }
+      }
+      return upload(...args)
+    })
+    const invoke = async (ts: number[], fail = false) => {
+      for (const [i, t] of ts.entries()) report(words, i, !Number.isInteger(t), !Number.isInteger(t), !Number.isInteger(t))
+      if (fail) words[DONE + 4] = H - 1
+      const pending = c.batch(ts.map(t => move(t)))
+      if (fail) await expect(pending).rejects.toThrow('follows')
+      else await expect(pending).resolves.toHaveLength(ts.length)
+    }
+    try {
+      await invoke([4.6, 5, 5.4])
+      await invoke([5.4, 5.6])
+      expect(writes).toEqual([frameAt(0, 1), frameAt(1, 1)])
+      expect(used).toEqual([frameAt(0, 1), frameAt(0, 1), frameAt(0, 1), frameAt(1, 1)])
+      // Drawing 6 still needs slot one when drawing 7 queues its write.
+      await invoke([6.4, 6.6])
+      expect(writes).toEqual([frameAt(0, 1), frameAt(1, 1), frameAt(0, 1)])
+      expect(used.slice(-2)).toEqual([frameAt(1, 1), frameAt(0, 1)])
+      await invoke([6.6], true)
+      expect(writes).toHaveLength(3)
+      await invoke([6.6])
+      expect(writes).toHaveLength(4)
+      c.forget()
+      await invoke([6.6])
+      expect(writes).toHaveLength(5)
+      expect(calls).toHaveBeenCalled()
+    } finally { c.destroy(); e.destroy() }
+  })
+
   it.for([false, true])('checks both adjusted pictures from one complete lighting proof, diagnostics %s', async (fields) => {
     const { c, e, words } = await card(32, 123, measured(), false, false, true, false, fields)
     const move = pan([10.25])

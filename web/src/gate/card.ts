@@ -770,7 +770,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   // the source frame whose working values P holds, and the shot whose follows of it the follows word holds (the word
   // is of the shot's tracks, not of the frame alone): set only once a batch that made them has come back from the card
   // (a batch that throws, even while it is encoded, leaves them unknown)
-  let prepared: { n: number, shot: Shot, lead: number, base: number, tau: number, bands: Reading[], followed: MotionChecks } | undefined
+  type FrameRecord = { n: number, at: number, shared: boolean }
+  let prepared: { n: number, shot: Shot, lead: number, base: number, tau: number, bands: Reading[], followed: MotionChecks, frame?: FrameRecord } | undefined
   let plane: { n: number, shot: Shot, lead: number, base: number, tau: number, tag: number } | undefined
   let tags = 0
   // An interrupted proof can leave completion flags in the output mask.
@@ -998,18 +999,24 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     const measure = (pairs: Pair[]) => { if (pairs.length) units.push({ kind: 'seam', output: 0, job: false, rows: pairs.length, first: 1, most: BANDS_PER_PIECE, pairs }) }
     // Most bands are known before the outputs' reach is.
     if (seam) measure(bandsOf(plans, plans.map(foreseen), previous))
-    // Look up the tiled path before saving any lighting comparisons.
-    // Upload each output's frame records once, even if its proof spans submissions.
-    const tiled: boolean[] = []
+    // When the first drawing can keep its neighbour records, slot zero
+    // is free. Give it to the output that would overwrite those records.
+    const kept = isolate && was?.shot === shot && was.base === base && was.lead === lead && was.tau === tau &&
+      was.frame?.n === plans[0]!.n ? was.frame : undefined
+    let frame = kept
+    const frames: FrameRecord[] = []
     const writeFrame = (output: number) => {
-      const known = tiled[output]
-      if (known !== undefined) return known
-      const fa = frameAt(output, T)
-      const steps = frameWords(shot, moving, plans[output]!.n, fa, recordScratch)
-      device.queue.writeBuffer(buffer, fa * 4, steps.words)
-      const shared = steps.shareColumns && (T === 1 || !!opt.readingsOnly)
-      tiled[output] = shared
-      return shared
+      if (frames[output]) return frames[output].shared
+      const n = plans[output]!.n
+      if (!isolate || frame?.n !== n) {
+        const own = frameAt(output, T)
+        const at = own === kept?.at ? frameAt(0, T) : own
+        const steps = frameWords(shot, moving, n, at, recordScratch)
+        device.queue.writeBuffer(buffer, at * 4, steps.words)
+        frame = { n, at, shared: steps.shareColumns && (T === 1 || !!opt.readingsOnly) }
+      }
+      frames[output] = frame
+      return frame.shared
     }
     const holdTable = () => pr!.table ?? e.sides.table
     // a proof's pass: its uniform (evidence.wgsl U) at `entries`, its bind group, its dispatch
@@ -1281,7 +1288,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         } else {
           const m = madeOf[u.output]!
           m.current()
-          const records = FRAME_PASSES.includes(u.kind) ? frameAt(u.output, T) : outputAt(u.output, T)
+          const records = FRAME_PASSES.includes(u.kind) ? frames[u.output]!.at : outputAt(u.output, T)
           const k = entry()
           const detail = opt.readingsOnly && u.kind === 'masks' && work[u.output]!.needed ? work[u.output]!.slot * W * DETAIL_ROWS : NONE
           // In live checks, only a possible tear needs the held neighbourhood.
@@ -1479,7 +1486,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       if (w[7] !== 0) fail(`${w[7]} words read before their pass wrote them`)
     }
     const final = outputs[count - 1]!.plan.n
-    prepared = { n: base + final, shot, lead, base, tau, followed: work[count - 1]!.followed, bands: readings.filter((b) => b.n === final) }
+    prepared = { n: base + final, shot, lead, base, tau, frame, followed: work[count - 1]!.followed, bands: readings.filter((b) => b.n === final) }
     const madeLast = jobs.at(-1)
     plane = madeLast !== undefined ? { n: list[madeLast]!.n, shot, lead, base, tau, tag: tagOf.get(madeLast)! } : wasPlane
     if (jobs.length) dirty = false

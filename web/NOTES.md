@@ -17195,3 +17195,25 @@ decoder checks, 2307 pictures from 82 inputs matched FFmpeg, as did
 1824 pictures after 360 range requests. Across 480 damaged inputs both
 portable versions agreed on 315 errors and 2467 returned pictures.
 A fresh build from the pinned FFmpeg 9.1 source reproduced the binary.
+
+## Reusing a drawing's neighbour records, 30 December 2026
+
+Keep the last frame record at its current address when the next batch
+has the same shot, drawing, lead, source offset and noise setting.
+If a later record in the batch needs that slot, put it in the first
+slot, which was left free. A failed batch keeps no record.
+
+A replay of 283 recorded attempts with 65193 outputs used the
+record writer from 2fef2554 as control. Across 26786 batches, writes
+fell from 3543 to 2240 and their size from 128190720 to 89473280
+bytes. Every one of 32047680 record words matched. In six process
+orders on Ryzen AI 9 HX 370, Node 26.14, the paired median reduction
+in CPU instructions was 16.13% and cache misses fell 17.88%. The
+saving in the isolated writer was 12.93 ms over the entire replay.
+This excludes actual device uploads, frame checks and playback.
+
+An alternate pan shader reused source samples from a shared tile.
+The shift and mask passes together took 14.86% longer on RTX 5090
+across 16 pairs, 0.23% less on M6 across 16 and 2.45% less on the
+Radeon across 12, against 2fef2554. All 14364 output checks agreed.
+Keep the existing shader.

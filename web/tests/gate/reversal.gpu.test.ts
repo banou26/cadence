@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, it } from 'vite-plus/test'
 import { TILES } from '../../src/gate/drag.ts'
-import { openHarness, POWERS } from '../rig.ts'
+import { openHarness, POWERS, writeResult } from '../rig.ts'
 
 // At 120 pictures a second the check for reversed motion takes every second picture (src/gate/drag.ts `spreadOf`), so it sees
 // the very three that it sees at 60 wherever a drawing has two pictures there. At 48, and at the 72 where 36 is checked, it
@@ -46,4 +46,16 @@ it.for(POWERS)('shares only identical reversal triples over a marked rest on %s'
   expect(r.live.readings[14]).toEqual(r.full.readings[13])
   expect(r.live.readings).toEqual(r.full.readings)
   expect(r.live.held).toEqual(r.full.held)
+})
+
+it.for(POWERS)('uploads both neighbour steps once per drawing across adjusted zooms on %s', { timeout: 120_000 }, async power => {
+  const r = await harness.page.evaluate(p => window.gate.selectedMotion(p, 123), power)
+  writeResult('steps-86-' + power + '.json', r)
+  expect(r.uncaptured).toEqual([])
+  expect(r.live).toEqual(r.full)
+  expect(r.equal).toBe(true)
+  expect(r.live[2]!.stuck).toBeGreaterThan(0)
+  expect(r.live[2]!.torn).toBeGreaterThan(0)
+  expect(r.uploads[0]).toHaveLength(2)
+  expect(r.uploads[1]).toEqual(r.uploads[0])
 })

@@ -2994,6 +2994,15 @@ Sum the six measured flags in each 15 by 15 window. The deepest bare pixel in
 any window with over 15 such pixels is the maximum of the individual depths
 of those windows. Diagnostics still produce the qualifying window centres.
 
+In live frame checks the two steps to the neighbours depend on the
+source drawing. Reuse the last such record for later adjustments of
+that drawing, including the first drawing in a new batch of the
+same shot with unchanged lead, source offset and noise setting.
+A retained record makes the first output's slot available. Use that
+slot for any later write that would overwrite the retained record.
+Keep the output and carry records separate. A failed batch, reset
+or buffer growth invalidates saved records.
+
 Preparing a drawing does not mean its neighbour comparisons are ready. Make those
 comparisons on the first output that needs them. Reuse them only at the same noise
 threshold and source position within the same shot after the batch has passed its

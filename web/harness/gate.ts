@@ -14,7 +14,7 @@ import { BAND_WORDS, readBands } from '../src/gate/seam.ts'
 import { seamOn } from '../src/gate/seam-card.ts'
 import { repairOf, units16 } from '../src/source/host.ts'
 import { HEIGHT, pictures, scenes, WIDTH } from '../tests/gate/seam-fit.ts'
-import { HOLDS, movingOf } from '../src/gate/follows.ts'
+import { frameAt, HOLDS, movingOf, outputAt } from '../src/gate/follows.ts'
 import { H, W } from '../src/host.ts'
 import { planOf } from '../src/render/host.ts'
 import { engine } from '../src/render/index.ts'
@@ -378,6 +378,16 @@ export const selectedMotion = async (power: Power, band?: number, mode: 'zoom' |
   const plans = (single ? [0.6, 1.4] : [0.4, 0.6, 1.4]).map((t) => planOf(moved, t))
   const run = async (readingsOnly: boolean) => {
     const card = await gateOn(g, e, { readingsOnly, drags: false, band })
+    const uploads: number[] = []
+    const queue = g.device.queue
+    const original = Object.getOwnPropertyDescriptor(queue, 'writeBuffer')
+    const write = queue.writeBuffer.bind(queue)
+    const moving = movingOf(tracks).length
+    queue.writeBuffer = (...args) => {
+      const [buffer, at] = args
+      if (buffer === card.follow && at >= 4 * frameAt(0, moving) && at < 4 * outputAt(0, moving)) uploads.push(at)
+      write(...args)
+    }
     try {
       const outputs = []
       for (const plan of plans) {
@@ -385,8 +395,10 @@ export const selectedMotion = async (power: Power, band?: number, mode: 'zoom' |
         const mask = await wordsOf(g.device, card.mask)
         outputs.push({ read: read!, mask })
       }
-      return { outputs, stuck: card.stats.encoded.stuck ?? 0, follows: card.stats.encoded.follows ?? 0, proofs: card.stats.proofs, dilation: card.stats.encoded.heldRows ?? 0 }
+      return { outputs, uploads, stuck: card.stats.encoded.stuck ?? 0, follows: card.stats.encoded.follows ?? 0, proofs: card.stats.proofs, dilation: card.stats.encoded.heldRows ?? 0 }
     } finally {
+      if (original) Object.defineProperty(queue, 'writeBuffer', original)
+      else Reflect.deleteProperty(queue, 'writeBuffer')
       card.destroy()
     }
   }
@@ -412,6 +424,7 @@ export const selectedMotion = async (power: Power, band?: number, mode: 'zoom' |
     const full = await run(false), live = await run(true)
     const equal = full.outputs.every(({ mask }, k) => mask.every((v, i) => v === live.outputs[k]!.mask[i]))
     return {
+      uploads: [full.uploads, live.uploads],
       equal, full: full.outputs.map((o) => o.read), live: live.outputs.map((o) => o.read),
       stuck: live.stuck, follows: live.follows, proofs: live.proofs,
       protected: plans.filter(plan => plan.kept).length, checks: full.stuck,

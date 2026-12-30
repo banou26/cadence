@@ -319,6 +319,43 @@ describe('the alignments on a recording card', () => {
     told.forEach((ms, quarter) => expect(ms, `quarter ${quarter}`).toBeCloseTo(price(32 * quarter) / 1e6, 9))
   })
 
+  it.for([960, 1920])('keeps a full quarter price only when both layouts use one dispatch at width %i', async (w) => {
+    const r = recorder({ timestamps: true, rate: (name) => name === 'measure sums' ? 3000 : 100 })
+    const choose = selectedPoints(r, 69923)
+    const times = alignmentTimes(12)
+    const map = storage(r.g.device, 32400 * 4)
+    const level = { w, h: w * 9 / 16, a: map, b: map }
+    const job = { m: IDENTITY_MATRIX, map, width: 240, factor: w / 240, cells: 32400 }
+    let settle = false, settled = false
+    times.ways.set(w, () => ({
+      pieces: false,
+      took: () => {
+        if (!settle || settled) return false
+        settled = true
+        return true
+      },
+    }))
+    const al = await alignOn(r.g, undefined, times)
+    await al.align(level, [job], 'translation', 0.02, 10)
+    const price = times.levels.get(w)!.quarter!
+    expect(price).toBeGreaterThanOrEqual(0.096)
+    settle = true
+    await al.align(level, [job], 'translation', 0.02, 10)
+    expect(settled).toBe(true)
+    // Every remaining list is too short to measure a new full quarter.
+    choose(1100)
+    for (let i = 0; i < 5; i++) await al.align(level, [job], 'translation', 0.02, 10)
+    if (w === 960) {
+      expect(times.levels.get(w)!.quarter).toBe(price)
+      expect(al.whole([[w, 10]]).fits()).toBe(true)
+    } else {
+      expect(times.levels.get(w)!.quarter).toBeUndefined()
+      expect(al.whole([[w, 10]]).fits()).toBe(false)
+    }
+    al.destroy()
+    map.destroy()
+  })
+
   it('forgets the price of a quarter when the way is settled', async () => {
     // whole quarters stay under the packer's 1 ms a unit, quarters in pieces do not
     const r = recorder({ timestamps: true, rate: (label, groups) => label === 'measure sums' ? groups <= 16 ? 36000 : 24000 : 100 })

@@ -2180,6 +2180,12 @@ Consult playback before each one and keep every timing pair. Use the
 slowest quarter for the rest of the chunk. Only quarters measured
 alone can qualify the device to combine work into a single submission.
 
+When choosing between a single dispatch and narrower pieces, keep
+the estimate from a full quarter if a quarter has the same dispatch
+in either layout. At half resolution both use 32 workgroups. At full
+resolution one layout splits that quarter into two dispatches of 16,
+so measure it again. A shorter point list cannot set this estimate.
+
 The order's evidence and the frame checks share waits within the same 16
 submissions and 12 ms on a device that takes every piece alone. Price each
 piece from its own timestamps. A piece without a price goes alone. In the

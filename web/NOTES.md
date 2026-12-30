@@ -16416,3 +16416,26 @@ used to leave three to seven temporary buffers until reclamation.
 Also release partial unions, job and zoom uniforms, grids from
 previous segments and every alignment list on interruption.
 An accepted grid belongs to the caller until it releases it.
+
+## Retaining a measured quarter across layouts, 30 December 2026
+
+On the 144-frame Frieren clip a first list of 69923 points was
+sometimes the only one long enough to price a full quarter. When the
+half-resolution trial chose its layout, dropping that price prevented
+36 steps from sharing their votes with the fits. A lone quarter at
+that level uses exactly 32 workgroups in both layouts. Keep the
+previous full estimate. At 1920 it can run as two groups of 16,
+so the choice still invalidates it. All packing and queue limits stay.
+
+A separate comparison of alpha.28 and private 164975be took 119.505
+and 119.614 seconds respectively on RTX 5090 and 158.662 and 154.734
+seconds on M6. The Frieren penalty on the desktop prompted the trace.
+Both builds could lose the estimate. Against add75f78 (after alpha.28),
+seven more paired desktop reads of this clip with the trace enabled
+spent 2595.7 and 1882.8 ms in tracking, with 1393 and 746 mappings.
+Three runs without the fix took over 490 ms in tracking. All seven
+with it took under 283 ms. Five paired M6 reads took 1880.6 and
+1773.8 ms, with 816 and 567 mappings. The frequency of the slowdown
+depends on which jobs were first timed together. Across this clip,
+the Code Geass R2 tilt and the long pan, all 10101 desktop and 7215
+Mac output checks agreed, including held outputs.

@@ -585,7 +585,9 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         series.forEach(({ units, n, sum }, i) => {
           // Up to one piece, both ways do the same work at once.
           const { all, largest } = loadOf(units)
-          if (largest > piece && tried[i]!.took(each[i]! / all)) est.quarter = undefined
+          // At half resolution a lone quarter is one 32-group dispatch in
+          // both layouts. Its full measurement survives the choice of layout.
+          if (largest > piece && tried[i]!.took(each[i]! / all) && piece < 32) est.quarter = undefined
           const chunk = chunkAt(units[0]!)
           if (n === 1) return learn(kind(units[0]!), chunk, Math.max(STEP, each[i]!))
           packer.seen(n, each[i]!, false, sum)

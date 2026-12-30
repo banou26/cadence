@@ -580,3 +580,77 @@ int avc_bins(int seed) {
     }
     return count;
 }
+
+#include "../../decoder/boundaries.c"
+
+/* Compare the entire strength maps, including stale entries outside each write. */
+EXPORT("boundaries")
+int boundaries(int seed) {
+    enum { SIDE = 32, STRONG = SIDE + 1 };
+    static HEVCContext stream;
+    static HEVCLocalContext lc;
+    static HEVCSPS sps;
+    static HEVCPPS pps;
+    static HEVCFrame frame;
+    static RefPicListTab lists[2];
+    static RefPicListTab *refs[] = { lists, lists + 1, lists, lists + 1 };
+    static int order[] = { 0, 1, 2, 3 };
+    static MvField fields[SIDE * SIDE];
+    static uint8_t cbf[SIDE * SIDE], h[2][STRONG * STRONG], v[2][STRONG * STRONG];
+    HEVCLayerContext *layer = &stream.layers[0];
+    lc.parent = &stream, stream.cur_frame = &frame, frame.pps = &pps, pps.sps = &sps;
+    sps.log2_ctb_size = 6, sps.ctb_width = 2, pps.ctb_addr_rs_to_ts = order;
+    frame.tab_mvf = fields, frame.refPicList = lists[0].refPicList, frame.rpl_tab = refs;
+    layer->bs_width = STRONG, layer->cbf_luma = cbf;
+    state = seed * 2654435761u + 1;
+    for (int test = 0; test < 8192; test++) {
+        const int kind = test % 32;
+        const int log2_size = test == 25 ? 2 : kind == 28 ? 5 : between(2, 6);
+        const int size = 1 << log2_size;
+        const int edge = kind >= 19 && kind < 25;
+        const int x = test == 25 ? 4 : edge ? 64 : size * between(0, 128 / size - 1);
+        const int y = test == 25 ? 4 : edge ? 64 : size * between(0, 128 / size - 1);
+        lc.cu.pred_mode = edge ? (kind - 19) % 3 : kind < 4 ? MODE_INTRA : kind < 9 ? MODE_SKIP : MODE_INTER;
+        lc.cu.part_mode = kind >= 12 && kind < 19 ? kind - 11 : PART_2Nx2N;
+        lc.boundary_flags = edge ? between(1, 15) : 0;
+        stream.sh.slice_loop_filter_across_slices_enabled_flag = between(0, 1);
+        pps.loop_filter_across_tiles_enabled_flag = between(0, 1);
+        lc.tile_bs_defer = between(0, 1);
+        sps.log2_min_pu_size = kind == 25 || kind == 27 ? 3 : 2;
+        sps.log2_min_tb_size = kind == 26 || kind == 27 ? 3 : 2;
+        const int width = sps.min_pu_width = 128 >> sps.log2_min_pu_size;
+        sps.min_tb_width = 128 >> sps.log2_min_tb_size;
+        /* A 4x4 transform starting at (4, 4) still belongs to the first 8x8 prediction unit. */
+        const int col = x >> sps.log2_min_pu_size, row = y >> sps.log2_min_pu_size;
+        const int start = row * width + col, n = FFMAX(1, size >> sps.log2_min_pu_size);
+        const int flag = lc.cu.pred_mode == MODE_INTRA || kind == 28 ? PF_INTRA : between(PF_L0, PF_BI);
+        MvField here = { .mv = { { -3, 7 }, { 6, -2 } }, .ref_idx = { 0, 1 }, .pred_flag = flag };
+        for (int list = 0; list < 2; list++) for (int ref = 0; ref < 2; ref++)
+            for (int i = 0; i < 4; i++) lists[list].refPicList[ref].list[i] = between(0, 2);
+        for (int i = 0; i < n; i++) {
+            MvField other = here;
+            if (between(0, 2)) {
+                other.pred_flag = between(PF_INTRA, PF_BI);
+                const int list = between(0, 1);
+                other.ref_idx[list] = between(0, 3);
+                if (between(0, 1)) other.mv[list].x += between(-4, 4);
+                else other.mv[list].y += between(-4, 4);
+            }
+            if (col) fields[start + width * i - 1] = other;
+            if (row) fields[start - width + i] = other;
+            if (lc.cu.part_mode != PART_2Nx2N && i == n / 2)
+                here.mv[0].x += 100, here.mv[1].y += 100;
+            for (int j = 0; j < n; j++) fields[start + width * i + j] = here;
+        }
+        for (int i = 0; i < sizeof(cbf); i++) cbf[i] = !(random32() & 3);
+        memset(h, 0xcc, sizeof(h));
+        memset(v, 0xdd, sizeof(v));
+        for (int i = 0; i < 2; i++) {
+            layer->horizontal_bs = h[i], layer->vertical_bs = v[i];
+            (i ? ff_hevc_deblocking_boundary_strengths : plain_boundaries)(&lc, layer, &pps, x, y, log2_size);
+        }
+        if (!same(h[0], h[1], sizeof(h[0])) || !same(v[0], v[1], sizeof(v[0])))
+            return failed(7, test, size, x, y, flag, lc.cu.part_mode, lc.boundary_flags);
+    }
+    return 8192;
+}

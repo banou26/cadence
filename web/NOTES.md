@@ -16676,3 +16676,36 @@ against cc0d7f2e on M6, checks took 22.039 instead of 22.929 seconds,
 faster in every pair. Complete analysis took 43.588 instead of 44.448
 seconds. The paired Radeon run had heavy competing load and gave
 mixed overall results.
+
+## Reusing HEVC edge strengths within one prediction, 30 December 2026
+
+A single inter prediction assigns the same motion field throughout
+the block. Set each internal edge strength directly to zero, keeping
+the outer comparisons. For intra blocks write the constant strength
+at each eligible outer edge. Retain the pinned FFmpeg 9.1 function
+for slice and tile boundaries and the other inter layouts.
+
+A 4 by 4 transform at (4, 4) belongs to the first prediction unit
+on an 8 by 8 grid. The test originally decided whether it had a
+neighbour from pixel coordinates. Use prediction indices for both
+the test and the address. Repeating the corrected comparison for
+64 seeds matched all 524288 complete boundary maps. Sixteen filter
+mutations changed the checks. Two further controls caught the old
+top and left indices before writing the test field.
+
+The revised portable reader matched f4deec7c (after alpha.29) on
+1127 decoded pictures from 35 synthetic inputs and on 312 trials
+with missing, repeated or damaged data. The latter included 180
+errors, 1855 returned pictures and 1248 pictures on fresh reads.
+The undamaged pictures also matched native FFmpeg. For damaged
+inputs the comparison is between the two portable readers. A native
+decoder can give other pixels for the same damaged packets.
+
+On M6, six-picture reads over 25 HEVC clips took 2.59% less time
+than alpha.29 in Chromium 159 and 2.97% less in WebKit 26.5.
+The respective reductions against f4deec7c were 2.53% and 3.03%.
+Each browser ran 600 triples, with every order represented equally.
+The clips included four slice and six tile cases at 8 and 10 bits.
+On two separate AVC clips the combined decoder took 2.92% and
+2.36% less time than alpha.29, within 0.4% of f4deec7c. These
+timings cover decoding only. The module grew 1695 bytes over f4deec7c.

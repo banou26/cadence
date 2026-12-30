@@ -1319,6 +1319,15 @@ zero needs no filtering. The coefficient reader can keep a repeated
 context in a local variable. Store its final state before reading the
 last flag, which can use the same context or be inferred.
 
+On a block away from slice and tile boundaries, an intra prediction gives
+strength two on each outer edge eligible for deblocking. Leave its interior alone.
+For a transform block at least 16 by 16 within one unsplit inter prediction on
+four-pixel motion and transform grids, use the common motion field when checking
+each outside neighbour. Keep the individual luma coefficient flags and reference
+comparisons. Every interior pair has equal motion. Clear just its strength entries,
+including when old values remain. Keep FFmpeg's full calculation on flagged
+boundaries, split inter predictions and other inter layouts.
+
 A weighted HEVC slice can leave a block's prediction unchanged. Use the unweighted
 filter only when each weight equals its divisor and the combined offset is zero.
 For a single whole-sample reference, copy the visible block directly only when

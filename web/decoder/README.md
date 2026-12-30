@@ -70,13 +70,16 @@ The default npm pack contains no FFmpeg binary.
 | [avc-bin.c](./avc-bin.c) | H.264 arithmetic decoding with WebAssembly bit counts. |
 | [hevc.c](./hevc.c) | Vector code for HEVC with 8 and 10 bits: motion compensation with the unweighted filters for default weights and zero offset, inverse transforms, deblocking of luma, sample offsets. |
 | [residual.c](./residual.c) | The reading of HEVC coefficients. |
+| [boundaries.c](./boundaries.c) | HEVC deblocking strengths for intra blocks and unsplit inter predictions. |
 
 FFmpeg's archive stays unmodified. `avc.c` includes the H.264 initializers under local names
 and replaces selected entries in their tables. `avc-bin.c` includes FFmpeg's H.264 CABAC
 decoder with a replacement for its inline context operation. `hevc.c` defines the function with which
 FFmpeg fills in its table for this processor. `residual.c` includes FFmpeg's own
-`hevc/cabac.c` with one function under another name. The linker takes these definitions
+`hevc/cabac.c` with one function under another name. Likewise `boundaries.c` includes
+`hevc/filter.c`, retaining the original boundary function for split inter predictions,
+slice and tile boundaries, and other layouts. The linker takes these definitions
 before looking in the archive.
 
-The FFmpeg build reports LGPL 2.1 or later, and so do `avc.c`, `avc-bin.c`, `hevc.c` and `residual.c`.
+The FFmpeg build reports LGPL 2.1 or later, and so do `avc.c`, `avc-bin.c`, `hevc.c`, `residual.c` and `boundaries.c`.
 The source archive includes its license and upstream notices.

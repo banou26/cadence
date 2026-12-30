@@ -10,6 +10,7 @@ type Kernels = {
   transforms: (bits: number, seed: number) => number, loops: (bits: number, seed: number) => number, compare: (seed: number) => number,
   avc: (kind: number, seed: number) => number,
   avc_bins: (seed: number) => number,
+  boundaries: (seed: number) => number,
   coefficients: (seed: number) => number,
 }
 
@@ -57,6 +58,10 @@ describe.skipIf(!file)('the code of decoder/ gives the same as the C code', () =
       })
     it('transforms coefficients and adds them', { timeout: 60_000 }, () => check((m, seed) => m.transforms(bits, seed), 6080))
     it('filters edges and adds offsets', { timeout: 60_000 }, () => check((m, seed) => m.loops(bits, seed), 42_304))
+  })
+  it('computes HEVC deblocking strengths across complete, split and neighbouring blocks', () => {
+    expect(kernels().boundaries).toBeTypeOf('function')
+    check((m, seed) => m.boundaries(seed), 8192)
   })
   it('compares memory', () => check((m, seed) => m.compare(seed), 20_100))
   it('reads coefficients, also past the end of the data', { timeout: 60_000 }, () => check((m, seed) => m.coefficients(seed), 120_000))

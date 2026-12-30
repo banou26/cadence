@@ -389,6 +389,52 @@ describe('live reversal pieces', () => {
     expect(rest.pieces.map(p => [p.y0, p.rows])).toEqual([[42, 14], [56, 14], [70, 14], [84, 14]])
     expect(rest.next).toEqual({ unit: 1, y0: 0 })
   })
+  it('prices single rows from their own measurements after a wide piece', () => {
+    const costs = measured(1)
+    const tight = { ...room, aim: 12 }
+    const call = unitsOf([{ kind: 'pan', prepare: false, drag: true }], [1, 0], true, { costs, room: tight }).at(-1)!
+    learn(costs, 'drag', wide, 3)
+    for (let i = 1; i < RECENT; i++) learn(costs, 'drag', GROUP, 2)
+    for (let i = 0; i < RECENT; i++) learn(costs, 'masks', H, 0)
+    const timed = nextSubmit([call], { unit: 0, y0: 0 }, costs, tight)
+    expect(timed.pieces.map(p => p.rows)).toEqual(Array(5).fill(GROUP))
+    expect(timed.pieces.every(p => p.est >= 2)).toBe(true)
+    expect(timed.next).toEqual({ unit: 0, y0: 70 })
+  })
+  it('reserves a measured single row as the widest affordable piece changes', () => {
+    const costs = measured(1, 0)
+    for (let i = 0; i < RECENT; i++) learn(costs, 'drag', GROUP, i ? 2 : 4.5)
+    const tight = { ...room, aim: 12 }
+    const call = unitsOf([{ kind: 'pan', prepare: false, drag: true }], [1, 0], true, { costs, room: tight }).at(-1)!
+    const widths = []
+    let at = { unit: 0, y0: 0 }
+    for (let i = 0; i < TILES && !at.unit; i++) {
+      const next = nextSubmit([call], at, costs, tight)
+      const width = next.pieces[0]!.rows
+      widths.push(width)
+      learn(costs, 'drag', width, width / 7)
+      at = next.next
+    }
+    expect(widths).toEqual([28, 42, 14, 14])
+  })
+  it('stops widening a planned reversal when its full rows leave the recent window', () => {
+    const costs = measured(1, 4)
+    learn(costs, 'drag', 12, 14.8)
+    for (let i = 0; i < 10; i++) learn(costs, 'drag', 9, 1)
+    learn(costs, 'drag', 8, 1)
+    const tight = { ...room, aim: 12 }
+    const call = unitsOf([{ kind: 'pan', prepare: false, drag: true }], [1, 0], true, { costs, room: tight }).at(-1)!
+    expect(call.most).toBe(wide)
+    let at = { unit: 0, y0: 0 }
+    for (let i = 0; i < 5; i++) {
+      const next = nextSubmit([call], at, costs, tight)
+      expect(next.pieces[0]!.rows).toBe(9)
+      learn(costs, 'drag', 9, 1)
+      at = next.next
+    }
+    expect(costs.drag?.rows).toBe(9)
+    expect(nextSubmit([call], at, costs, tight).pieces[0]!.rows).toBe(GROUP)
+  })
   it.for([[STEP, 0.8, 64], [0.8, STEP, 8]] as const)('votes only on measured single rows between larger pieces, %j', async ([row, other, groups]) => {
     const costs = measured(other)
     for (let i = 0; i < RECENT; i++) learn(costs, 'drag', i % 3 ? wide : GROUP, i % 3 ? other : row)

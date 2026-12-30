@@ -228,8 +228,7 @@ export const unitsOf = (outputs: {
   const units: Unit[] = []
   const batch = budget && budgetOf(budget.costs, budget.room)
   // Widen only when each pass goes alone. Keep the cost of a packed batch unchanged.
-  const recent = readingsOnly && !batch?.grouped && budget?.costs.drag
-  const most = recent && recent.told?.length === RECENT && recent.rows >= GROUP ? LIVE_GROUP : GROUP
+  const most = readingsOnly && budget && !batch?.grouped && measuredRow(budget.costs) ? LIVE_GROUP : GROUP
   const limit = Math.min(outputs.length, batch?.limit ?? Infinity)
   for (let output = 0; output < limit; output++) {
     const o = outputs[output]!, start = units.length
@@ -259,6 +258,7 @@ export const unitsOf = (outputs: {
 export const DRAG_FIRST = 2
 // Three rows twice leave one full row of measured work for the peak choice.
 const LIVE_GROUP = 3 * GROUP
+const measuredRow = ({ drag }: Costs) => drag?.told?.length === RECENT && drag.rows >= GROUP
 
 /** The median of readings (the upper one of an even count). */
 const typicalOf = (ms: number[]) => {
@@ -283,23 +283,35 @@ const perRow = (costs: Costs, u: Unit, grouped?: boolean) => {
   // A full copy can price the first shorter job, never the reverse.
   const c = costs[keyOf(u)] ?? (u.copied ? costs.prepare : undefined)
   if (!c) return undefined
-  const f = (grouped ?? packs(costs)) ? undefined : c.floor
-  return { most: Math.max((c.ms + STEP) / c.rows, f ? (Math.max(...f.seen) + STEP) / f.rows : 0), typical: (typicalOf(c.seen ?? [c.ms]) + STEP) / c.rows }
+  const packed = grouped ?? packs(costs)
+  const f = packed ? undefined : c.floor
+  const cost = { most: Math.max((c.ms + STEP) / c.rows, f ? (Math.max(...f.seen) + STEP) / f.rows : 0), typical: (typicalOf(c.seen ?? [c.ms]) + STEP) / c.rows }
+  if (packed && u.kind === 'drag' && c.rows > GROUP && c.told) {
+    // A three-row piece excludes single rows from the usual window of comparable costs.
+    // Packing runs one row at a time, so keep its own fixed costs in the estimate.
+    const row: number[] = []
+    for (const [tiles, ms] of c.told) if (tiles === GROUP) row.push(ms)
+    if (row.length) {
+      cost.most = Math.max(cost.most, (Math.max(...row) + STEP) / GROUP)
+      cost.typical = Math.max(cost.typical, (typicalOf(row) + STEP) / GROUP)
+    }
+  }
+  return cost
 }
 /** A piece's rows from y0: a job whole; a pass's band of the rows its slowest reading fits in the aim, unmeasured FIRST
  * rows (a track's: of a pass of BY_TRACKS, FIRST over the moving tracks; the unit's own `first` where it has one),
  * `band` rows at most. By rows, not rows of work (`pricedAt`): where the idle rows of a workgroup cost as much as the
  * others, a band may take up to 15 rows more than its estimate counts, 8% of a band of 200 rows. */
 export const spanOf = (u: Unit, y0: number, costs: Costs, aim: number, band = H) =>
-  spanAt(u, y0, u.rows === 1 ? undefined : perRow(costs, u)?.most, aim, band, packs(costs))
-const spanAt = (u: Unit, y0: number, per: number | undefined, aim: number, band = H, grouped = false) => {
+  spanAt(u, y0, u.rows === 1 ? undefined : perRow(costs, u)?.most, aim, band, !packs(costs) && measuredRow(costs))
+const spanAt = (u: Unit, y0: number, per: number | undefined, aim: number, band = H, widen = false) => {
   if (u.rows === 1) return 1
   const tracks = u.moving ? Math.max(1, u.moving[0] + u.moving[1]) : 1
   const rows = Math.min(u.rows - y0, band, u.most ?? Infinity, per ? Math.max(1, Math.floor(aim / per)) : Math.max(1, Math.floor((u.first ?? FIRST) / tracks)))
-  // A mask read can enable packing after the batch was planned.
+  // Recheck the current measurements and reserve a row even if the price changes partway through a call.
   if (rows > GROUP && u.kind === 'drag' && per) {
-    if (grouped) return GROUP
-    return GROUP * Math.max(1, Math.floor(Math.min(rows, SERIES_MS / per) / GROUP))
+    if (!widen) return GROUP
+    return GROUP * Math.max(1, Math.floor(Math.min(rows, u.rows - y0 - GROUP, SERIES_MS / per) / GROUP))
   }
   return rows
 }
@@ -378,6 +390,7 @@ const cheapReversal = (c: Costs[string]) => {
  * pack, one. */
 export const nextSubmit = (units: Unit[], at: At, costs: Costs, room: Room) => {
   const together = packs(costs)
+  const widen = !together && measuredRow(costs)
   const pieces: Piece[] = []
   const pack = packOf()
   let { unit, y0 } = at, jobs = 0, held = 0
@@ -389,7 +402,7 @@ export const nextSubmit = (units: Unit[], at: At, costs: Costs, room: Room) => {
       per = perRow(costs, u, together)
       priced = unit
     }
-    const rows = spanAt(u, y0, per?.most, room.aim, room.band, together), est = estimate(u, rows, per)
+    const rows = spanAt(u, y0, per?.most, room.aim, room.band, widen), est = estimate(u, rows, per)
     held += u.kind === 'seam' ? rows : 1
     if (pieces.length && (pack.with(est) > room.aim || jobs + (u.job ? 1 : 0) > room.slots || held > room.cap)) break
     pieces.push({ unit, y0, rows, est: est.most })

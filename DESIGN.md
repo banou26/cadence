@@ -1639,11 +1639,13 @@ block tables, tile records and counts separate.
 Start with two tiles. Allow at most one row at a time until the last
 sixteen measurements include a piece of at least fourteen tiles.
 On separate submissions allow two or three complete rows within
-both the submission target and the 12 ms queue budget. Three rows
-twice leave one row to measure for the peak choice. If an intervening
-mask reading enables packing, return to one row per piece. Price
-each piece from its own measurements. Diagnostic checks retain their
-own one-row spectra and surfaces.
+both the submission target and the 12 ms queue budget. Reserve
+one row for the peak choice, even when timings change between
+pieces. If the longer measurements expire or a new mask reading
+enables packing, return to at most one row per piece. When packing,
+keep the measured typical and slowest cost of a single row as lower
+bounds even when a larger measurement remains in the window.
+Diagnostic checks retain their own one-row spectra and surfaces.
 
 After the peak merge, the second live inverse needs only a maximum
 over the tile and three circular 3 by 3 neighbourhoods. Save the

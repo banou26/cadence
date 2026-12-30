@@ -16522,3 +16522,22 @@ mappings from 9117 to 4840 on M6 and 9086 to 4728 on the desktop.
 Total search time fell from 10.898 to 10.523 seconds on M6 and
 was flat on desktop (9.426 and 9.428). Both runs used 24 paired
 readings on the same 1080p clips as above. Every output matched.
+
+## Looking up the decoder's packet groups, 30 December 2026
+
+The compressed window keeps disjoint groups in source order. Check its
+bounds and first group, then find a later picture by binary search.
+Build a reader's private list from the first group's packet references
+and append later groups in decode order. The bound of 480 packets
+per group applies to each append. Within one group a drawing's end
+time is already beside its start.
+
+Against alpha.29 (51d0461c) on a Ryzen AI 9 HX 370, with 48-picture groups,
+a 60 fps replay of host scheduling for twelve ranges used 33.88%
+fewer instructions in 24 paired trials. Median elapsed time went
+from 2.522 to 1.680 ms for the entire replay. A separate 200-request
+workload with four fifths of starts outside the retained window used
+50.23% fewer instructions. An unchanged second copy differed by less
+than 0.2% in both comparisons. These Node 26.14.0 measurements cover
+packet lists, timestamp lookups and presentation intervals. They
+exclude decoding, picture checks, rendering and player timing.

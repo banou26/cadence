@@ -195,6 +195,20 @@ export const probeReady = (s: Window, g: Group) => ready(s, g) || (
   !ambiguous(s) && !g.samples[0]!.open && g.samples[0]!.n === g.first && s.next - g.first >= 2 * LEAD
 )
 
+const groupAt = (s: Window, n: number) => {
+  const { groups } = s
+  let lo = 1, hi = groups.length - 1
+  if (!groups.length || !(n >= groups[0]!.first && n < s.next)) return -1
+  if (n <= groups[0]!.last) return 0
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1, g = groups[mid]!
+    if (g.last < n) lo = mid + 1
+    else if (g.first > n) hi = mid - 1
+    else return mid
+  }
+  return -1
+}
+
 /** Amortise WebCodecs startup over adjacent groups already ready to scan. Never wait for the next group.
  * The portable readers decode independent groups concurrently. */
 export const scanEnd = (s: Window, g: Group) => {
@@ -213,9 +227,10 @@ export const scanEnd = (s: Window, g: Group) => {
  * Also supply lookahead for WebCodecs or a rolling reader.
  * Returned buffers remain valid while the input window advances. */
 export const feedOf = (s: Window, first: number, last: number, rolling = false) => {
-  let start = s.groups.findIndex((x) => x.first <= first && first <= x.last)
-  const stop = s.groups.findIndex((x) => x.first <= last && last <= x.last)
-  if (start < 0 || stop < start || first > last) return
+  let start = groupAt(s, first)
+  if (start < 0 || first > last) return
+  const stop = last <= s.groups[start]!.last ? start : groupAt(s, last)
+  if (stop < start) return
   if (s.groups[start]!.samples[0]!.n > first) start--
   if (start < 0) return
   const base = s.groups[start]!.first
@@ -225,8 +240,8 @@ export const feedOf = (s: Window, first: number, last: number, rolling = false) 
   if (rolling || !s.planes) {
     while (end + 1 < s.groups.length && s.groups[end]!.last < last + LEAD) end++
   }
-  const groups = s.groups.slice(start, end + 1)
-  const samples = groups.flatMap((g) => g.samples)
+  const samples = s.groups[start]!.samples.slice()
+  for (let i = start + 1; i <= end; i++) samples.push(...s.groups[i]!.samples)
   // Lookahead has provisional indices in this feed. Do not use them in the next one,
   // even when a decoder carries queued pictures over the boundary.
   const missing = last + LEAD + 1 - s.next
@@ -252,7 +267,7 @@ export const feedOf = (s: Window, first: number, last: number, rolling = false) 
     // A pending AVC packet already has its final presentation time, even when earlier B pictures
     // have yet to arrive. Give only the synthetic drain keys times beyond the movie.
     const stamp = (t: number) => Math.round((t - s.origin!) * 1e6)
-    const tail = stamp(groups.at(-1)!.times.at(-1)!)
+    const tail = stamp(s.groups[end]!.times.at(-1)!)
     const count = s.next - base
     feed.stamps = samples.map((x, i) => s.complete && i >= count ? tail + (i - count + 1) : stamp(x.time))
   }
@@ -261,8 +276,10 @@ export const feedOf = (s: Window, first: number, last: number, rolling = false) 
 
 /** Time in seconds of a submitted source picture on the actual MediaSource timeline. */
 export const timeAt = (s: Window, n: number) => {
-  const g = s.groups.find((x) => x.first <= n && n <= x.last)
-  return g?.times[n - g.first]
+  const i = groupAt(s, n)
+  if (i < 0) return
+  const g = s.groups[i]!
+  return g.times[n - g.first]
 }
 
 /** The first frame of this run on the video's output grid. Starting a decoder at an odd frame must
@@ -297,9 +314,12 @@ export const intervalOf = (s: Window, k: number, [half, middle]: Fraction = STEP
   const nearest = Math.floor((apart * k + middle) / parts)
   const absolute = s.complete ? Math.min(stop - 1, nearest) : nearest
   const frame = absolute - offset
-  const t = timeAt(s, frame)
+  const i = groupAt(s, frame)
+  if (i < 0) return
+  const g = s.groups[i]!, index = frame - g.first
+  const t = g.times[index]
   if (t === undefined) return
-  const end = timeAt(s, frame + 1) ?? t + s.steps[0]!
+  const end = g.times[index + 1] ?? timeAt(s, frame + 1) ?? t + s.steps[0]!
   // The movie has no preceding half-frame, and all outputs past its last knot use the final drawing.
   // Give each measured output a slot inside that drawing, including any final hold.
   if (absolute === 0 || (s.complete && absolute === stop - 1)) {

@@ -242,6 +242,50 @@ describe('the rolling stream', () => {
     packets.forEach((p, i) => expect(s.groups[1]!.samples[i]!.data).toBe(p.data))
   })
 
+  it('bounds packet group lookups for recent, missing and evicted pictures', () => {
+    const s = windowOf(track, 0)
+    append(s, Array.from({ length: 2200 }, (_, n) => sample(n, true)), true)
+    const first = s.groups[0]!.first
+    expect(first).toBeGreaterThan(0)
+    let probes = 0
+    for (const g of s.groups) {
+      const { last } = g
+      Object.defineProperty(g, 'last', { get: () => { probes++; return last } })
+    }
+    const limit = Math.ceil(Math.log2(s.groups.length + 1)) + 4
+    for (const n of [first - 1, first, 1111, s.next - 1, s.next]) {
+      probes = 0
+      const valid = n >= first && n < s.next
+      expect(timeAt(s, n)).toBe(valid ? sample(n).time : undefined)
+      expect(probes).toBeLessThanOrEqual(limit)
+      probes = 0
+      expect(feedOf(s, n, n)?.base).toBe(valid ? n : undefined)
+      expect(probes).toBeLessThanOrEqual(limit + 48)
+    }
+    expect(feedOf(s, first - 1, first)).toBeUndefined()
+    expect(feedOf(s, first, s.next)).toBeUndefined()
+    expect(feedOf(s, s.next - 1, first)).toBeUndefined()
+  })
+
+  it('keeps decode-order packet references private across lookahead and eviction', async () => {
+    const s = windowOf(track, 0)
+    append(s, [...group(0, 480), ...group(480, 480), ...group(960, 480)])
+    const wanted = s.groups.flatMap(g => g.samples)
+    const fixed = feedOf(s, 479, 959, true)!
+    expect(fixed.samples).toHaveLength(1008)
+    expect(fixed.samples.slice(0, 960).every((x, i) => x === wanted[i])).toBe(true)
+    expect(fixed.feed.stamps?.at(-1)).toBe(Math.round(sample(1007).time * 1e6))
+    expect(s.groups.map(g => g.samples.length)).toEqual([480, 480])
+    append(s, [...group(1440, 480), ...group(1920, 480)], true)
+    expect(feedOf(s, 479, 959, true)).toBeUndefined()
+    expect(await fixed.feed.data(479)).toBe(wanted[479]!.data)
+    expect(await fixed.feed.data(480)).toBe(wanted[480]!.data)
+    const tail = feedOf(s, 2399, 2399, true)!
+    expect(tail.samples).toHaveLength(528)
+    expect(s.groups.at(-1)!.samples).toHaveLength(480)
+    expect(tail.feed.stamps?.at(-1)).toBe(Math.round(sample(2399).time * 1e6) + 48)
+  })
+
   it('keeps decoder lookahead across several very short groups', () => {
     const s = windowOf(track, 0)
     append(s, [...group(0, 42), ...group(42, 3), ...group(45, 44)])

@@ -1338,6 +1338,15 @@ this decoder ends with the last required group. A rolling read can still take th
 queue. While reading directly in the analysis worker, yield after 8 ms
 of decoding, alternating timer and message tasks to avoid the delay of
 nested timers. Dedicated decoder workers do not need these turns.
+
+Look up a committed picture by binary search over the ordered, disjoint
+group ranges. Discarded and pending pictures have no timeline entry.
+Within a group, read adjacent presentation times together. At a boundary,
+look up the next picture in the current window. Keep a decoder feed's
+private list of packet references in decode order, including any required
+predecessor. Add lookahead only to this list. Later group eviction must
+leave a feed already in use intact.
+
 WebCodecs still needs 48 packets of lookahead. After a verified AVC IDR the
 worker can borrow real packets from the unfinished group for this purpose. Borrowing a packet never
 advances the timeline. Its provisional index is private to that read. For consecutive closed groups

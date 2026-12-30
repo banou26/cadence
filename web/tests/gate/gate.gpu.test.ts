@@ -254,17 +254,6 @@ it.for(POWERS)('live reversals require at least 656 textured pixels and a qualif
   expect(r.live).toEqual(r.full)
 })
 
-it.for(POWERS)('distinguishes a diagonal step from its reversal in every tile on %s', { timeout: 60_000 }, async (power) => {
-  for (const kind of ['continuous', 'reversed'] as const) {
-    const r = await page.evaluate(([p, motion]) => window.gate.mixedTiles(p, motion), [power, kind] as const)
-    expect(r.uncaptured).toEqual([])
-    expect(r.errors).toBe(0)
-    expect(r.omitted).toBe(0)
-    expect(r.live).toEqual(r.full)
-    expect(r.full[2]!.drag).toEqual([kind === 'reversed' ? TILES : 0, TILES])
-  }
-})
-
 it.for(POWERS)('the half pixel gap on every side on %s', { timeout: 300_000 }, async (power) => {
   const r = await page.evaluate((p) => window.gate.bareStrips(p), power)
   writeResult(`bare-strips-${power}.json`, r)

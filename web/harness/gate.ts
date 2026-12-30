@@ -9,7 +9,7 @@ import type { Track } from '../src/record/track.ts'
 import { open, read } from '../src/device.ts'
 import { attempt } from '../src/gate/attempt.ts'
 import { DEFAULT } from '../src/gate/policy.ts'
-import { gateOn, MASK } from '../src/gate/card.ts'
+import { gateOn, learn, MASK, RECENT } from '../src/gate/card.ts'
 import { BAND_WORDS, readBands } from '../src/gate/seam.ts'
 import { seamOn } from '../src/gate/seam-card.ts'
 import { repairOf, units16 } from '../src/source/host.ts'
@@ -22,7 +22,7 @@ import { AUTO_CARRY, leadReading } from '../src/gate/holds.ts'
 import { curveOf } from '../src/record/track.ts'
 import { instantsOf, nearest, stepOf } from '../src/record/timeline.ts'
 import { MADE_UP, madeUpAt, madeUpTrack, TWO, twoAt, twoTracks } from '../tests/gate/made-up.ts'
-import { callsOf, DETAIL_ROWS, PEAK, R, RECORD, spreadOf, standardCalls, TEXTURED_PIXELS, TILES } from '../src/gate/drag.ts'
+import { callsOf, DETAIL_ROWS, GROUP, PEAK, R, RECORD, spreadOf, standardCalls, TEXTURED_PIXELS, TILES } from '../src/gate/drag.ts'
 import { compareCall, GOLDEN_TILE } from '../tests/gate/drag-compare.ts'
 import { parseShot } from './record.ts'
 import { windowMost } from './windows.ts'
@@ -765,8 +765,9 @@ export const restingTriples = async (power: Power) => {
 }
 
 /** Compare every live tile with full diagnostics on a mixed image or a diagonal pan, in the outputs at these instants.
- * The texture moves with the camera for continuous motion and stays put for a reversal. */
-export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'reversed' = 'mixed', instants: readonly number[] = kind === 'mixed' ? [0, 0.4, 0.8, 1.2, 1.6, 2] : [0, 0.4, 0.8]) => {
+ * The texture moves with the camera for continuous motion and stays put for a reversal.
+ * A requested width fixes the live cost history and reports the sizes of the measured pieces. */
+export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'reversed' = 'mixed', instants: readonly number[] = kind === 'mixed' ? [0, 0.4, 0.8, 1.2, 1.6, 2] : [0, 0.4, 0.8], width?: 28 | 42) => {
   const { g, table } = await onCard(power)
   const track = madeUpTrack(W, H)
   const dy = kind === 'mixed' ? 0 : -4
@@ -780,7 +781,20 @@ export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'r
   const run = async (readingsOnly: boolean) => {
     const e = await engine(g, 'reference', table, 4)
     const spread = spreadOf(instants), ns = instants.map((t) => nearest(t, shot.count))
-    const card = await gateOn(g, e, { readingsOnly, spread,
+    const widths: number[] = []
+    let costs: Costs | undefined
+    if (readingsOnly && width) {
+      // Keep submissions separate and price a 14-tile row against the 12 ms queue limit.
+      const fixed: Costs = { masks: { rows: H, ms: 2, packs: false } }
+      for (let i = 0; i < RECENT; i++) learn(fixed, 'drag', GROUP, width === 28 ? 5 : 2)
+      costs = new Proxy(fixed, {
+        set(target, key, next: NonNullable<Costs[string]>) {
+          if (key === 'drag') widths.push(next.told!.at(-1)![0])
+          return key === 'drag' || key === 'masks' || Reflect.set(target, key, next)
+        },
+      })
+    }
+    const card = await gateOn(g, e, { readingsOnly, spread, costs,
       primaryCalls: spread === 2 ? new Set(callsOf(ns, spread)) : undefined,
       standardCalls: spread === 2 ? standardCalls(ns, 0) : undefined,
       band: readingsOnly && kind === 'mixed' ? 53 : undefined })
@@ -826,7 +840,7 @@ export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'r
           words = await wordsOf(g.device, card.records!, RECORD * TILES)
         }
       }
-      return { rows, words: words!, grids }
+      return { rows, words: words!, grids, widths }
     } finally {
       card.destroy()
       e.destroy()
@@ -865,7 +879,7 @@ export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'r
     const at = tile * RECORD
     return { count: values[at + 20], peak: values[at], skipped: live.words[at + 20] === 0xffffffff }
   })
-  return { full: full.rows, live: live.rows, errors, omitted, noPeak, discarded, edge, grids: [full.grids, live.grids], uncaptured: g.uncaptured }
+  return { full: full.rows, live: live.rows, widths: live.widths, errors, omitted, noPeak, discarded, edge, grids: [full.grids, live.grids], uncaptured: g.uncaptured }
 }
 
 /** A solid black frame pans past the edge. A white neighbour is refused, a black one accepted.

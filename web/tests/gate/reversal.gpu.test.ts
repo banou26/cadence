@@ -14,6 +14,18 @@ beforeAll(async () => {
 })
 afterAll(async () => { await harness?.close() })
 
+it.for(POWERS)('distinguishes a diagonal step from its reversal in every tile on %s', { timeout: 60_000 }, async (power) => {
+  for (const [kind, width] of [['continuous', 28], ['reversed', 42]] as const) {
+    const r = await harness.page.evaluate(([p, motion, size]) => window.gate.mixedTiles(p, motion, undefined, size), [power, kind, width] as const)
+    expect(r.widths).toEqual(width === 28 ? [28, 28, 28, 14] : [42, 42, 14])
+    expect(r.uncaptured).toEqual([])
+    expect(r.errors).toBe(0)
+    expect(r.omitted).toBe(0)
+    expect(r.live).toEqual(r.full)
+    expect(r.full[2]!.drag).toEqual([kind === 'reversed' ? TILES : 0, TILES])
+  }
+})
+
 it.for(POWERS)('finds a reversal in the same three pictures at 120 a second as at 60, and also at 48 and 72, on %s', { timeout: 120_000 }, async (power) => {
   for (const kind of ['mixed', 'continuous', 'reversed'] as const) {
     const read = async (p: number, q: number, last: number) => {

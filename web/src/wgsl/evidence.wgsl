@@ -584,6 +584,14 @@ fn ranged(o: u32, x: i32, y: i32, p: Place, centre: vec3f) -> Range {
   return Range(lo, hi);
 }
 
+// Only the side of the threshold matters. The range contains its centre,
+// so a strict pass there survives every additional sample.
+fn missAt(o: u32, x: i32, y: i32, p: Place, centre: vec3f, lit: vec3f) -> f32 {
+  let known = amax3(abs(centre - lit));
+  if (known < u.thr) { return known; }
+  return roughRange(ranged(o, x, y, p, centre), lit);
+}
+
 fn pairMask(g: vec3u, y: u32, withOff: bool) -> u32 {
   let x = i32(g.x);
   let a = texA(x, i32(y));
@@ -611,10 +619,8 @@ fn pairMask(g: vec3u, y: u32, withOff: bool) -> u32 {
     return flags;
   }
   let lit = a + field(u.grid, g.x, y);
-  let b = ranged(u.back, x, i32(y), pb, behind);
-  let f = ranged(u.front, x, i32(y), pf, ahead);
-  let rb = amax3(max(b.lo - lit, vec3f(0.0)) + max(lit - b.hi, vec3f(0.0)));
-  let rf = amax3(max(f.lo - lit, vec3f(0.0)) + max(lit - f.hi, vec3f(0.0)));
+  let rb = missAt(u.back, x, i32(y), pb, behind, lit);
+  let rf = missAt(u.front, x, i32(y), pf, ahead, lit);
   let proven = rf < u.thr && rb >= u.thr;
   let follows = rb < u.thr && rf >= u.thr;
   return flags | select(0u, 1u, proven) | select(0u, 2u, follows);

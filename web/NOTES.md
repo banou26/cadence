@@ -17431,3 +17431,23 @@ machine. Second projections fell from 6216 to 3993. In six trials with
 every eligible peak positive the change cost 4.24%. All four input
 distributions agreed, including seven injected faults. The live half-pixel
 floor can give different peak counts. Neither replay times actual playback.
+
+## Proving a colour match with the centre, 31 December 2026
+
+The eight offset samples only widen the interval that already contains
+the centre colour. Skip them for that motion when the centre matches
+the lit colour strictly inside the threshold. At equality, a red
+neighbour can still make a black centre match red, but cannot make it
+match blue. The GPU fixture checks the classification and sample count.
+Treating equality as success or always reading every offset failed the
+fixture. It passed in Chromium, WebKit and Firefox on the M6.
+
+Compared with 725a7a18, which already has the 32-row motion proof,
+48 pairs across twelve 1080p clips matched all 17904 output readings
+in M6 Chromium 159. The colour order's GPU time fell from 5194 to
+4895 ms, with 42 pairs faster. Elapsed evidence time fell 4.92%.
+The shared check in the output pass took essentially the same GPU
+time. Total worker time fell 0.91%, with 31 pairs faster. On the
+Radeon 890M in Chrome 158, eight pairs on four clips matched 2732
+outputs. Colour order GPU time fell 1.38%, and elapsed evidence
+time rose 1.50% under load.

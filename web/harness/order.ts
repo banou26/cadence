@@ -9,6 +9,7 @@ import { estimateOf } from '../src/link/solve.ts'
 import { tracksOn } from '../src/link/tracks.ts'
 import { matrixOf, moves } from '../src/record/track.ts'
 import { evidenceShader, frameWords, holdsShader, NO_NOISE, orderOn } from '../src/gate/evidence.ts'
+import { identityRecord } from '../src/gate/holds.ts'
 import { scale16Of, units16 } from '../src/source/host.ts'
 import { apartOf, finished, GRID, leadOf, meanOf, noisePairs, orderOf, shareOf, speedOf, stepBetween, stepOf } from '../src/gate/order.ts'
 import { golden, goldenBytes, goldenJson } from './golden.ts'
@@ -210,6 +211,39 @@ export const frontCounts = async (power: Power) => {
   } finally {
     for (const b of [masks, counts, ...inputs]) b.destroy()
   }
+}
+
+/** Count quarter-pixel samples around a black centre with a red neighbour. */
+export const colourRange = async (power: Power) => {
+  const g = await gpu(power), { device } = g
+  const header = 'fn bilinear(p: Place) -> vec3f {'
+  const source = evidenceShader.replace(header, `var<private> visits: u32;\n${header} visits++;`) + `
+    @compute @workgroup_size(4)
+    fn testRange(@builtin(local_invocation_index) i: u32) {
+      let lit = array<vec3f, 4>(vec3f(0.0625, 0, 0), vec3f(0.125, 0, 0), vec3f(0.5, 0, 0), vec3f(0, 0, 0.125));
+      let miss = missAt(0u, 1, 1, Place(1, 1, true), vec3f(0), lit[i]);
+      masks[2u * i] = u32(miss < u.thr);
+      masks[2u * i + 1u] = visits;
+    }`
+  const pipe = await pipeline(device, 'quarter-pixel samples', source, {}, 'testRange')
+  const pixels = new Uint32Array(3 * W * 2)
+  for (let y = 0; y < 3; y++) pixels[2 * (y * W + 2)] = 65535
+  const params = new Float32Array(16)
+  params[0] = 0.125
+  const buffers = [uniform(device, params), storage(device, units16()), storage(device, pixels),
+    storage(device, identityRecord()), storage(device, 32)]
+  const [u, table, neighbour, plan, out] = buffers
+  try {
+    const encoder = device.createCommandEncoder()
+    const pass = encoder.beginComputePass()
+    pass.setPipeline(pipe)
+    pass.setBindGroup(0, bind(device, pipe, [u, table, undefined, neighbour, plan,
+      undefined, undefined, undefined, undefined, undefined, out]))
+    pass.dispatchWorkgroups(1)
+    pass.end()
+    device.queue.submit([encoder.finish()])
+    return { result: [...new Uint32Array(await read(device, out!, 32))], uncaptured: [...g.uncaptured] }
+  } finally { for (const b of buffers) b.destroy() }
 }
 
 /** A moving boundary gives evidence only above the contrast threshold.
@@ -684,7 +718,7 @@ export const nativeChannels = async (power: Power) => {
 }
 
 declare global { interface Window { order: Record<string, (...a: never[]) => unknown> } }
-window.order = { orderCase, shiftedLight, colourStrips, noiseMotion, noiseRanks, lighting, cellMedians, nativeChannels, frontCounts, motionContrast, stillGraphic }
+window.order = { orderCase, shiftedLight, colourStrips, colourRange, noiseMotion, noiseRanks, lighting, cellMedians, nativeChannels, frontCounts, motionContrast, stillGraphic }
 const info = document.createElement('pre')
 info.textContent = 'order: window.order.orderCase(power, name)'
 document.body.append(info)

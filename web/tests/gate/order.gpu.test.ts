@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
-import type { cellMedians, colourStrips, frontCounts, lighting, motionContrast, nativeChannels, noiseMotion, noiseRanks, shiftedLight, stillGraphic } from '../../harness/order.ts'
+import type { cellMedians, colourRange, colourStrips, frontCounts, lighting, motionContrast, nativeChannels, noiseMotion, noiseRanks, shiftedLight, stillGraphic } from '../../harness/order.ts'
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -64,6 +64,11 @@ it.for(POWERS)('all 16 front counts stay independent through 256 and a partial g
     ...Array(12).fill(256), 0, 0, 256, 256,
     272, 0, 0, 0, ...Array(12).fill(272),
   ])
+})
+
+it.for(POWERS)('omits the eight offsets only strictly inside the colour bound on %s', async power => {
+  const r = await page.evaluate(p => (window.order.colourRange as typeof colourRange)(p), power)
+  expect(r).toEqual({ result: [1, 0, 1, 8, 0, 8, 0, 8], uncaptured: [] })
 })
 
 it.for(POWERS)('counts inside and off even when the centre colours cannot decide on %s', async (power) => {

@@ -2873,8 +2873,10 @@ When comparing two motions in colour, keep the counts of points inside
 both images and of large front residuals at every pixel. Only an inside
 point whose two centre colours differ by strictly more than twice the
 noise threshold can favour either motion. At those points apply the
-lighting field and extend each centre to a range with the other eight
-quarter-pixel offsets. The stationary pixel test uses the same rule.
+lighting field. A centre already strictly within the threshold proves
+that its range contains a match. At equality or beyond, extend it
+with all eight quarter-pixel offsets. Judge each motion independently.
+The stationary pixel test uses the same rule.
 
 In live playback, also protect detail that repeats at the camera step.
 The two centres can agree even when moving halfway would reverse the

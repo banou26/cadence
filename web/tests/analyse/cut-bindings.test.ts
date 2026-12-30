@@ -85,6 +85,96 @@ it('keeps the slot and preceding frame when a native cut writer throws', async (
   expect(made.filter((b) => !b.destroyed)).toEqual([])
 })
 
+it.for(['copy', 'finish', 'submit', 'map'] as const)('releases an unreturned cut read after a synchronous %s failure', async stage => {
+  const { g, made } = recorder()
+  const scan = await cutsOn(g, false, 'planes')
+  const { device } = g
+  const failure = new Error('interrupted cut')
+  const fail = (): never => { throw failure }
+  const create = device.createCommandEncoder.bind(device)
+  const allocate = device.createBuffer.bind(device)
+  using _encoder = vi.spyOn(device, 'createCommandEncoder').mockImplementationOnce(() => {
+    const e = create()
+    if (stage === 'copy') e.copyBufferToBuffer = fail
+    if (stage === 'finish') e.finish = fail
+    return e
+  })
+  using _allocate = vi.spyOn(device, 'createBuffer').mockImplementation(d => {
+    const b = allocate(d)
+    if (stage === 'map' && (d.usage & GPUBufferUsage.MAP_READ)) b.mapAsync = fail
+    return b
+  })
+  using submit = vi.spyOn(device.queue, 'submit')
+  if (stage === 'submit') submit.mockImplementationOnce(fail)
+  try {
+    expect(() => scan.send(0, { kind: 'planes', encode: () => {} })).toThrow(failure)
+  } finally { scan.destroy() }
+  expect(made.filter(b => !b.destroyed)).toEqual([])
+})
+
+it.for(['scan', 'retry', 'background'] as const)('closes a native reader during its second copy only on disposal (%s)', async action => {
+  const { g, made } = recorder()
+  const stream = windowOf({
+    id: 1, timescale: 90_000, config: { codec: 'avc1.640028' },
+    defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4,
+  }, 0)
+  append(stream, [{ time: 0, key: true, data: Uint8Array.of(0) }], true)
+  const copying = vi.fn(), close = vi.fn()
+  const resume = Promise.withResolvers<void>()
+  vi.stubGlobal('EncodedVideoChunk', function (chunk: EncodedVideoChunkInit) { return chunk })
+  vi.stubGlobal('VideoDecoder', function ({ output }: VideoDecoderInit) {
+    return {
+      state: 'configured', configure() {}, close, addEventListener() {}, decodeQueueSize: 0, flush: async () => {},
+      decode({ timestamp }: EncodedVideoChunk) {
+        let reads = 0
+        output({
+          timestamp, format: 'I420', visibleRect: { width: 1920, height: 1080 }, displayWidth: 1920, displayHeight: 1080,
+          colorSpace: { matrix: 'bt709', fullRange: false }, close() {},
+          async copyTo(_data: Uint8Array, { layout }: VideoFrameCopyToOptions) {
+            if (++reads === 2) { copying(); await resume.promise }
+            return layout
+          },
+        } as unknown as VideoFrame)
+      },
+    }
+  })
+  let active = true
+  const scanner = await measureOn(g, stream, {
+    simd: true, active: () => active, yield: () => undefined, decision: vi.fn(),
+    head: () => ({ time: 0, playing: false, epoch: 1, mode: 'auto', rate: 1 }),
+  })
+  const done = action === 'retry' ? scanner.again(0, 0) : scanner.scan(stream.groups[0]!)
+  const result = Promise.allSettled([done])
+  try {
+    await vi.waitFor(() => expect(copying).toHaveBeenCalledOnce())
+    using write = vi.spyOn(g.device.queue, 'writeBuffer')
+    using submit = vi.spyOn(g.device.queue, 'submit')
+    active = action === 'background'
+    if (active) scanner.pause()
+    else scanner.pause('dispose')
+    const closed = close.mock.calls.length
+    resume.resolve()
+    const [outcome] = await result
+    if (active) {
+      expect(closed).toBe(0)
+      expect(outcome.status).toBe('fulfilled')
+      expect(submit).toHaveBeenCalled()
+    } else {
+      expect(write).not.toHaveBeenCalled()
+      expect(submit).not.toHaveBeenCalled()
+      expect(closed).toBe(1)
+      expect(outcome).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } })
+    }
+    expect(close).toHaveBeenCalledOnce()
+  } finally {
+    resume.resolve()
+    await result
+    await scanner.destroy()
+    vi.unstubAllGlobals()
+  }
+  expect(made.filter(b => !b.destroyed)).toEqual([])
+})
+
 it('takes the probe reader for the first native cut scan and closes it at the end', async () => {
   const { g } = recorder()
   const source = windowOf({

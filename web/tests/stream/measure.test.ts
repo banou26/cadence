@@ -1732,6 +1732,21 @@ describe('a fresh analysis of the player’s stream', () => {
     await reader.destroy()
   })
 
+  it.for(['scan', 'retry'])('closes a reader that finished opening after disposal without using it (%s)', async kind => {
+    const { s, reader } = await setup()
+    append(s, [...group(0, 8), ...group(8, 8)])
+    const read = vi.fn()
+    state.read = read
+    const pending = kind === 'scan' ? reader.scan(s.groups[0]!) : reader.again(0, 7)
+    reader.pause('dispose')
+    await expect(pending).rejects.toThrow('Closed')
+    expect(state.sources).toBe(1)
+    expect(state.closed).toBe(1)
+    expect(read).not.toHaveBeenCalled()
+    await reader.destroy()
+    expect(state.closed).toBe(1)
+  })
+
   it('reuses one WebCodecs scan source across contiguous groups and closes it on pause or destroy', async () => {
     const { s, reader } = await setup()
     append(s, [...group(0, 8), ...group(8, 8), ...group(16, 8)])

@@ -231,21 +231,28 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes', hold?: ()
     slot?.encode(encoder)
     const size = reads.reduce((s, [, , n]) => s + n, 0)
     const staging = size ? device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : undefined
-    let at = 0
-    for (const [b, offset, n] of reads) {
-      encoder.copyBufferToBuffer(b, offset, staging!, at, n)
-      at += n
+    let times: Promise<[bigint, bigint]> | undefined
+    let answer: Promise<ArrayBuffer>
+    try {
+      let at = 0
+      for (const [b, offset, n] of reads) {
+        encoder.copyBufferToBuffer(b, offset, staging!, at, n)
+        at += n
+      }
+      device.queue.submit([encoder.finish()])
+      stats.submits++
+      times = slot?.read()
+      answer = staging
+        ? mapAsync(staging, device.queue, GPUMapMode.READ).then(() => {
+          const data = staging.getMappedRange().slice(0)
+          stats.reads++
+          return data
+        }).finally(() => staging.destroy())
+        : onSubmittedWorkDone(device.queue).then(() => new ArrayBuffer(0))
+    } catch (error) {
+      staging?.destroy()
+      throw error
     }
-    device.queue.submit([encoder.finish()])
-    stats.submits++
-    const times = slot?.read()
-    const answer = staging
-      ? mapAsync(staging, device.queue, GPUMapMode.READ).then(() => {
-        const data = staging.getMappedRange().slice(0)
-        stats.reads++
-        return data
-      }).finally(() => staging.destroy())
-      : onSubmittedWorkDone(device.queue).then(() => new ArrayBuffer(0))
     return answer.then(async (data) => {
       const ms = performance.now() - w0
       stats.wall[kind] = (stats.wall[kind] ?? 0) + ms

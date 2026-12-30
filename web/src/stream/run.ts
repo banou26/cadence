@@ -388,7 +388,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     hidden?.resolve()
     urgent?.resolve()
     ahead?.close()
-    analyst?.pause()
+    analyst?.pause('dispose')
     current?.source.close()
     painter?.destroy()
     releaseOffer()

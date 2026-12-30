@@ -4246,6 +4246,7 @@ it('releases a waiting scan on entering the background and on session failure', 
   handle(clock(2, 0))
   fail(new Error('failed'))
   expect(mock.pause).toHaveBeenCalledTimes(2)
+  expect(mock.pause.mock.calls).toEqual([[], ['dispose']])
 })
 
 it.for(['no ask', 'low-power'] as const)('opens the default adapter with no diagnostic ask, the one asked with it (%s)', async (power) => {

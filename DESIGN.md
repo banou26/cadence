@@ -1125,6 +1125,9 @@ Through 1080p the first scan may take the verified probe picture and
 continue with the same decoder. The group, configuration and timestamps
 of all submitted packets must still match. A reader can be claimed once.
 Release it on a different group, eviction, backgrounding, end or disposal.
+A background pause can finish a scan range already in progress.
+On disposal, close every current scan and retry reader before releasing
+the device. Close a reader that finishes opening later without using it.
 Stop waiting for a probe on those interruptions, including a pending
 browser support check. A late answer cannot publish a picture, open
 a device or trigger fallback. If playback ends during device or pipeline
@@ -1862,6 +1865,8 @@ of the batch. The native cut detector needs neither RGBA input program
 nor its conversion table. Keep the motion and zoom programs available.
 
 A live cut scan reads the decision without collecting GPU timestamps.
+Release the temporary cut read buffer on a synchronous encoding,
+submission or mapping failure. A failed submission cannot take a frame slot.
 Observe each submitted read and verdict immediately, including reads
 waiting behind an earlier frame. If a seek closes the device, the first
 failed verdict still rejects every following verdict in order. Waiting

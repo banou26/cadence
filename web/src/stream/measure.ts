@@ -409,8 +409,24 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   let base = 0
   let pending: Promise<Verdict>[] = []
   let idle: FrameSource | undefined
-  let paused = false
-  const pause = () => {
+  let paused = false, disposed = false
+  const readersInUse = new Set<FrameSource>()
+  const claim = (src: FrameSource) => {
+    if (disposed) { src.close(); throw new Error('Closed') }
+    readersInUse.add(src)
+    return src
+  }
+  const done = (src: FrameSource) => {
+    if (readersInUse.delete(src) && src !== idle) src.close()
+  }
+  // Backgrounding can resume the current range. Disposal must interrupt
+  // even the decoder's second copy before the device is destroyed.
+  const pause = (reason?: 'dispose') => {
+    if (reason) {
+      disposed = true
+      for (const src of readersInUse) src.close()
+      readersInUse.clear()
+    }
     paused = true
     clearSpare()
     idle?.close()
@@ -454,7 +470,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     }
     const reader = rolling && !idle && hooks.probe?.(group, source.feed)
     if (reader) source.feed.planes = () => reader
-    const src = idle ?? await open(source.feed)
+    const src = claim(idle ?? await open(source.feed))
     const { epoch } = hooks.head(), from = next
     let reading = 0
     try {
@@ -528,7 +544,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       } else if (rolling && !paused && hooks.active()) idle = src
     } finally {
       clearSpare()
-      if (src !== idle) src.close()
+      done(src)
     }
   }
   /** What a picture and a long camera move take, once the shot being read can no longer be ready in time. */
@@ -552,14 +568,14 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     try {
       const feed = revisit?.cached ? revisit.source(source.feed, source.base) : source.feed
       const capture = revisit?.cached ? undefined : revisit
-      const src = await frameSource(g, feed, {
+      const src = claim(await frameSource(g, feed, {
         native: true, ordered: true, simd: hooks.simd, gate: hooks.yield,
         into: capture || hashes ? (n, bytes, _row, _kind, slot) => {
           const index = n + source.base
           if (tapOn()) hashes?.set(index, tapSha(bytes))
           capture?.put(index, bytes, slot)
         } : undefined,
-      })
+      }))
       try {
         for (let n = a; n <= b; n += AHEAD) {
           const got = await src.range(n - source.base, Math.min(b, n + AHEAD - 1) - source.base)
@@ -567,7 +583,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
           if (got.verdict !== 'frames' || !ready(a, b, closer)) return
         }
       } finally {
-        src.close()
+        done(src)
       }
       const r = await examine(a, b, luma, free, undefined, { closer, revisit, hashes })
       tapDecision(r)
@@ -579,7 +595,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     }
   }
   const destroy = async () => {
-    pause()
+    pause('dispose')
     await find.idle()
     await sc.destroy()
     release()

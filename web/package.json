@@ -19,7 +19,7 @@
     "test:gpu-local": "CADENCE_GPU_LOCAL=1 vp test run --project gpu-local"
   },
   "devDependencies": {
-    "@banou/ponyfill": "0.0.23",
+    "@banou/ponyfill": "0.0.24",
     "@types/node": "22.20.1",
     "playwright": "1.62.1",
     "typescript": "7.0.2",

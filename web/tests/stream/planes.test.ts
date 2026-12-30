@@ -22,6 +22,7 @@ it('moves a complete second look into display ownership once, keeping the scan r
   const pending = retry.source(feed, 10)
   const display = retry.take()!
   expect(display).toBeDefined()
+  expect(display.whole).toBe(true)
   expect(retry.take()).toBeUndefined()
   retry.release()
   expect(pending.holds?.(0, sent[0]!)).toBe(false)
@@ -198,6 +199,7 @@ it('returns storage to the scan as soon as the renderer has consumed each frame'
   const put = (n: number) => cache.put(n, new Uint8Array(4).fill(n))
   for (let n = 0; n < 6; n++) put(n)
   const display = cache.take(0, 5)!
+  expect(display.whole).toBe(true)
   const read = display.pictures(0)(feed, {})
   const seen: number[] = []
   const take = async (_n: number, bytes: Uint8Array) => { seen.push(bytes[0]!) }
@@ -505,6 +507,7 @@ it.for(['cross', 'skip', 'jump', 'refuse', 'close'])('hands the final verified t
   for (let n = 10; n <= 18; n++) cache.put(n, new Uint8Array(4).fill(n))
   expect(cache.take(10, 18)).toBeUndefined()
   const tail = cache.take(10, 18, true)!
+  expect(tail.whole).toBe(false)
   expect(tail).toBeDefined()
   expect(cache.take(10, 18, true)).toBeUndefined()
   const close = vi.fn()
@@ -612,6 +615,7 @@ it('takes only the affordable tail after a final second look, returning every ot
   expect(retry.take()).toBeUndefined()
   const tail = retry.take(true)!
   expect(tail).toBeDefined()
+  expect(tail.whole).toBe(false)
   expect(retry.take(true)).toBeUndefined()
   retry.release()
   expect(cache.lend({ loan: 0 })).toHaveLength(2)

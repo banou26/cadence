@@ -175,7 +175,8 @@ const playback = async (from: number, rate: number, bufferMs: number, { gap = fa
   return { client, canvas, video, shown, sent, tick }
 }
 
-const eightSecondPan = (wait?: (k: number) => Promise<void> | undefined, section: boolean | 'two' = false, holds: number[] = [], shots: [number, number][] = [[24, 215]]) => {
+const eightSecondPan = (wait?: (k: number) => Promise<void> | undefined, section: boolean | 'two' = false, holds: number[] = [],
+  shots: [number, number][] = [[24, 215]], take?: Decision['take']) => {
   mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
     destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async ({ first: at }: Group) => {
@@ -195,7 +196,7 @@ const eightSecondPan = (wait?: (k: number) => Promise<void> | undefined, section
           frames: count, support: 1, size: [1080, 1920], model: 'translation',
           matrices: Float64Array.from(Array.from({ length: count }, (_, n) => [1, 0, n, 0, 1, 0, 0, 0, 1]).flat()),
         }] : []
-        hooks.decision({ first, last, reason: 'moved', piece, shot: {
+        hooks.decision({ first, last, reason: 'moved', piece, take, shot: {
           frames, ...span, step, verdict: 'moved',
           moved: { tracks, tau: 0.01, lead: 0, held: index ? [] : holds.map((k) => ({ k, t: times[k]!, why: 'edge' })) },
         } })
@@ -704,6 +705,73 @@ it.for(['section', 'UHD'])('covers a 315 ms GPU wait at the default buffer targe
   expect(client.stats()).toMatchObject({ bufferMs: 300, visible: true, discarded: 0 })
   expect(peak).toBeLessThanOrEqual(20)
   client.destroy()
+})
+
+it.for([300, 534])('keeps a retained 1080p pan visible during a 280 ms wait at output %i', async blockedAt => {
+  mock.size = { codedWidth: 1920, codedHeight: 1080 }
+  const blocked = Promise.withResolvers<void>()
+  let frame = 0, stopped = -1, entries = 0, ahead = 0, visible = false
+  eightSecondPan(k => {
+    if (k === blockedAt) {
+      stopped = frame
+      return blocked.promise
+    }
+  }, false, [], [[48, 215]], () => ({ pictures: vi.fn() as unknown as Pictures, release: vi.fn(), whole: true }))
+  const { client, canvas, sent, shown, tick } = await playback(0, 1, 250)
+  try {
+    for (; frame <= 1820; frame++) {
+      if (stopped >= 0 && frame === stopped + 56) blocked.resolve()
+      await tick(frame, 200)
+      if (!visible && !canvas.hidden) entries++
+      visible = !canvas.hidden
+      if (stopped < 0 || frame >= stopped + 56) ahead = Math.max(ahead, mock.draw.mock.calls.length - sent.length)
+    }
+    expect(stopped).toBeGreaterThan(0)
+    expect(entries).toBe(1)
+    expect(client.stats()).toMatchObject({ discarded: 0, expired: 0 })
+    expect(sent).toHaveLength(420)
+    expect(shown).toEqual(Array.from({ length: 420 }, (_, i) => 119 + i))
+    expect(sent.at(-1)!.to).toBeCloseTo(9, 5)
+    expect(sent.every(p => p.early + p.from - p.at <= 0.250001)).toBe(true)
+    expect(ahead).toBeGreaterThan(0)
+    expect(ahead).toBeLessThanOrEqual(5)
+  } finally { blocked.resolve(); client.destroy() }
+})
+
+it.for(['partial', 'seek', 'close', 'pause'])('limits the reserve to a whole, joined and active pan (%s)', async why => {
+  const release = vi.fn(), later = vi.fn()
+  let claims = 0
+  eightSecondPan(undefined, false, [], [[24, 95], [96, 167]], () =>
+    ({ pictures: vi.fn() as unknown as Pictures, release: claims++ ? later : release, whole: why !== 'partial' }))
+  const { handle, frames, fail } = setup()
+  handle({ ...clock(1, 0.72), bufferMs: 250 })
+  handle(fragment(0, 240))
+  handle({ type: 'end' })
+  await nextTurn()
+  expect(mock.draw).not.toHaveBeenCalled()
+  const made: ReturnType<typeof vi.fn>[] = []
+  mock.draw.mockImplementation(async (k: number) => {
+    const close = vi.fn()
+    made.push(close)
+    return { ...painted(k), image: { k, close } }
+  })
+  // Keep both ends of the reserve off the rounded drawing boundary.
+  handle({ ...clock(1, 1.251), bufferMs: 250, joined: 24 })
+  await nextTurn()
+  expect(frames().length).toBeGreaterThan(0)
+  const kept = made.slice(frames().length)
+  expect(kept.length).toBe(why === 'partial' ? 0 : 5)
+  const before = frames().length
+  if (why === 'close') fail('closed')
+  else handle({ ...clock(why === 'seek' ? 2 : 1, why === 'seek' ? 9.5 : 1.251, false), paused: true, bufferMs: 250 })
+  await nextTurn()
+  for (const close of kept) expect(close).toHaveBeenCalledOnce()
+  expect(frames()).toHaveLength(before)
+  if (why !== 'close') fail('closed')
+  expect(release).toHaveBeenCalledOnce()
+  expect(mock.close).toHaveBeenCalledBefore(release)
+  expect(later).toHaveBeenCalledOnce()
+  expect(mock.close).toHaveBeenCalledBefore(later)
 })
 
 it.for([300, 500])('plays queued pictures during a 400 ms draw stall after resizing to %i ms', async (ms) => {

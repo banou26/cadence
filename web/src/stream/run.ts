@@ -403,6 +403,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     shutdown.abort()
     current?.source.close()
     painter?.destroy()
+    for (const p of plans) release(p)
     releaseOffer()
     finishRetirement()
     for (const g of devices) g.device.destroy()
@@ -629,9 +630,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         const slot = intervalOf(s, k, shot.step)
         const queue = queueTime(clock, plan), target = clock.time + queue
         const early = slot && slot.from > target
-        // One cycle absorbs a slow upload without increasing the page's buffer.
-        // An entry within a pan must still wait for a confirmed drawing.
-        const reserve = plan.piece ? clock.joined === join : large && (clock.joined === join || (!current.join && clock.time <= plan.start))
+        // A whole claim needs no extra decode. Keep a finished cycle here
+        // only after the page has confirmed entry on an ordinary shot.
+        const reserve = clock.joined === join
+          ? !!plan.piece || large || plan.pixels?.whole
+          : large && !plan.piece && !current.join && clock.time <= plan.start
         if (early && (!reserve || clock.recovering ||
           (current.prepared?.length ?? 0) >= cycle || slot.from > target + 2 / 24 * Math.min(1, clock.rate))) break
         // Repricing a finished section would restart its reader at a clean join.

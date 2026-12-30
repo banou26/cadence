@@ -4,7 +4,8 @@ import { readerLife } from '../source/decode.ts'
 import { BT709 } from '../source/host.ts'
 
 export type Pictures = (base: number, before?: (last: number) => Feed['planes']) => NonNullable<Feed['planes']>
-export type Retained = { pictures: Pictures, release: () => void }
+/** A whole display claim can supply every drawing without opening a decoder for a missing prefix. */
+export type Retained = { pictures: Pictures, release: () => void, whole?: boolean }
 export type Claim = () => Retained | undefined
 
 const picturesOf = (a: number, b: number, get: (n: number) => Uint8Array | undefined, used?: (n: number) => void, split = a): Pictures =>
@@ -244,6 +245,7 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
     }
     return {
       pictures: picturesOf(origin, b, (n) => frames.get(n), used, a),
+      whole: a === origin,
       release: () => {
         next = b + 1
         retained -= frames.size

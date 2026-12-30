@@ -4170,6 +4170,11 @@ plus 100 ms for clock rounding. Round up to whole pictures at the applicable
 rate. Preserve the largest required capacity in this epoch, including
 for an already checked shot at a higher rate. Once the page has joined
 a long pan, the worker can use up to two more source frames of that reserve.
+For an ordinary whole shot allow the same reserve after confirmed
+entry only when the display claimed every verified drawing. A retained
+suffix alone can still need a decoder for the missing prefix. Keep
+the regular transfer horizon and let clock messages release due
+images while a later draw waits. The page never waits for this reserve.
 For whole shots above the reference pixel count, allow this during the approach to a cut
 and after a confirmed entry. If an earlier shot interrupts preparation,
 restart at the first unsent output, including any discarded worker
@@ -4180,6 +4185,8 @@ is waiting for the GPU. Never advance presentation. Stop preparing
 ahead during recovery. Wait for the last transfer before advancing to
 the next section. Close expired pictures and discard untransferred
 pictures on interruption, a refused read, a changed plan or shutdown.
+On shutdown close the active reader before returning the verified
+display pictures of every plan, including plans that have yet to start.
 The renderer releases its GPU device in the
 background, when playback ends or when it has no active shot and the clock has moved a full
 preparation interval since its last use. A replay can use a new device and the checks still in the window.

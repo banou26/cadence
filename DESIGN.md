@@ -3181,6 +3181,19 @@ negative side of zero. Outside that range visit every coordinate.
 For a zoom or more than 32 runs, merge both sides of the smallest square
 in increasing order. Give equal values the same rank. If rounding breaks
 that order, sort the full list and replace all partial ranks.
+
+For a live unit translation, find the least squared displacement on
+each axis over those same spans, including pixels outside the visible
+rectangle. The two minima occur together. If their double precision
+sum reaches the carried threshold squared, use the fixed table of
+equal zero ranks for every pixel. A column then always reaches its
+row's rank. A single moving lead checked in the mask pass can also
+use this table for the two-pixel threshold, tested independently.
+Only that combined pass reads just the rank addresses and separable
+flag of the output record. A separate motion pass still needs the
+full transform. Keep the fixed table outside all writable records
+and initialize it again with the identity positions on buffer growth.
+
 Validate the complete offer's output indices and reversal history before
 selecting a batch. Keep the geometry checks on the same plans as before.
 Build the pass list in order until the first output that cannot fit.

@@ -1352,8 +1352,63 @@ describe('the card on a made-up device', () => {
     } finally { c.destroy(); e.destroy() }
   })
 
+  it('shares one displacement table across translated outputs and keeps mixed ranks at a threshold', async () => {
+    const { c, e, g, words } = await card(32, 123, measured(), false, false, true)
+    const move = pan([10.25])
+    const record = IDENT + W + H, ranks = record + 4
+    const uploaded: number[] = [], joined: number[][] = []
+    let shared: Uint32Array | undefined
+    const upload = g.device.queue.writeBuffer.bind(g.device.queue)
+    using writes = vi.spyOn(g.device.queue, 'writeBuffer').mockImplementation((...args) => {
+      const [buffer, at, data, offset = 0, size] = args
+      if (at === 4 * IDENT && data instanceof Float32Array) {
+        shared = new Uint32Array(data.buffer, data.byteOffset, data.length).slice(offset, size === undefined ? undefined : offset + size)
+      }
+      if (buffer === c.follow && at >= 4 * outputAt(0, 1)) uploaded.push(at / 4)
+      if (!at && buffer.size === 2 * PIECES * 256 && data instanceof Uint32Array) {
+        const end = size === undefined ? data.length : offset + size
+        for (let i = offset; i + 64 <= end; i += 64) if (data[i + 13] === 2 && data[i + 5] === 1) joined.push([data[i + 6]!, data[i + 11]!])
+      }
+      return upload(...args)
+    })
+    try {
+      for (const t of [4.6, 5.4]) {
+        report(words, 0, true, true, false)
+        if (t === 4.6) fillHold(words, 0)
+        await expect(c.batch([move(t)])).resolves.toHaveLength(1)
+      }
+      expect(uploaded).toEqual([])
+      expect(shared).toHaveLength(2 * (W + H) + 4)
+      expect(shared?.slice(W + H, W + H + 4)).toEqual(Uint32Array.of(1, 1, ranks, ranks + W))
+      expect(shared?.slice(W + H + 4)).toEqual(new Uint32Array(W + H))
+      expect(ranks + W + H).toBe(frameAt(0, 1))
+      expect(joined).toHaveLength(2 * Math.ceil(H / 123))
+      expect(joined.every(([a, b]) => a === record && b === ranks)).toBe(true)
+      for (const dx of [2, 3]) {
+        const tie = move(5.1)
+        tie.plan.samples[0] = [1, 0, 51.25 - dx, 0, 1, 0, 0, 0, 1]
+        await expect(c.batch([tie])).resolves.toHaveLength(1)
+        expect(uploaded).toEqual([])
+        expect(joined.at(-1)).toEqual([record, dx === 3 ? ranks : 0xffffffff])
+      }
+      const edge = move(5.2)
+      edge.plan.samples[0] = [1, 0, 51.25 - Math.SQRT2, 0, 1, -Math.SQRT2, 0, 0, 1]
+      await expect(c.batch([edge])).resolves.toHaveLength(1)
+      expect(uploaded).toEqual([outputAt(0, 1)])
+      expect(joined.at(-1)).toEqual([outputAt(0, 1), 0xffffffff])
+      edge.plan = move(5.3).plan
+      edge.plan.samples[0] = [1, 0, 51.25 - 1.8, 0, 1, -2.4, 0, 0, 1]
+      await expect(c.batch([edge])).resolves.toHaveLength(1)
+      expect(uploaded).toEqual([outputAt(0, 1), carryAt(0, 1)])
+      expect(joined.at(-1)).toEqual([record, carryAt(0, 1)])
+      expect(c.stats.proofs).toBe(1)
+      expect(writes).toHaveBeenCalled()
+    } finally { c.destroy(); e.destroy() }
+  })
+
   it.for([false, true])('checks both adjusted pictures from one complete lighting proof, diagnostics %s', async (fields) => {
-    const { c, e, words } = await card(32, 123, measured(), false, false, true, false, fields)
+    const { c, e, g, words } = await card(32, 123, measured(), false, false, true, false, fields)
+    using writes = vi.spyOn(g.device.queue, 'writeBuffer')
     const move = pan([10.25])
     try {
       for (const t of [4.6, 5.4]) {
@@ -1365,6 +1420,7 @@ describe('the card on a made-up device', () => {
       expect(c.stats.encoded.holdsShift).toBeGreaterThan(0)
       expect(!!c.stats.encoded.follows).toBe(fields)
       expect(!!c.stats.encoded.stuck).toBe(fields)
+      expect(writes.mock.calls.filter(([b, at]) => b === c.follow && at === 4 * outputAt(0, 1))).toHaveLength(fields ? 2 : 0)
       words[DONE + 3] = H - 1
       await expect(c.batch([move(5.4)])).rejects.toThrow('stuck')
     } finally { c.destroy(); e.destroy() }

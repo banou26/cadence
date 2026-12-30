@@ -37,7 +37,7 @@ import { hann } from '../seeds/host.ts'
 import { fftCode, twiddles } from '../seeds/transform.ts'
 import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, noiseOf, PAIRS, PEAK, RECORD, slotOf, sourceBand, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TEXTURED_PIXELS, TEXTURE_AT, TILE, TILES } from './drag.ts'
 import { holdsShader, tabTable } from './evidence.ts'
-import { carryAt, FRAME_RECORD, frameAt, frameWords, HOLDS, identityWords, IDENT, motionChecks, movingOf, onlyLead, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
+import { ALL_RANKS, ALL_RECORD, carryAt, FRAME_RECORD, frameAt, frameWords, HOLDS, identityWords, IDENT, motionChecks, movingOf, onlyLead, outputAt, outputWords, REACH, TAG, translationMinimum, wordsOf } from './follows.ts'
 import { carriedAt, CARRY, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, jobWords, leadReading, othersOf, planWords, proofSides, recordAt, weightAt } from './holds.ts'
 import { CH, CW, GRID, meanOf, OFF } from './order.ts'
 import { bandsOf, BAND_WORDS, filledPieces, foreseen, matchOf, readBands, REACH_WORDS } from './seam.ts'
@@ -1023,7 +1023,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     // output writes fresh low-byte flags before another proof can use it.
     const clearMasks = dirty
     if (jobs.length) dirty = true
-    type Made = { bind: GPUBindGroup, current: () => void, a: number, b: number, before: number, after: number, interior: boolean, tiled?: GPUBindGroup, carry: number }
+    type Made = { bind: GPUBindGroup, current: () => void, a: number, b: number, before: number, after: number, interior: boolean, tiled?: GPUBindGroup, carry: number, records: number }
     const madeOf: Made[] = []
     const written = new Set<number>()
     let at: At = { unit: 0, y0: 0 }
@@ -1307,14 +1307,19 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           // this output's records, and its source frame's on the first output made from it (written before the submit
           // that reads them: writeBuffer lands first)
           const checks = work[u.output]!
-          if (checks.passes === 'all') {
-            const oa = outputAt(u.output, T)
-            device.queue.writeBuffer(buffer, oa * 4, outputWords(shot, moving, o.plan, oa, recordScratch))
+          const readsPlane = reading[u.output] !== NONE
+          const leadMove = readsPlane || checks.joined ? leadReading(shot, o.plan) : undefined
+          const least = opt.readingsOnly && leadMove ? translationMinimum(leadMove) : -1
+          // Only the joined mask reads the two ranks without reading the rest of the move.
+          const records = checks.joined && least >= REACH * REACH ? ALL_RECORD : outputAt(u.output, T)
+          if (checks.passes === 'all' && records !== ALL_RECORD) {
+            device.queue.writeBuffer(buffer, records * 4, outputWords(shot, moving, o.plan, records, recordScratch))
           }
           const shareColumns = checks.follows && writeFrame(u.output)
           let carry = NONE
-          if (reading[u.output] !== NONE) {
-            const c = carryWords(leadReading(shot, o.plan), shot.carry, recordScratch)
+          if (readsPlane && least >= floor * floor) carry = ALL_RANKS
+          else if (readsPlane) {
+            const c = carryWords(leadMove!, shot.carry, recordScratch)
             if (c) {
               carry = carryAt(u.output, T)
               device.queue.writeBuffer(buffer, carry * 4, c)
@@ -1332,12 +1337,12 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
             // The tiled comparison reads the original working colour,
             // with the prepared drawing in place of the moved output.
             tiled: shareColumns && !checks.selective ? bindingsFor(out.plan, e.sides.P, buffer) : undefined,
-            carry,
+            carry, records,
           }
         } else {
           const m = madeOf[u.output]!
           m.current()
-          const records = FRAME_PASSES.includes(u.kind) ? frames[u.output]!.at : outputAt(u.output, T)
+          const records = FRAME_PASSES.includes(u.kind) ? frames[u.output]!.at : m.records
           const k = entry()
           const detail = opt.readingsOnly && u.kind === 'masks' && work[u.output]!.needed ? work[u.output]!.slot * W * DETAIL_ROWS : NONE
           // In live checks, only a possible tear needs the held neighbourhood.

@@ -47,6 +47,22 @@ const spanOf = (s: number) => {
   return s > 0 ? 2 * lower - n : Math.max(1, n - lower)
 }
 
+const leastSquare = (shift: number, size: number) => {
+  let least = Infinity
+  for (let i = 0; i < size;) {
+    const s = i + shift, d = s - i
+    least = Math.min(least, d * d)
+    i += spanOf(s)
+  }
+  return least
+}
+
+/** Minimum squared displacement of a unit translation on the entire raster.
+ * A non-translation keeps the per-pixel test at any nonnegative bound. */
+export const translationMinimum = (a: Matrix) =>
+  separable(a) && a[0] === 1 && a[4] === 1 && a[8] === 1 && Number.isFinite(a[2]) && Number.isFinite(a[5])
+    ? leastSquare(a[2]!, W) + leastSquare(a[5]!, H) : -1
+
 /** Whether any centre in this rectangle reaches a squared displacement. For separable
  * readings the greatest column and row can occur together. Even a translation can
  * cross the threshold only at an interior pixel because of double rounding. */
@@ -231,7 +247,11 @@ export const OUTPUT_RECORD = RECORD + W + H
 export const HOLDS = W * H
 export const TAG = HOLDS + (W * H) / 32
 export const IDENT = TAG + 64
-const FRAMES = IDENT + POSITIONS
+/** The joined mask uses only a record's separable flag and the two rank addresses.
+ * Equal zero ranks make column >= row true everywhere for either distance test. */
+export const ALL_RECORD = IDENT + POSITIONS
+export const ALL_RANKS = ALL_RECORD + 4
+const FRAMES = ALL_RANKS + POSITIONS
 const outputsAt = (moving: number) => FRAMES + SLOTS * 2 * moving * FRAME_RECORD
 export const frameAt = (slot: number, moving: number) => FRAMES + slot * 2 * moving * FRAME_RECORD
 export const outputAt = (slot: number, moving: number) => outputsAt(moving) + slot * moving * OUTPUT_RECORD
@@ -245,10 +265,11 @@ const views = (words: number, spare?: Uint32Array) => {
   return { u, f: new Float32Array(u.buffer, u.byteOffset, words), i: new Int32Array(u.buffer, u.byteOffset, words) }
 }
 
-/** The identity's positions (what interval_residual reads frame m with at a pixel's own place), at IDENT. */
+/** The identity positions and one constant rank table shared by every eligible output. */
 export const identityWords = () => {
-  const { f } = views(POSITIONS)
+  const { u, f } = views(FRAMES - IDENT)
   positionsOf(IDENTITY, [H, W], f)
+  u.set([1, 1, ALL_RANKS, ALL_RANKS + W], POSITIONS)
   return f
 }
 

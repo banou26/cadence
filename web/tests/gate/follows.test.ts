@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import type { Matrix, Track } from '../../src/record/track.ts'
 import type { Mask, StuckIn } from './follows-model.ts'
 
-import { belowReach, carryAt, farAt, farOf, FRAME_RECORD, frameAt, frameWords, HOLDS, IDENT, movingOf, OUTPUT_RECORD, outputAt, outputWords, REACH, reaches, RECORD, SLOTS, stepOf, TAG, wordsOf } from '../../src/gate/follows.ts'
+import { belowReach, carryAt, farAt, farOf, FRAME_RECORD, frameAt, frameWords, HOLDS, IDENT, movingOf, OUTPUT_RECORD, outputAt, outputWords, REACH, reaches, RECORD, SLOTS, stepOf, TAG, translationMinimum, wordsOf } from '../../src/gate/follows.ts'
 import { carryWords } from '../../src/gate/holds.ts'
 import { f32, H, unnormalized, W } from '../../src/host.ts'
 import { NEAR32, planOf, rectOf } from '../../src/render/host.ts'
@@ -20,6 +20,23 @@ const S = (s: number, dx: number, dy: number): Matrix => [s, 0, dx, 0, s, dy, 0,
 const track = (model: Track['model'], ms: Matrix[]): Track => ({ model, support: 0.1, size: [H, W], frames: ms.length, matrices: Float64Array.from(ms.flat()) })
 
 describe('ruling out displacement before the pixel checks', () => {
+  it('uses the least rounded displacement, including threshold ties and interior minima', () => {
+    const axis = (offset: number, size: number) =>
+      Math.min(...Array.from({ length: size }, (_, i) => (i + offset - i) ** 2))
+    const offsets = [0, 0.3, -0.4, 0.5 - 2 ** -49, 2, -Math.SQRT2, 3, -1023.975, 2 ** 53]
+    for (const x of offsets) for (const y of offsets) {
+      expect(translationMinimum(T(x, y))).toBe(axis(x, W) + axis(y, H))
+    }
+    expect(translationMinimum(T(Math.SQRT2, Math.SQRT2))).toBeLessThan(4)
+    expect(translationMinimum(T(0.3, 0.4))).toBeLessThan(0.25)
+    expect(translationMinimum(T(2, 0))).toBe(4)
+    for (const i of [0, 1, 3, 4, 6, 7, 8]) {
+      const m = T(5, 6)
+      m[i] = m[i]! + Number.EPSILON
+      expect(translationMinimum(m)).toBeLessThan(0)
+    }
+  })
+
   it('requires every pixel to stay strictly under two pixels, including invisible pixels and interior roundoff', () => {
     expect(belowReach(T(0, 0))).toBe(true)
     expect(belowReach(T(-2 + 1e-12, 0))).toBe(true)

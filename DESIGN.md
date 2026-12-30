@@ -1975,13 +1975,41 @@ linking reader never requests scout luma or the separate conversion
 from RGBA. Allocate its reusable RGBA16 target only when a colour
 read actually needs one. A caller supplying a target keeps ownership.
 
-For a complete unscaled shot, the linking read can upload verified
-planes to private buffers for the colour and output checks. Reuse a
+For an unscaled native scan, up to the first 168 pictures of a shot
+can carry full precision luma in the space of one float32 frame each.
+The first half of the buffer is the unchanged scout input. For each
+half code from 256 up, keep the low 16 bits of the original float32.
+Its bit pattern differs from the expanded half by -32768 through
+16384, so the signed difference of the low words restores it exactly.
+Below code 256 the only contributing BT.709 codes have red under 8,
+green under 2 and blue under 16. Keep those codes and repeat the
+original pinned sum. A zero half can only be black. Keep ordinary
+half buffers for diagnostics, partial openings and later pictures.
+
+For a complete shot still in the decoded window, restore the extended
+buffers while reading its verified views for linking. Consume each
+input once, in source coordinates relative to that reader. Rotate
+one spare destination by reusing a submitted input for the next
+output on the same queue. Never read and write the same buffer within
+one dispatch. Retain no inputs for parts of a long shot or for a
+second search. A refused batch, suspension or a new shot can drop
+its cached uploads independently of the half luma. If display claims
+force eviction of the first picture, release these uploads and stop
+extending the current shot immediately. Unclaimed storage
+is released even when opening the reader fails.
+
+For a complete unscaled shot, either the cut scan or the linking read
+can upload verified planes for the colour and output checks. Reuse a
 buffer only for the same immutable view from the scan window. Keep the
 ordinary upload for other views. Charge the full allocation, including
-bulk padding, against 256 MiB. Reduce this allowance so the stored
-planes, the shot's full precision luma and any open shot's half
-precision luma together fit in 360 full precision luma frames.
+bulk padding, against 256 MiB. Reserve all planes transferred from the
+scan before allocating any new ones. Keep the verified offset and
+length for each bulk upload. If only the luma crossed a cut, wait
+until colour needs the same verified view before uploading and
+keeping it from the remaining allowance. Reduce this allowance so the
+stored planes, the shot's full precision luma, the rotating destination
+and the actual allocation of any open shot's luma together fit in 360
+full precision luma frames, apart from the current scan batch.
 Do not keep inputs for sections, diagnostics or deferred checks.
 Release the buffers before the scan can reuse its slots, including
 after cancellation or a refused read.

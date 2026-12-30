@@ -768,6 +768,125 @@ const mapsWords = async (g: Gpu, plant?: Plant) => {
   }
 }
 
+// Include each tie and the adjacent float32 values, especially where the
+// signed correction reaches -32768 at the start of the low-word range.
+const restoreBoundaries = async (device: GPUDevice, out: Tally, link: GPUComputePipeline, row: GPUBuffer, packed: GPUBuffer, restored: GPUBuffer) => {
+  const values: number[] = []
+  for (let h = 255; h < 0x3c00; h++) {
+    const mid = P.bitsOf((M.halfValue(h) + M.halfValue(h + 1)) / 2)
+    for (const bits of [mid - 1, mid, mid + 1]) if (f16bits(P.ofBits(bits)) >= 256) values.push(bits)
+  }
+  const high = new Uint32Array(values.length / 2), low = new Uint32Array(high.length)
+  for (const [i, bits] of values.entries()) {
+    const shift = (i & 1) * 16
+    high[i >> 1]! |= f16bits(P.ofBits(bits)) << shift
+    low[i >> 1]! |= (bits & 65535) << shift
+  }
+  device.queue.writeBuffer(packed, 0, high)
+  device.queue.writeBuffer(packed, W * H * 2, low)
+  run(device, [[link, [packed, undefined, row, restored], W / 32, Math.ceil(values.length / (16 * W))]])
+  compare(out, 'luma correction boundaries', await read(device, restored, values.length * 4), Uint32Array.from(values))
+}
+
+// The cut pass writes either just the scout's halves or the halves followed by
+// one extra word per pair. Check both parts independently of the restoring shader.
+const restoredLumaWords = async (device: GPUDevice, out: Tally, plant?: Plant) => {
+  const code = moduleOf('i420.wgsl', plant)
+  const n = W * H, smallWords = n / 16 * 3 / 2
+  const next = generator(12984), params = lumaParams(BT709, true)
+  const weights = [params[0]!, params[1]!, params[2]!] as const
+  for (const depth of [8, 10, 16] as const) {
+    const made: GPUBuffer[] = []
+    const keep = (b: GPUBuffer) => { made.push(b); return b }
+    const key = depth === 16 ? 'RGB' : `I420 ${depth}`
+    const make = (entry: string) => pipeline(device, `kernel words ${key} ${entry}`, code, { TEN: Number(depth === 10) }, entry)
+    try {
+      const link = await make('linkLuma')
+      const row = keep(uniform(device, params))
+      const packed = keep(storage(device, new Uint32Array(n).fill(0xdeadbeef)))
+      const restored = keep(storage(device, new Uint32Array(n).fill(0xdeadbeef)))
+      const want = new Float32Array(n), expected = new Uint32Array(n)
+      let ordinary: GPUBuffer | undefined, halves: GPUBuffer | undefined, small: GPUBuffer | undefined
+      let colours: Uint32Array
+      if (depth === 16) {
+        const pairs = await pipeline(device, 'kernel words dark luma', code + `
+@compute @workgroup_size(64)
+fn rawPairs(@builtin(global_invocation_id) g: vec3u) {
+  let k = g.x * 4u;
+  storeLuma(2u * g.x, vec4u(planes[k], planes[k + 1u], planes[k + 2u], planes[k + 3u]));
+}`, {}, 'rawPairs')
+        colours = new Uint32Array(2 * n)
+        // Every reachable half below 256, including black, in both halves of a pair.
+        for (let i = 0; i < n; i++) {
+          const k = (i & 16383) ^ (i >> 14 & 1)
+          const r = i < 32768 ? k & 31 : next() >>> 16
+          const g = i < 32768 ? k >> 5 & 7 : next() >>> 16
+          const b = i < 32768 ? k >> 8 : next() >>> 16
+          colours[2 * i] = r | (g << 16)
+          colours[2 * i + 1] = b | 0xffff0000
+        }
+        const input = keep(storage(device, colours))
+        run(device, [[pairs, [input, undefined, row, packed], n / 128]])
+      } else {
+        const cut = await make('cutScan'), rgb = await make('main')
+        const data = depth === 10 ? new Uint16Array(n * 3 / 2) : new Uint8Array(n * 3 / 2)
+        for (let i = 0; i < data.length; i++) data[i] = next() >>> (32 - depth)
+        const mid = 1 << (depth - 1), high = 2 * mid - 1
+        data.set([0, high, mid, mid])
+        for (let i = n; i < n + n / 4; i += W / 2) {
+          data.set([mid, high], i)
+          data.set([mid, 0], i + n / 4)
+        }
+        const input = keep(storage(device, data)), rgba = keep(storage(device, n * 8))
+        halves = keep(storage(device, n * 2))
+        ordinary = keep(storage(device, n * 4))
+        small = keep(storage(device, 3 * smallWords * 4))
+        const slot = (i: number) => keep(uniform(device, Uint32Array.of(i, 0, 0, 0)))
+        run(device, [
+          [rgb, [input, rgba], W / 32, Math.ceil(H / 16)],
+          [cut, [input, small, row, halves, slot(0)], W / 64, H / 8],
+          [cut, [input, small, row, packed, slot(2)], W / 64, H / 8],
+          [link, [input, undefined, row, ordinary], W / 32, Math.ceil(H / 16)],
+        ])
+        colours = new Uint32Array(await readAll(device, rgba, rgba.size))
+        if (colours[0] !== 0 || colours[1] !== 0xffff0000 || colours[2] !== 0xffffffff || colours[3] !== 0xffffffff ||
+          (colours[4]! & 65535) !== 0 || (colours[5]! & 65535) !== 65535) throw new Error('missing clipped RGB controls')
+      }
+      const cells = n / 16, sums = new Uint32Array(3 * cells)
+      for (let i = 0; i < n; i++) {
+        const rg = colours[2 * i]!, ba = colours[2 * i + 1]!
+        want[i] = P.luma16P(rg, ba, weights)
+        if (small) {
+          const cell = Math.floor(i / (4 * W)) * (W / 4) + ((i % W) >> 2)
+          sums[cell]! += rg & 65535
+          sums[cell + cells]! += rg >>> 16
+          sums[cell + 2 * cells]! += ba & 65535
+        }
+        const h = f16bits(want[i]!)
+        const extra = h < 256 ? (rg & 7) * 32 + ((rg >>> 16) & 1) * 16 + (ba & 15) : P.bitsOf(want[i]!) & 65535
+        const shift = (i & 1) * 16, j = i >>> 1
+        expected[j]! |= h << shift
+        expected[j + n / 2]! |= extra << shift
+      }
+      run(device, [[link, [packed, undefined, row, restored], W / 32, Math.ceil(H / 16)]])
+      if (small && ordinary && halves) {
+        const means = new Uint32Array(3 * smallWords)
+        for (const [i, sum] of sums.entries()) {
+          const value = (sum >> 4) + Number((sum & 15) > 8 || (sum & 31) === 24)
+          means[i >> 1]! |= value << ((i & 1) * 16)
+        }
+        means.copyWithin(2 * smallWords, 0, smallWords)
+        compare(out, `${key} cut slots`, await readAll(device, small, small.size), means)
+        compare(out, `${key} ordinary link`, await readAll(device, ordinary, ordinary.size), want)
+        compare(out, `${key} ordinary half`, await readAll(device, halves, halves.size), expected.subarray(0, n / 2))
+      }
+      compare(out, `${key} packed luma`, await readAll(device, packed, packed.size), expected)
+      compare(out, `${key} restored link`, await readAll(device, restored, restored.size), want)
+      if (depth === 16) await restoreBoundaries(device, out, link, row, packed, restored)
+    } finally { for (const b of made) b.destroy() }
+  }
+}
+
 /** luma16P where the luma is made: luma32.wgsl (16 bit words and bytes), i420.wgsl (linkLuma, and scan's half
  * precision), small.wgsl's lumaHalf (the cut finder's), each on a made-up frame; and luma16 against luma16P on 2^20
  * drawn words in one kernel */
@@ -817,6 +936,7 @@ const lumaWords = async (g: Gpu, plant?: Plant) => {
     compare(out, 'i420 scan', await readAll(device, halves, W * H * 2), hm)
     for (const x of [input, row, rgba, f32s, halves]) x.destroy()
   }
+  await restoredLumaWords(device, out, plant)
   // small.wgsl's lumaHalf (src/analyse/cuts-gpu.ts paramsOf: the zero, then the weights)
   {
     const SH = 270, SW = 480, LH = 135, LW = 240, SMALL_WORDS = 194400
@@ -1896,8 +2016,10 @@ fn directCheck(@builtin(global_invocation_id) g: vec3u) {
       const block = pixels / 8
       const constants = { W: width, H: height, TEN: ten }
       const cut = await count(code, 'cutScan', [data, small, row, frame, slot], block, 1, 1, constants)
-      const link = await count(code, 'linkLuma', [data, undefined, row, frame], block, 2, 1, constants)
-      return { cut, link }
+      const output = keep(storage(device, pixels * 4))
+      const link = await count(code, 'linkLuma', [data, undefined, row, output], block, 2, 1, constants)
+      const restored = await count(code, 'linkLuma', [frame, undefined, row, output], block, 2, 1, constants)
+      return { cut, link, restored }
     }
     const patchReads = async () => {
       const width = 48, height = 35, rows = 28

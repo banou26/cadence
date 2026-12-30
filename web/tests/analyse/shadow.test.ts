@@ -138,6 +138,37 @@ it('drops verified inputs before another shot can recycle the same view, includi
   expect(r.made.every(b => b.destroyed)).toBe(true)
 })
 
+it('closes the claimed scan buffers on cancellation without any fresh allowance', async () => {
+  const r = recorder({ timestamps: true })
+  Object.assign(r.device, { limits: { maxBufferSize: 1 << 26 } })
+  const bytes = new Uint8Array(W * H * 3 / 2)
+  const frame = storage(r.g.device, F32_FRAME)
+  const raw = storage(r.g.device, bytes.length)
+  const scanned = new Map([[0, { frame, raw: { buffer: raw } }]])
+  const owner = new AbortController()
+  const shadow = await shadowOn(r.g, {
+    ...unread, holds: (_, data) => bytes === data,
+    planes: () => {
+      const { abort, untilClosed } = readerLife()
+      return {
+        untilClosed, close: abort,
+        range: async (first, _last, take) => {
+          await take(first, bytes, [0, 0, 0], { native: true, format: 'I420', matrix: 'bt709' })
+          owner.abort(new Error('closed after claiming'))
+          throw owner.signal.reason
+        },
+      }
+    },
+  }, () => undefined, { native: true, direct: true, scanned, keepInputBytes: 0, signal: owner.signal })
+  try {
+    await expect(shadow.judge(0, 3, 0, found(r, Array(3).fill(undefined)), undefined, 'float32')).rejects.toThrow('closed after claiming')
+    expect(scanned.size).toBe(0)
+    expect(r.made.filter(b => b.bytes === F32_FRAME || b.bytes === bytes.length).every(b => b.destroyed)).toBe(true)
+  } finally { shadow.destroy() }
+  expect(r.stale).toEqual([])
+  expect(r.made.every(b => b.destroyed)).toBe(true)
+})
+
 it('rejects a collapsed motion without losing the next shot or retaining its grids', async () => {
   const r = recorder({ timestamps: true })
   Object.assign(r.device, { limits: { maxBufferSize: 1 << 26 } })

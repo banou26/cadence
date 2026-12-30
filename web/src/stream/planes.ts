@@ -296,5 +296,5 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
     trimSpare()
   }
   const clear = () => { offered = undefined; recent = undefined; slots.clear(); spare.length = 0 }
-  return { put, source, take, offer, advance, trim, trimSpare, clear, lend, lost, revisit }
+  return { put, source, has: (n: number) => slots.has(n), complete, take, offer, advance, trim, trimSpare, clear, lend, lost, revisit }
 }

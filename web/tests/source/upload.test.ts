@@ -8,7 +8,7 @@ import { planeCheck, readerLife } from '../../src/source/decode.ts'
 import { frameSource } from '../../src/source/index.ts'
 import { planeInput } from '../../src/source/upload.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
-import { cellsOn, cutInput, i420On } from '../../src/source/i420.ts'
+import { cellsOn, cutInput, i420On, type Scanned } from '../../src/source/i420.ts'
 import { i420Layout, REFERENCE } from '../../src/source/size.ts'
 import { recorder } from '../render/recorder.ts'
 
@@ -98,6 +98,59 @@ it.for([true, false])('borrows only the verified scan window for bulk writes, fa
   expect(made.every(b => b.destroyed)).toBe(true)
 })
 
+it('keeps the verified offset from a bulk cut upload for the later colour conversion', async () => {
+  const { g, made, stale } = recorder()
+  const { device } = g
+  const bytes = i420Layout(REFERENCE).bytes
+  const data = new Uint8Array(bytes)
+  const check = planeCheck(bytes, true)!
+  const cut = await cutInput(g, 8, REFERENCE)
+  const link = await i420On(g, 8, 'float32')
+  const restore = await link.link!()
+  const full = () => device.createBuffer({ size: 1920 * 1080 * 4, usage: GPUBufferUsage.STORAGE })
+  const frame = full(), target = full()
+  const small = device.createBuffer({ size: 194400 * 4, usage: GPUBufferUsage.STORAGE })
+  const slot = device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM })
+  let now = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  const writes = vi.spyOn(device.queue, 'writeBuffer').mockImplementation(() => { now++ })
+  const bindings = vi.spyOn(device, 'createBindGroup')
+  const first = () => [...bindings.mock.calls.at(-1)![0].entries][0]!.resource as GPUBufferBinding
+  let raw: GPUBufferBinding | undefined
+  try {
+    for (let i = 0; i < 5; i++) {
+      const encode = cut.prepare(data, frame, check.second, i === 3 ? {
+        extend: () => true,
+        retain: (_, keep) => raw = keep(BULK),
+      } : undefined)
+      const enc = device.createCommandEncoder()
+      const pass = enc.beginComputePass()
+      encode(pass, small, slot)
+      pass.end()
+      device.queue.submit([enc.finish()])
+      if (i >= 3) {
+        expect(writes.mock.calls.at(-1)![2]).toBe(check.second.buffer)
+        expect(first().offset).toBe(check.second.byteOffset)
+        expect(first().size).toBe(bytes)
+      }
+    }
+    expect(raw?.buffer.size).toBe(BULK)
+    const kept = raw!
+    restore(data, target, 0, { frame, raw })
+    raw = undefined
+    link.convert(data)
+    expect(first()).toEqual(kept)
+    expect(writes).toHaveBeenCalledTimes(5)
+  } finally {
+    raw?.buffer.destroy()
+    cut.destroy()
+    link.destroy()
+    for (const f of [frame, target, small, slot]) f.destroy()
+  }
+  expect(made.every(b => b.destroyed)).toBe(true)
+  expect(stale).toEqual([])
+})
+
 it('charges the current bulk write to the input allowance even when a trial changes the next write', () => {
   const { g, made } = recorder()
   const bytes = i420Layout(REFERENCE).bytes
@@ -111,8 +164,8 @@ it('charges the current bulk write to the input allowance even when a trial chan
   })
   const take = (room: number) => {
     const own = input.keep(data, room)
-    own?.destroy()
-    return own?.size
+    own?.buffer.destroy()
+    return own?.buffer.size
   }
   try {
     for (let i = 0; i < 3; i++) expect(take(bytes)).toBe(bytes)
@@ -302,6 +355,109 @@ it.for([8, 10] as const)('converts %i-bit planes in the cut submission without a
   } finally {
     reader.close()
     cuts.destroy()
+    cache.clear()
+  }
+  expect(stale).toEqual([])
+  expect(made.every(b => b.destroyed)).toBe(true)
+})
+
+it.for([8, 10] as const)('restores %i-bit cut luma into one rotating destination and reuses verified colour planes', async depth => {
+  const { g, made, stale } = recorder({ timestamps: true })
+  const { device } = g
+  const bytes = i420Layout(REFERENCE, depth).bytes
+  const full = 1920 * 1080 * 4
+  const cache = planeWindow(bytes)
+  const units = Array.from({ length: 5 }, (_, n) => ({ n, key: n === 0 }))
+  for (const { n } of units) cache.put(n, new Uint8Array(bytes).fill(n + 1))
+  const feed = cache.source({ config: { codec: 'avc1.640028' }, units, depth,
+    data: async () => { throw new Error('Unexpected decode') } }, 0, 0, 4)
+  const cuts = await cutsOn(g)
+  const raw = new Map<GPUBuffer, GPUBufferBinding>()
+  const scanned = new Map<number, Scanned>()
+  const limit = 2 * bytes
+  let count = 0
+  vi.spyOn(performance, 'now').mockReturnValue(0)
+  const reader = await frameSource(g, feed, {
+    native: true, onCut: (n, encode) => cuts.send(n, { kind: 'planes', encode }),
+    capture: {
+      extend: () => count++ < 4,
+      retain: (f, keep) => {
+        const b = keep(limit - raw.size * bytes)
+        if (b) raw.set(f, b)
+        return b
+      },
+    },
+  })
+  try {
+    const got = await reader.range(0, 4)
+    try {
+      expect(got.luma.map(f => f.size)).toEqual([full, full, full, full, full / 2])
+      expect(raw.size).toBe(2)
+      for (const n of [0, 1, 2, 3]) {
+        const frame = got.luma[n]!
+        scanned.set(n, { frame, raw: raw.get(frame) })
+      }
+    } finally {
+      for (const [n, f] of got.luma.entries()) if (!scanned.has(n)) { f.destroy(); raw.get(f)?.buffer.destroy() }
+    }
+  } finally { reader.close(); cuts.destroy() }
+  const holds = feed.holds!
+  feed.holds = (n, data) => n !== 1 && holds(n, data)
+  const writes: number[] = []
+  vi.spyOn(device.queue, 'writeBuffer').mockImplementation((_target, _at, src, offset = 0, size) => {
+    if ((size ?? src.byteLength) >= bytes) writes.push(new Uint8Array(ArrayBuffer.isView(src) ? src.buffer : src, offset, 1)[0]!)
+  })
+  const link = await frameSource(g, feed, { native: true, luma: 'float32', keepInputBytes: 2 * bytes, scanned, onCard: vi.fn() })
+  try {
+    const first = scanned.get(0)!.frame, third = scanned.get(2)!.frame
+    const before = made.length
+    const a = await link.range(0, 2, 'float32')
+    const b = await link.range(3, 4, 'float32')
+    try {
+      expect([...scanned.keys()]).toEqual([1])
+      expect(writes).toEqual([2, 5])
+      expect(a.luma[1]).toBe(first)
+      expect(b.luma[0]).toBe(third)
+      expect(new Set([...a.luma, ...b.luma]).size).toBe(5)
+      expect(made.slice(before).filter(b => b.bytes === full)).toHaveLength(2)
+      writes.length = 0
+      const planes = link.planes!
+      await planes.read(2, 2, async (_, data) => { planes.convert(data) })
+      expect(writes).toEqual([3])
+      writes.length = 0
+      await link.range(0, 4, 'gate')
+      expect(writes).toEqual([2, 4])
+    } finally { for (const f of [...a.luma, ...b.luma]) f.destroy() }
+  } finally {
+    link.close()
+    for (const { frame, raw } of scanned.values()) { frame.destroy(); raw?.buffer.destroy() }
+    cache.clear()
+  }
+  expect(stale).toEqual([])
+  expect(made.every(b => b.destroyed)).toBe(true)
+})
+
+it.for(['wrong size', 'bind failure'])('leaves unclaimed cut storage with its owner on %s', async fault => {
+  const { g, made, stale } = recorder()
+  const { device } = g
+  const bytes = i420Layout(REFERENCE).bytes
+  const cache = planeWindow(bytes)
+  cache.put(0, new Uint8Array(bytes))
+  const feed = cache.source({ config: { codec: 'avc1.640028' }, units: [{ n: 0, key: true }],
+    data: async () => { throw new Error('Unexpected decode') } }, 0, 0, 0)
+  const frame = device.createBuffer({ size: 1920 * 1080 * (fault === 'wrong size' ? 2 : 4), usage: GPUBufferUsage.STORAGE })
+  const raw = device.createBuffer({ size: bytes, usage: GPUBufferUsage.STORAGE })
+  const scanned = new Map([[0, { frame, raw: { buffer: raw } }]])
+  const reader = await frameSource(g, feed, { native: true, luma: 'float32', scanned })
+  try {
+    if (fault === 'bind failure') vi.spyOn(device, 'createBindGroup').mockImplementationOnce(() => { throw new Error(fault) })
+    await expect(reader.range(0, 0, 'float32')).rejects.toThrow(fault === 'wrong size' ? 'invalid' : fault)
+    reader.close()
+    expect(scanned.has(0)).toBe(true)
+    expect(made.filter(b => !b.destroyed)).toHaveLength(2)
+  } finally {
+    frame.destroy()
+    raw.destroy()
     cache.clear()
   }
   expect(stale).toEqual([])

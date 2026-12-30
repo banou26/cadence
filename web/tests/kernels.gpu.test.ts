@@ -91,6 +91,7 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'maps-unfused': { kernel: 'maps', file: 'maps.wgsl', from: 'acc = fmaP(src[y0 * w + x1], pmul(east, north, z), acc, z);', to: 'acc = padd(pmul(src[y0 * w + x1], pmul(east, north, z), z), acc, z);' },
   'maps-order': { kernel: 'maps', file: 'maps.wgsl', from: 'padd(padd(padd(frameAt(x, y), frameAt(x + 1u, y), z), frameAt(x, y + 1u), z), frameAt(x + 1u, y + 1u), z)', to: 'padd(padd(frameAt(x, y), frameAt(x + 1u, y), z), padd(frameAt(x, y + 1u), frameAt(x + 1u, y + 1u), z), z)' },
   'luma-order': { kernel: 'luma', file: 'arithmetic.wgsl', from: 'return padd(padd(red, green, z), blue, z);', to: 'return padd(red, padd(green, blue, z), z);' },
+  'luma-restore-sign': { kernel: 'luma', file: 'i420.wgsl', from: 'return approx + ((extra + 32768u - approx) & 65535u) - 32768u;', to: 'return approx + ((extra - approx) & 65535u);' },
   'luma-fused': { kernel: 'luma', file: 'arithmetic.wgsl', from: 'return padd(padd(red, green, z), blue, z);', to: 'return padd(fma(wholeP(rg >> 16u, z), weights.y, red), blue, z);' },
   // (pin1, step 4) align.wgsl and normal.wgsl
   // the cubic weight's second product and sum, ((A x - 5A) x + 8A), written as one fma, and as plain arithmetic that a
@@ -233,6 +234,18 @@ onBoth('the pinned kernels\' words', (power) => {
     expect(r.uncaptured).toEqual([])
     expect(r.words).toBeGreaterThan(LEAST[kernel])
     expect({ apart: r.apart, first: r.first }).toEqual({ apart: 0, first: [] })
+    if (kernel === 'luma') {
+      const n = 1920 * 1080
+      expect(r.stages['luma correction boundaries']).toMatchObject({ words: 45314, apart: 0 })
+      for (const key of ['I420 8', 'I420 10', 'RGB']) {
+        expect(r.stages[`${key} packed luma`]).toMatchObject({ words: n, apart: 0 })
+        expect(r.stages[`${key} restored link`]).toMatchObject({ words: n, apart: 0 })
+        if (key === 'RGB') continue
+        expect(r.stages[`${key} ordinary link`]).toMatchObject({ words: n, apart: 0 })
+        expect(r.stages[`${key} ordinary half`]).toMatchObject({ words: n / 2, apart: 0 })
+        expect(r.stages[`${key} cut slots`]).toMatchObject({ words: 3 * n / 16 * 3 / 2, apart: 0 })
+      }
+    }
     if (kernel === 'peaks') {
       expect(r.stages['tiles 270x480 keep 2']).toMatchObject({ words: 3 * 64 * 2 * 2, apart: 0 })
       expect(r.stages['tiles 135x960 keep 3']).toMatchObject({ words: 3 * 64 * 3 * 2, apart: 0 })
@@ -333,7 +346,7 @@ onBoth('the pinned kernels\' words', (power) => {
     // At a vertical step, one predecessor and eight vectors per lane.
     expect(r.direction).toBe(16 * 128 * 9)
     // For eight pixels in two rows, five rows of both chroma planes and two or four luma words.
-    expect(r.planes).toEqual([{ cut: 12, link: 12 }, { cut: 14, link: 14 }])
+    expect(r.planes).toEqual([{ cut: 12, link: 12, restored: 8 }, { cut: 14, link: 14, restored: 8 }])
     // The outer groups read six vectors per row, the middle one eight. The two bands reach 28 and 21 source rows.
     expect(r.patch).toEqual({ reads: (6 + 8 + 6) * (28 + 21), most: [1, 2, 0, 3, 4, 5, 16], depth: 18, rows: [28, 28, 28] })
     expect(r.shift).toEqual({ reads: 23 * 23, rows: 16, samples: 16 * 16 })

@@ -1,6 +1,7 @@
 import type { Gpu } from '../../src/device.ts'
 import type { Pace } from '../../src/pace.ts'
 import type { Feed } from '../../src/source/decode.ts'
+import type { Capture, Scanned } from '../../src/source/i420.ts'
 import type { GateAsk, SectionBuffers } from '../../src/analyse/shadow.ts'
 import type { Decision, Deferred, Links } from '../../src/stream/measure.ts'
 import type { Retained } from '../../src/stream/planes.ts'
@@ -9,7 +10,8 @@ import type { VideoTrack } from '../../src/stream/mp4.ts'
 import type { Window } from '../../src/stream/window.ts'
 
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
-import { POINTS } from '../../src/host.ts'
+import { H, POINTS, W } from '../../src/host.ts'
+import { shadowOn } from '../../src/analyse/shadow.ts'
 import { askTap, tapSha, tapStop } from '../../src/stages.ts'
 import { measureOn, recheck } from '../../src/stream/measure.ts'
 import { outputsIn } from '../../src/record/index.ts'
@@ -17,6 +19,8 @@ import { checkedAt, instantsOf, stepAt, type PictureRate } from '../../src/recor
 import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
 const state = vi.hoisted(() => ({
+  capture: undefined as ((frame: GPUBuffer, capture?: Capture) => void) | undefined,
+  handoff: undefined as ((frames: Map<number, Scanned> | undefined, fresh: number | undefined) => void) | undefined,
   replay: undefined as ((feed: Feed) => Promise<void>) | undefined,
   inspect: undefined as ((feed: Feed) => Promise<void>) | undefined,
   buffers: vi.fn<(spare?: SectionBuffers, keepInputBytes?: number) => void>(),
@@ -80,13 +84,38 @@ vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
 }))
 vi.mock('../../src/source/index.ts', () => ({
   frameSource: async (_g: unknown, input: Feed, o: {
-    ordered?: boolean,
-    onCut?: (n: number, b: unknown, kind: unknown) => void, into?: (n: number, b: Uint8Array) => void,
+    ordered?: boolean, capture?: Capture,
+    onCut?: (n: number, b: unknown, kind: unknown) => void,
+    into?: (n: number, b: Uint8Array, row?: unknown, kind?: unknown, slot?: { data: Uint8Array<ArrayBuffer> }) => void,
   }) => {
     expect(o.ordered).toBe(true)
     if (!o.onCut) await state.replay?.(input)
     const cached = !o.onCut && input.holds ? input.planes?.(input, {}) : undefined
     state.sources++
+    // Exchange one writable slot like the native reader. Only the tiny fixture uses a full copy.
+    const slot = state.capture && input.config.codedWidth === W ? { data: new Uint8Array(W * H * 3 / 2) } : undefined
+    const picture = (n: number, stored: boolean) => {
+      if (!stored && o.into) {
+        if (slot) {
+          slot.data[0] = n
+          o.into(n, slot.data, undefined, undefined, slot)
+        } else o.into(n, new Uint8Array(6).fill(n))
+      }
+      const extended = state.capture && o.capture?.extend()
+      const size = W * H * (extended ? 4 : 2)
+      state.live++
+      state.peak = Math.max(state.peak, state.live)
+      let alive = true
+      const frame = { frame: n, size, destroy: () => { expect(alive).toBe(true); alive = false; state.live-- } }
+      try {
+        state.capture?.(frame as unknown as GPUBuffer, extended ? o.capture : undefined)
+        o.onCut?.(n, {}, { native: true })
+        return frame
+      } catch (error) {
+        frame.destroy()
+        throw error
+      }
+    }
     return {
       covered: (_first: number, last: number) => last < state.covered,
       slide: (_feed: Feed, shift: number) => { state.shifts.push(shift) },
@@ -97,20 +126,17 @@ vi.mock('../../src/source/index.ts', () => ({
         // that only a flush gives then refuses the range, and every luma copy is dropped.
         if (a === state.refuseFrom) {
           for (let n = a; n < a + state.verifiedBeforeRefusal; n++) {
-            o.into?.(n, new Uint8Array(6).fill(n))
-            o.onCut?.(n, {}, { native: true })
+            picture(n, false).destroy()
           }
           return { verdict: 'refused', luma: [], flushed: [b] }
         }
         const luma = []
         if (cached) await cached.range(a, b, async (n, bytes) => { o.into?.(n, bytes) })
-        for (let n = a; n <= b; n++) {
-          if (!cached) o.into?.(n, new Uint8Array(6).fill(n))
-          o.onCut?.(n, {}, { native: true })
-          state.live++
-          state.peak = Math.max(state.peak, state.live)
-          let alive = true
-          luma.push({ frame: n, destroy: () => { expect(alive).toBe(true); alive = false; state.live-- } })
+        try {
+          for (let n = a; n <= b; n++) luma.push(picture(n, !!cached))
+        } catch (error) {
+          for (const f of luma) f.destroy()
+          throw error
         }
         return { verdict: 'frames', luma }
       },
@@ -135,11 +161,12 @@ vi.mock('../../src/scout/index.ts', () => ({ scout: async (_g: Gpu, pace: Pace) 
 }) }))
 vi.mock('../../src/analyse/shadow.ts', () => ({
   timingFor: () => ({}),
-  shadowOn: async (_g: unknown, feed: Feed, _gate: unknown, options: {
-    timing: unknown, independentLimit: () => number | undefined, spare?: SectionBuffers, keepInputBytes?: number, playing?: () => boolean
+  shadowOn: vi.fn(async (_g: unknown, feed: Feed, _gate: unknown, options: {
+    scanned?: Map<number, Scanned>, timing: unknown, independentLimit: () => number | undefined, spare?: SectionBuffers, keepInputBytes?: number, playing?: () => boolean
   }) => ({
     judge: async (a: number, b: number, offset: number, _s: unknown, _active: unknown, kept: string, ask: GateAsk) => {
       state.buffers(options.spare, options.keepInputBytes)
+      state.handoff?.(options.scanned, options.keepInputBytes)
       await state.inspect?.(feed)
       state.readers.push(!!feed.planes)
       state.timing.push(options.timing)
@@ -150,7 +177,7 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
       state.checked.push([a, b, offset])
       expect(kept).toBe('float32')
       state.heldDuringGate.push(state.live)
-      if (!state.pieces) expect(state.live).toBeLessThanOrEqual(state.most)
+      if (!state.pieces) expect(state.live).toBeLessThanOrEqual(state.most + (options.scanned?.size ?? 0))
       const extra = state.extra ? { order: { share: 0.0218 }, autoRefusal: '2.18% of the frame holds still' } : {}
       state.gate?.(a, ask)
       if (state.stop) return { stage: state.stop, reason: state.stop, ...(state.stop === 'layers' && { order: { share: 0.03 } }) }
@@ -168,7 +195,7 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
       return state.later(feed, ...args)
     },
     destroy: state.dispose,
-  }),
+  })),
 }))
 
 const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028', codedWidth: 2, codedHeight: 2 }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
@@ -176,7 +203,8 @@ const group = (start: number, length: number) =>
   Array.from({ length }, (_, i) => ({ time: (start + i) / 24, key: i === 0, data: Uint8Array.of(i) }))
 
 const setup = async (from = 0, receive?: (d: Decision) => void, rate = 1, simd = false, portable = false, pictures?: PictureRate) => {
-  const s = windowOf(track, from, undefined, pictures)
+  const source = state.capture ? { ...track, config: { ...track.config, codedWidth: W, codedHeight: H } } : track
+  const s = windowOf(source, from, undefined, pictures)
   if (portable) s.planes = state.reader
   const decisions: Decision[] = []
   const reader = await measureOn({} as Gpu, s, {
@@ -188,6 +216,9 @@ const setup = async (from = 0, receive?: (d: Decision) => void, rate = 1, simd =
 }
 
 beforeEach(() => {
+  vi.mocked(shadowOn).mockClear()
+  state.capture = undefined
+  state.handoff = undefined
   state.active = true
   state.failAt = -1
   state.pieces = false
@@ -232,6 +263,241 @@ beforeEach(() => {
   state.batchSizes = []
   state.covered = 0
   Object.assign(state, { exact: true, native: true, partial: false, now: -1, open: true, end: 'judged', fail: false, live: 0, checked: [], cuts: new Set(), refuseFrom: -1, verifiedBeforeRefusal: 1 })
+})
+
+describe('captured scan buffers', () => {
+  const half = W * H * 2, full = half * 2, bulk = 4 * 1024 * 1024, cap = 64 * bulk
+  const capture = () => {
+    const frames: GPUBuffer[] = []
+    const live = new Set<GPUBuffer>()
+    const raw = new Map<GPUBuffer, GPUBuffer>()
+    const offers: number[] = []
+    state.capture = (frame, scan) => {
+      frames.push(frame)
+      scan?.retain(frame, available => {
+        offers.push(available)
+        if (available < bulk) return
+        const buffer = { size: bulk, destroy: () => { expect(live.delete(buffer)).toBe(true) } } as GPUBuffer
+        live.add(buffer)
+        raw.set(frame, buffer)
+        return { buffer, offset: 1024 * 1024, size: W * H * 3 / 2 }
+      })
+    }
+    return { frames, live, raw, offers }
+  }
+
+  it('hands off only the completed range, rebases the next shot and drops its pending raw uploads', async () => {
+    const { frames, live, raw } = capture()
+    const { s, reader } = await setup()
+    state.playing = false
+    state.cuts.add(15)
+    let first = 0
+    state.handoff = (items, fresh) => {
+      const start = first ? 3 : 0, length = first ? 9 : 15
+      expect(items?.size).toBe(length)
+      for (let i = 0; i < length; i++) {
+        const frame = frames[first + i]!, entry = items!.get(start + i)!
+        expect(entry.frame).toBe(frame)
+        expect(entry.raw?.buffer).toBe(first && i < 3 ? undefined : raw.get(frame))
+      }
+      expect(live.size).toBe(first ? 6 : 15)
+      expect(fresh).toBe(cap - live.size * bulk)
+      // Link consumes one entry. The controller owns the unclaimed remainder.
+      const claimed = items!.get(start)!
+      items!.delete(start)
+      claimed.frame.destroy()
+      claimed.raw?.buffer.destroy()
+      first += length
+    }
+    append(s, [...group(0, 12), ...group(12, 12)], true)
+    try {
+      for (const g of s.groups) await reader.scan(g)
+      expect(first).toBe(24)
+      expect([state.live, live.size]).toEqual([0, 0])
+    } finally { await reader.destroy() }
+  })
+
+  it('caps the extended prefix and charges every padded allocation before linking', async () => {
+    const { frames, live, offers } = capture()
+    const { s, reader } = await setup()
+    append(s, group(0, 169), true)
+    state.handoff = (items, fresh) => {
+      expect(items?.size).toBe(168)
+      expect(items?.has(168)).toBe(false)
+      expect(live.size).toBe(64)
+      expect(fresh).toBe(0)
+    }
+    try {
+      await reader.scan(s.groups[0]!)
+      expect(frames.map(f => f.size)).toEqual([...Array(168).fill(full), half])
+      expect(offers.slice(0, 64)).toEqual(Array.from({ length: 64 }, (_, i) => cap - i * bulk))
+      expect(offers.every(n => n >= 0)).toBe(true)
+      expect([state.live, live.size]).toEqual([0, 0])
+    } finally { await reader.destroy() }
+  })
+
+  it('releases verified uploads of a refused prefix before another packet arrives', async () => {
+    const { live, frames, raw } = capture()
+    const { s, reader } = await setup()
+    Object.assign(state, { playing: false, paused: true, covered: 66, refuseFrom: 18, verifiedBeforeRefusal: 2 })
+    append(s, [...group(0, 140), ...group(140, 25)])
+    const first = s.groups[0]!
+    try {
+      await reader.scan(first, undefined, first.last, true)
+      expect(state.live).toBe(18)
+      expect(raw.size).toBe(20)
+      expect(live.has(raw.get(frames[18]!)!)).toBe(false)
+      expect(live.has(raw.get(frames[19]!)!)).toBe(false)
+      await reader.scan(first, undefined, first.last, true)
+      expect(frames.length).toBe(20)
+    } finally { await reader.destroy() }
+    expect([state.live, live.size]).toEqual([0, 0])
+  })
+
+  it('cleans up transferred but unclaimed buffers if the analysis reader fails to open', async () => {
+    const { live, raw } = capture()
+    const { s, reader } = await setup()
+    append(s, group(0, 12), true)
+    vi.mocked(shadowOn).mockRejectedValueOnce(new Error('setup refused'))
+    try {
+      await expect(reader.scan(s.groups[0]!)).rejects.toThrow('setup refused')
+      expect(raw.size).toBe(12)
+      expect([state.live, live.size]).toEqual([0, 0])
+    } finally { await reader.destroy() }
+  })
+
+  it('drops pending and earlier uploads on suspension and keeps the suspended range at half precision', async () => {
+    const { live, frames } = capture()
+    const { s, reader } = await setup()
+    append(s, [...group(0, 12), ...group(12, 6)])
+    state.read = n => {
+      if (n !== 6) return
+      expect(live.size).toBe(6)
+      reader.pause()
+      expect(live.size).toBe(0)
+    }
+    try {
+      await reader.scan(s.groups[0]!)
+      expect(frames.map(f => f.size)).toEqual([...Array(6).fill(full), ...Array(6).fill(half)])
+      expect([state.live, live.size]).toEqual([12, 0])
+    } finally { await reader.destroy() }
+    expect([state.live, live.size]).toEqual([0, 0])
+  })
+
+  it('drops the whole pending batch if playback cancels before its first verdict', async () => {
+    const { live, raw } = capture()
+    const { s, reader, decisions } = await setup()
+    state.evidence = n => {
+      if (n === 5) state.active = false
+      return null
+    }
+    append(s, group(0, 6), true)
+    try {
+      await reader.scan(s.groups[0]!)
+      expect(raw.size).toBe(6)
+      expect(decisions).toEqual([])
+      expect([state.live, live.size]).toEqual([0, 0])
+    } finally { await reader.destroy() }
+  })
+
+  it('releases a failed cut batch before the reader closes', async () => {
+    const { live, raw } = capture()
+    const { s, reader } = await setup()
+    state.failAt = 2
+    append(s, group(0, 6), true)
+    try {
+      await expect(reader.scan(s.groups[0]!)).rejects.toThrow('cut failure')
+      expect(raw.size).toBe(6)
+      expect([state.live, live.size]).toEqual([0, 0])
+    } finally { await reader.destroy() }
+  })
+
+  it('starts capture after the incomplete prefix and never transfers its discarded pictures', async () => {
+    const { frames, live } = capture()
+    const { s, reader } = await setup(15)
+    state.cuts.add(4)
+    append(s, group(0, 18), true)
+    state.handoff = (items, fresh) => {
+      expect(items?.size).toBe(12)
+      for (let i = 6; i < 18; i++) expect(items?.get(i)?.frame).toBe(frames[i])
+      expect(fresh).toBe(cap - 12 * bulk)
+    }
+    try {
+      await reader.scan(s.groups[0]!)
+      expect(frames.map(f => f.size)).toEqual([...Array(6).fill(half), ...Array(12).fill(full)])
+      expect(state.checked.map(([a, b]) => [a, b])).toEqual([[4, 17]])
+    } finally { await reader.destroy() }
+    expect([state.live, live.size]).toEqual([0, 0])
+  })
+
+  it.for(['diagnostic', 'evicted', 'sectioned'])('never transfers opportunistic buffers to %s reads', async mode => {
+    const { frames, live } = capture()
+    state.pieces = mode === 'sectioned'
+    state.playing = false
+    const diagnostic = mode === 'diagnostic'
+    if (diagnostic) askTap({ type: 'diagnostic-stages', on: true }, () => {})
+    const { s, reader } = await setup()
+    const count = diagnostic ? 6 : state.pieces ? 366 : 181
+    append(s, group(0, count), true)
+    state.handoff = (items, fresh) => {
+      expect(items).toBeUndefined()
+      expect(fresh).toBe(mode === 'evicted' ? cap : 0)
+      expect(live.size).toBe(0)
+    }
+    try {
+      await reader.scan(s.groups[0]!)
+      expect(state.checked).toHaveLength(state.pieces ? 3 : 1)
+      expect(frames.filter(f => f.size === full)).toHaveLength(diagnostic ? 0 : 168)
+      expect(frames.slice(168).every(f => f.size === half)).toBe(true)
+    } finally { tapStop(); await reader.destroy() }
+    expect([state.live, live.size]).toEqual([0, 0])
+  })
+
+  it('stops capture when an active display claim evicts the opening of the next shot', async () => {
+    const { frames, live } = capture()
+    let retained: Retained | undefined
+    const { s, reader } = await setup(0, d => { if (!d.first) retained = d.take?.() }, 1, false, true)
+    state.playing = false
+    state.cuts.add(228)
+    append(s, [...group(0, 228), ...group(228, 24), ...group(252, 24)], true)
+    try {
+      await reader.scan(s.groups[0]!)
+      await reader.scan(s.groups[1]!)
+      expect(retained).toBeDefined()
+      expect(frames.slice(234, 240).every(f => f.size === full)).toBe(true)
+      expect(frames.slice(240).map(f => f.size)).toEqual(Array(12).fill(half))
+      expect(live.size).toBe(0)
+      retained!.release()
+      retained = undefined
+      await reader.scan(s.groups[2]!)
+      expect(frames.slice(240).map(f => f.size)).toEqual(Array(36).fill(half))
+      expect(state.checked.map(([a, b]) => [a, b])).toEqual([[0, 227], [228, 275]])
+    } finally { retained?.release(); await reader.destroy() }
+    expect([state.live, live.size]).toEqual([0, 0])
+  })
+
+  it('counts the full size of a different open shot during a retry', async () => {
+    const { frames, live } = capture()
+    const { s, reader } = await setup()
+    state.now = 60
+    state.cuts = new Set([311, 317])
+    append(s, [...group(0, 311), ...group(311, 6), ...group(317, 49), ...group(366, 24)])
+    try {
+      for (const g of s.groups) await reader.scan(g)
+      expect(frames.slice(-49).every(f => f.size === full)).toBe(true)
+      expect(state.live).toBe(49)
+      state.playing = false
+      state.most = 49
+      state.handoff = (items, fresh) => {
+        expect(items).toBeUndefined()
+        expect(fresh).toBe(0)
+        expect(live.size).toBe(0)
+      }
+      expect(await reader.again(0, 310)).toMatchObject({ reason: 'moved' })
+      expect(state.live).toBe(49)
+    } finally { await reader.destroy() }
+    expect([state.live, live.size]).toEqual([0, 0])
+  })
 })
 
 describe('a fresh analysis of the player’s stream', () => {

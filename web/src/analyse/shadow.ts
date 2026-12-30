@@ -12,7 +12,7 @@ import type { Attempt, Cost, Device, Frames, Make, MovedShot, Store } from '../g
 import type { Costs } from '../gate/card.ts'
 import type { Held, Judged } from '../gate/policy.ts'
 import type { Feed, FrameSource, Kind } from '../source/index.ts'
-import type { RetainedPlanes } from '../source/i420.ts'
+import type { RetainedPlanes, Scanned } from '../source/i420.ts'
 import type { Scouted } from '../scout/index.ts'
 import type { Track } from '../record/track.ts'
 import type { Shot } from '../record/index.ts'
@@ -478,6 +478,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   spare?: SectionBuffers
   /** Cache verified native planes only until this judgment finishes. */
   keepInputBytes?: number
+  scanned?: Map<number, Scanned>
 } = {}) => {
   const { native = false, local = false } = options
   const { device } = g
@@ -506,7 +507,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     const me = {} as { src: FrameSource }
     me.src = await frameSource(g, feed, {
       gate: pace, playing: options.playing, native, luma: options.direct ? 'float32' : undefined, spareLuma32: options.spare?.luma,
-      keepInputBytes: options.keepInputBytes, signal: options.signal,
+      keepInputBytes: options.keepInputBytes, scanned: options.scanned, signal: options.signal,
       onCard: (n, rgba, kind) => { if (live === me) sink?.(n, rgba, kind) },
     })
     live = me
@@ -995,6 +996,6 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     for (const r of rows.values()) r.destroy()
   }
   // Feed.holds expires at the shot boundary, even if the caller retains this analyser.
-  const judgeShot: typeof judge = options.keepInputBytes ? (...args) => judge(...args).finally(closeSource) : judge
+  const judgeShot: typeof judge = options.keepInputBytes || options.scanned ? (...args) => judge(...args).finally(closeSource) : judge
   return { judge: judgeShot, gated, luma32, destroy, costs }
 }

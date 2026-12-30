@@ -62,13 +62,12 @@ export const planeInput = (device: GPUDevice, bytes: number, unscaledScan: boole
   }
   // Charge the actual write, including any bulk padding. A timing trial
   // can change the size of the next write, never the one in progress.
-  const keep = (data: Uint8Array, available: number) => {
+  const keep = (data: Uint8Array, available: number, verified?: Uint8Array<ArrayBuffer>): GPUBufferBinding | undefined => {
     const size = bulk ? BULK : Math.max(16, Math.ceil(bytes / 4) * 4)
     if (!(available >= size) || data.byteLength !== bytes) return
     const own = storage(device, size)
     try {
-      write(data, own)
-      return own
+      return write(data, own, verified) ?? { buffer: own }
     } catch (error) {
       own.destroy()
       throw error

@@ -10,7 +10,7 @@ import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import rgbaWgsl from '../wgsl/rgba.wgsl?raw'
 import { frameReader, stages } from './decode.ts'
 import { FRAME_BYTES, lumaParams, UNIT } from './host.ts'
-import { cellsOn, cutInput, i420On, type CutWriter } from './i420.ts'
+import { cellsOn, cutInput, i420On, type Capture, type CutWriter, type Scanned } from './i420.ts'
 import { sourceSize, type Size } from './size.ts'
 
 export type { Check, Feed, Kind, Stages, Unit } from './decode.ts'
@@ -27,10 +27,14 @@ export type Options = ReadOptions & {
   onCut?: (n: number, encode: CutWriter, kind: Kind) => void
   /** Group consecutive cut results. End on a short decode, cancel on a failed read. */
   groupCuts?: (count: number, signal?: AbortSignal) => { end: () => void, cancel: (reason: unknown) => void } | undefined
+  /** Keep enough information to reconstruct the same luma at full precision after the scout. */
+  capture?: Capture
+  /** Successful reads take ownership by deleting an entry. The caller releases any unclaimed entries. */
+  scanned?: Map<number, Scanned>
   /** Unused full precision luma buffers on this device. A linking read takes ownership
    * of each buffer it removes and overwrites every pixel before handing it on. */
   spareLuma32?: GPUBuffer[]
-  /** GPU bytes for verified planes shared by linking, colour and the output checks.
+  /** Additional GPU bytes for verified planes shared by linking, colour and the output checks.
    * Close this reader before the shot ends and the feed can recycle those views. */
   keepInputBytes?: number
   /** Read native I420 planes. The card consumer gets the converted RGBA16 buffer. */
@@ -99,6 +103,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   let cells: Awaited<ReturnType<typeof cellsOn>> | undefined
   let cuts: Awaited<ReturnType<typeof cutInput>> | undefined
   let native: Awaited<ReturnType<typeof i420On>> | undefined
+  let spare: GPUBuffer | undefined
   let unit: GPUBuffer | undefined, input: GPUBuffer | undefined
   const rows = new Map<string, GPUBuffer>()
   const close = () => {
@@ -106,6 +111,8 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
     cells?.destroy()
     cuts?.destroy()
     native?.destroy()
+    spare?.destroy()
+    spare = undefined
     for (const b of [unit, input, ...rows.values()]) b?.destroy()
   }
   try {
@@ -157,7 +164,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
     if (keep === 'card' && !upload && !options.onCard && !display) throw new Error('card range needs an onCard consumer')
     const t = stages()
     const w0 = performance.now()
-    let link: ((data: Uint8Array, frame: GPUBuffer, allowance: number) => void) | undefined
+    let link: ((data: Uint8Array, frame: GPUBuffer, allowance: number, previous?: Scanned) => void) | undefined
     if (keep === 'float32') {
       if (!native?.link) throw new Error('float32 range needs a native scan source')
       link = await reader.untilClosed(native.link())
@@ -198,19 +205,27 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
           return
         }
         const frame = keep === 'card' ? undefined : link
-          ? options.spareLuma32?.pop() ?? storage(device, W * H * 4)
-          : storage(device, W * H * 2)
+          ? spare ?? options.spareLuma32?.pop() ?? storage(device, W * H * 4)
+          : storage(device, W * H * (onCut && options.capture?.extend() ? 4 : 2))
         if (frame) {
+          spare = undefined
           luma.get(n)?.destroy()
           luma.set(n, frame)
           if (cuts && onCut) {
-            onCut(n, cuts.prepare(bytes, frame, slot?.verified), kind)
+            onCut(n, cuts.prepare(bytes, frame, slot?.verified, options.capture), kind)
             t.luma += performance.now() - start
             return
           }
           if (link) {
             const allowance = options.keepInputBytes ?? 0
-            link(bytes, frame, allowance > 0 && feed.holds?.(n, bytes) ? allowance : 0)
+            const held = (allowance > 0 || options.scanned?.size) && feed.holds?.(n, bytes)
+            const previous = held ? options.scanned?.get(n) : undefined
+            link(bytes, frame, held ? allowance : 0, previous)
+            if (previous) {
+              // The queue reads the packed words before the next command writes this buffer.
+              options.scanned!.delete(n)
+              spare = previous.frame
+            }
             t.luma += performance.now() - start
             return
           }

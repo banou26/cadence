@@ -88,12 +88,22 @@ const inputOn = async (device: GPUDevice, depth: 8 | 10, source: Size, targetSiz
 
 export type CutWriter = (pass: GPUComputePassEncoder, small: GPUBuffer, slot: GPUBuffer) => void
 
+/** The scan owns each retained input until the corresponding extended luma is handed to linking. */
+export type Capture = {
+  extend: () => boolean
+  retain: (frame: GPUBuffer, keep: (available: number) => GPUBufferBinding | undefined) => GPUBufferBinding | undefined
+}
+
+/** One verified cut result, consumed only for the same picture from the scan window. */
+export type Scanned = { frame: GPUBuffer, raw?: GPUBufferBinding }
+
 /** Upload verified planes and encode both the small picture and the scout's
  * luma in the cut detector's pass. Submit it before the next upload. */
 export const cutInput = async (g: Gpu, depth: 8 | 10 = 8, size: Size, signal?: AbortSignal) => {
-  const { pipe, input, row, resize, write, destroy } = await inputOn(g.device, depth, size, REFERENCE, 'cuts', signal)
-  const prepare = (data: Uint8Array, luma: GPUBuffer, verified?: Uint8Array<ArrayBuffer>): CutWriter => {
-    const picture = write(data, undefined, verified) ?? input
+  const { pipe, input, row, resize, write, keep, destroy } = await inputOn(g.device, depth, size, REFERENCE, 'cuts', signal)
+  const prepare = (data: Uint8Array, luma: GPUBuffer, verified?: Uint8Array<ArrayBuffer>, capture?: Capture): CutWriter => {
+    const stored = !resize && luma.size === W * H * 4 ? capture?.retain(luma, left => keep(data, left, verified)) : undefined
+    const picture = stored ?? write(data, undefined, verified) ?? input
     return (pass, small, slot) => {
       resize?.encode(pass)
       pass.setPipeline(pipe)
@@ -136,8 +146,25 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan: boolean | 'float32
     await inputOn(device, depth, source, targetSize, scan === 'float32' ? 'link' : scan ? 'scan' : 'rgb', signal)
   const pictureBytes = rgbaPitch(width) * height * 8
   let picture: GPUBuffer | undefined, group: GPUBindGroup | undefined
-  const saved = scan === 'float32' && !resize ? new Map<Uint8Array, GPUBuffer>() : undefined
+  // A number defers the upload of a verified view until colour is first
+  // requested. A luma-only read after a cut needs no input upload.
+  const saved = scan === 'float32' && !resize ? new Map<Uint8Array, GPUBufferBinding | number>() : undefined
   let held = 0
+  const inputOf = (data: Uint8Array, allowance = 0) => {
+    if (!saved) return
+    const previous = saved.get(data)
+    if (typeof previous === 'number') {
+      allowance = previous
+      saved.delete(data)
+    } else if (previous) return previous
+    if (allowance <= held) return
+    const stored = keep(data, allowance - held)
+    if (stored) {
+      saved.set(data, stored)
+      held += stored.buffer.size
+    }
+    return stored
+  }
   const targetOf = () => picture ??= storage(device, pictureBytes)
   // Colour evidence may need many non-consecutive frames after a decoder reuses its slots.
   // A 10-bit UHD copy costs four times as much as its entire filtered analysis picture.
@@ -169,7 +196,7 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan: boolean | 'float32
   } : undefined
   const convert = (data: Uint8Array, target = targetOf(), frame?: GPUBuffer, into?: GPUCommandEncoder) => {
     if (target.size !== pictureBytes) throw new Error('incorrect RGBA16 buffer size')
-    const stored = saved?.get(data)
+    const stored = inputOf(data)
     if (frame) {
       if (!fused || frame.size !== W * H * 2) throw new Error('invalid I420 scan destination')
       submit(data, fused, bind(device, fused, [input, target, row, frame]), resize?.encode, into)
@@ -183,23 +210,26 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan: boolean | 'float32
   }
   const link = row && (async () => {
     const kernel = linked ?? await linkPipe()
-    return (data: Uint8Array, frame: GPUBuffer, allowance = 0) => {
+    return (data: Uint8Array, frame: GPUBuffer, allowance = 0, previous?: Scanned) => {
       if (frame.size !== W * H * 4) throw new Error('invalid I420 link destination')
-      let stored = saved?.get(data)
-      if (saved && !stored && allowance > held) {
-        stored = keep(data, allowance - held)
-        if (stored) {
-          saved.set(data, stored)
-          held += stored.size
+      if (previous) {
+        if (!saved || previous.frame.size !== frame.size || previous.frame === frame || saved.has(data)) {
+          throw new Error('invalid I420 scan handoff')
         }
+        submit(undefined, kernel, bind(device, kernel, [previous.frame, undefined, row, frame]))
+        // The scan reserved these bytes before any new inputs could be kept.
+        if (previous.raw) saved.set(data, previous.raw)
+        else if (allowance > held) saved.set(data, allowance)
+        return
       }
+      const stored = inputOf(data, allowance)
       submit(stored ? undefined : data, kernel, bind(device, kernel, [stored ?? input, undefined, row, frame]))
     }
   })
   const close = () => {
     destroy()
     picture?.destroy()
-    if (saved) for (const b of saved.values()) b.destroy()
+    if (saved) for (const b of saved.values()) if (typeof b !== 'number') b.buffer.destroy()
     saved?.clear()
   }
   return { convert, foreground, retain, link, destroy: close }

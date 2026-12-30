@@ -104,9 +104,18 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
 }
 
 fn storeLuma(i: u32, p: vec4u) {
-  let a = half(luma16P(p.x, p.y, lumaRow.weights, lumaRow.zero));
-  let b = half(luma16P(p.z, p.w, lumaRow.weights, lumaRow.zero));
+  let u = luma16P(p.x, p.y, lumaRow.weights, lumaRow.zero);
+  let v = luma16P(p.z, p.w, lumaRow.weights, lumaRow.zero);
+  let a = half(u);
+  let b = half(v);
   frame[i >> 1u] = a | (b << 16u);
+  if (arrayLength(&frame) == W * H) {
+    // Below half code 256 only R < 8, G < 2, B < 16 can contribute.
+    // Keep those clipped codes, and the low float32 bits everywhere else.
+    let x = select(bitcast<u32>(u), ((p.x & 7u) << 5u) | ((p.x >> 12u) & 16u) | (p.y & 15u), a < 256u);
+    let y = select(bitcast<u32>(v), ((p.z & 7u) << 5u) | ((p.z >> 12u) & 16u) | (p.w & 15u), b < 256u);
+    frame[(W * H + i) >> 1u] = (x & 65535u) | (y << 16u);
+  }
 }
 
 // Use the clipped RGB codes, including the chroma filter's rounding, exactly as rgba.wgsl reads them.
@@ -203,10 +212,36 @@ fn linkPair(p: vec4u) -> vec2u {
   return bitcast<vec2u>(vec2f(a, b));
 }
 
+fn restoreValue(h: u32, extra: u32) -> u32 {
+  if (h < 256u) {
+    if (h == 0u) { return 0u; }
+    let rg = (extra >> 5u) | ((extra & 16u) << 12u);
+    return bitcast<u32>(luma16P(rg, extra & 15u, lumaRow.weights, lumaRow.zero));
+  }
+  // Expand the half, then add the signed low-word correction. The
+  // largest rounding error from code 256 up is exactly -32768 words.
+  let sub = pmul(wholeP(h, lumaRow.zero), 0.000000059604644775390625, lumaRow.zero);
+  let approx = select((h + (112u << 10u)) << 13u, bitcast<u32>(sub), h < 1024u);
+  return approx + ((extra + 32768u - approx) & 65535u) - 32768u;
+}
+
+fn restored(i: u32) -> vec2u {
+  let h = planes[i];
+  let extra = planes[W * H / 2u + i];
+  return vec2u(restoreValue(h & 65535u, extra & 65535u), restoreValue(h >> 16u, extra >> 16u));
+}
+
 @compute @workgroup_size(8, 8)
 fn linkLuma(@builtin(global_invocation_id) g: vec3u) {
   if (4u * g.x >= W || 2u * g.y >= H) { return; }
   let k = g.y * 2u * W + g.x * 4u;
+  // Neither 8-bit nor 10-bit I420, even after padding or resizing,
+  // has the byte length of the extended luma on this fixed grid.
+  if (arrayLength(&planes) == W * H) {
+    links[k / 4u] = vec4u(restored(k / 2u), restored(k / 2u + 1u));
+    links[(k + W) / 4u] = vec4u(restored((k + W) / 2u), restored((k + W) / 2u + 1u));
+    return;
+  }
   let p = convertBlock(g, k);
   links[k / 4u] = vec4u(linkPair(p.topLeft), linkPair(p.topRight));
   links[(k + W) / 4u] = vec4u(linkPair(p.bottomLeft), linkPair(p.bottomRight));

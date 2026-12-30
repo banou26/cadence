@@ -1,5 +1,6 @@
 import type { Gpu } from '../device.ts'
 import type { Feed, FrameReader } from '../source/decode.ts'
+import type { Capture, Scanned } from '../source/i420.ts'
 import type { FrameSource } from '../source/index.ts'
 import type { Shot } from '../record/index.ts'
 import type { Verdict } from '../analyse/cuts-gpu.ts'
@@ -33,6 +34,8 @@ import { displayLead, feedOf, frameOffset, rateNow, timeAt } from './window.ts'
 const SUBMIT_MS = 12
 // Seven seconds. Nine camera moves in ten are shorter.
 const LONG_PAN = 168
+const LUMA = W * H * 4
+const INPUTS = 256 * 1024 * 1024
 
 /** The pairs of pictures that a shot was linked by. */
 export type Links = Scouted['pairs']
@@ -151,7 +154,38 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const planeHashes = new Map<number, Promise<string>>()
   const verdicts = new Map<number, Verdict>()
   let gateHeld: Gated['held'] | undefined
+  // The scan batch can cross a cut. Key each upload by its own luma,
+  // never by a decoder slot that can be filled again before judgment.
+  const inputs = new Map<GPUBuffer, GPUBufferBinding>()
+  let inputBytes = 0
+  const forgetInputs = () => {
+    for (const b of inputs.values()) b.buffer.destroy()
+    inputs.clear()
+    inputBytes = 0
+  }
+  const capture: Capture | undefined = size.width === W && size.height === H ? {
+    extend: () => {
+      if (paused || long || discardUntilCut || tapOn()) return false
+      const count = frames.length + pending.length
+      // The display can hold all but two scan batches. Once the first
+      // verified view is gone this shot cannot use the handoff.
+      if (!saved.has(next - count)) {
+        if (inputs.size) forgetInputs()
+        return false
+      }
+      return count < LONG_PAN
+    },
+    retain: (frame, keep) => {
+      const b = keep(INPUTS - inputBytes)
+      if (b) {
+        inputs.set(frame, b)
+        inputBytes += b.buffer.size
+      }
+      return b
+    },
+  } : undefined
   const release = () => {
+    forgetInputs()
     clearSpare()
     for (const frame of frames) frame.destroy()
     frames = []
@@ -196,11 +230,31 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     const at = part && long ? a - long.from : 0
     const luma = part ? frames.slice(at, at + b - a + 1) : frames
     if (at < 0 || luma.length !== b - a + 1) return original(part ? 'piece frames missing' : 'long shot')
-    return examine(a, b, luma, () => drop(part), part)
+    if (part || !capture || paused || tapOn() || !luma.some(f => f.size === LUMA) || !saved.complete(a, b)) {
+      return examine(a, b, luma, () => drop(part), part)
+    }
+    const scanned = new Map<number, Scanned>()
+    try {
+      return await examine(a, b, luma, base => {
+        for (const [i, frame] of luma.entries()) {
+          if (frame.size === LUMA && !paused) {
+            scanned.set(a + i - base, { frame, raw: inputs.get(frame) })
+            inputs.delete(frame)
+          } else frame.destroy()
+        }
+        frames = []
+        // A pending picture of the next shot keeps its luma but gives
+        // up its upload before linking can spend the input allowance.
+        release()
+      }, undefined, undefined, scanned)
+    } finally {
+      for (const { frame, raw } of scanned.values()) { frame.destroy(); raw?.buffer.destroy() }
+    }
   }
   /** Search, link and check the shot of these pictures. `free` gives them back once the search has read them. */
-  const examine = async (a: number, b: number, luma: GPUBuffer[], free: () => void, part?: Piece,
-    second?: { closer?: Links, revisit: ReturnType<typeof saved.revisit>, hashes?: Map<number, Promise<string>> }): Promise<Decision> => {
+  const examine = async (a: number, b: number, luma: GPUBuffer[], free: (base: number) => void, part?: Piece,
+    second?: { closer?: Links, revisit: ReturnType<typeof saved.revisit>, hashes?: Map<number, Promise<string>> },
+    scanned?: Map<number, Scanned>): Promise<Decision> => {
     const closer = second?.closer
     const original = (reason: string) => ({ first: a, last: b, reason })
     const late = (reason: string) => ({ ...original(reason), late: true as const })
@@ -247,7 +301,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       tapStage('noise', s.noise ?? null)
       tapStage('candidates', { verdict: s.verdict, stride: s.stride ?? null, allows: s.allows ?? null, pairs: s.pairs ?? null })
     }
-    free()
+    free(source.base)
     if (!wanted() || s.verdict !== 'goes on' || !s.pairs || !s.noise || !s.stride) {
       for (const cell of s.cells ?? []) cell?.destroy()
       return s.verdict === 'goes on' && !wanted() ? late('already playing') : original(s.verdict)
@@ -258,11 +312,14 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     const linking = performance.now()
     source.feed.planes ??= nativeReader(hooks.simd)
     const feed = second?.revisit?.source(source.feed, source.base) ?? saved.source(source.feed, source.base, a, b)
-    // A retry can leave another shot's half-precision luma on the device.
-    const room = (LONGEST - count) * W * H * 4 - frames.length * W * H * 2
+    // Reserve the rotation target and all transferred inputs before
+    // the first fresh upload, including those beyond a gap in the cache.
+    const room = (LONGEST - count - Number(!!scanned?.size)) * LUMA - frames.reduce((sum, f) => sum + f.size, 0)
+    let reserved = 0
+    if (scanned) for (const { raw } of scanned.values()) reserved += raw?.buffer.size ?? 0
     const sh = await shadowOn(g, feed, hooks.yield, {
       native: true, local: true, direct: true, timing, spare: part ? spare : undefined, signal: shutdown.signal,
-      keepInputBytes: part || tapOn() ? 0 : Math.max(0, Math.min(256 * 1024 * 1024, room)),
+      scanned, keepInputBytes: part || tapOn() ? 0 : Math.max(0, Math.min(INPUTS, room) - reserved),
       playing: () => hooks.head().playing,
       independentLimit: () => independentLimit(hooks.head().mode),
     }).catch((error: unknown) => {
@@ -445,6 +502,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const pause = (reason?: 'dispose') => {
     if (reason) shutdown.abort(new DOMException('Closed', 'AbortError'))
     paused = true
+    forgetInputs()
     clearSpare()
     idle?.close()
     idle = undefined
@@ -458,7 +516,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const time = timeAt(stream, n + base)
       if (time !== undefined) hooks.sample?.(time, bytes)
     },
-    groupCuts: tapOn() ? undefined : find.frameGroup,
+    capture, groupCuts: tapOn() ? undefined : find.frameGroup,
     onCut: (n, encode, kind) => {
       if (n + base !== next || !kind.native || (kind.depth ?? 8) !== (stream.track.depth ?? 8)) {
         throw new Error('The decoder did not supply consecutive native frames of the expected depth.')
@@ -525,6 +583,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
         const began = performance.now()
         const got = await src.range(first - base, last - base)
         if (got.verdict !== 'frames') {
+          forgetInputs()
           const settled = await Promise.allSettled(pending)
           await find.idle()
           const failed = settled.find(v => v.status === 'rejected')
@@ -595,7 +654,11 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
         const final = find.end(next - 1)
         if (final) await finish(final)
       } else if (rolling && !paused && hooks.active()) idle = src
+    } catch (error) {
+      forgetInputs()
+      throw error
     } finally {
+      if (!hooks.active()) forgetInputs()
       clearSpare()
       if (src !== idle) src.close()
     }
@@ -611,6 +674,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const again = async (a: number, b: number, closer?: Links, receive?: (d: Decision) => void): Promise<Decision | undefined> => {
     const source = ready(a, b, closer) ? feedOf(stream, a, b) : undefined
     if (!source) return
+    forgetInputs()
     tapShot([a, b], true)
     const luma: GPUBuffer[] = []
     // A closer look passed the scout once. Avoid copying a partial window

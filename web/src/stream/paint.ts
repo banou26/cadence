@@ -11,7 +11,7 @@ import { onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
 import { largePicture, REFERENCE, type Size } from '../source/size.ts'
 import { nearest, onDrawing, STEP, timeOf } from '../record/timeline.ts'
 import { BLUR_MODES, FAR, keptOf, planOf, shotOf, smearOf, sourcePlan } from '../render/host.ts'
-import { directDrawer, displayEngine, smearer } from '../render/index.ts'
+import { compileSmear, directDrawer, displayEngine } from '../render/index.ts'
 import { frameSource } from '../source/index.ts'
 import { displayReader } from './ahead.ts'
 import { UnverifiedPictures } from './unverified.ts'
@@ -35,13 +35,19 @@ export const firstReusable = (store: Int32Array, through: number) => {
 
 /** Draw checked poses and unmodified source drawings without touching the video's clock or audio. `fast` is for 120 pictures a
  * second: a card shared with other work can take longer to answer than a picture lasts, so the five of a drawing go to it at once. */
-export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Worker, simd = false, fast = false) => {
+export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Worker, simd = false, fast = false, signal?: AbortSignal) => {
+  signal?.throwIfAborted()
   const large = largePicture(size)
   const surfaces = Array.from({ length: fast ? 5 : large ? 2 : 1 }, () => new OffscreenCanvas(size.width, size.height))
-  const [drawers, e] = await Promise.all([
-    Promise.all(surfaces.map((surface) => directDrawer(g, surface, size))),
-    displayEngine(g, size),
-  ])
+  const check = () => signal?.throwIfAborted()
+  const views = surfaces.map(surface => directDrawer(g, surface, size, check))
+  const history = displayEngine(g, size, check)
+  const [drawers, e] = await Promise.all([Promise.all(views), history]).catch(async (error: unknown) => {
+    for (const part of await Promise.allSettled([...views, history])) {
+      if (part.status === 'fulfilled') part.value.destroy()
+    }
+    throw error
+  })
   // No other stage of live playback draws from cells, so the first draw is also the first run of these pipelines.
   let cold = true
   let blurPass: Smear['by'] | undefined
@@ -172,9 +178,9 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       const t = at(k), sure = [t - open / 2, t + open / 2].every((end) => known(Math.floor(end)))
       const way = sure ? smearOf(m, t, blur) : undefined
       if (way && !blurPass) {
-        const made = await smearer(g, size, e.prepared)
-        if (read !== src) made.destroy()
-        else blurPass = made
+        const make = await compileSmear(g)
+        if (read !== src) return
+        blurPass ??= make(size, e.prepared)
       }
       return way && blurPass && { ...way, by: blurPass }
     }

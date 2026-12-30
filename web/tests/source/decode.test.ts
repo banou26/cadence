@@ -276,6 +276,18 @@ describe('the native planes of an 8 bit frame', () => {
       vi.unstubAllGlobals()
     }
   })
+  it.for(['unconfigured', 'closed'])('retires a decoder whose configure call throws while %s', state => {
+    world = fresh()
+    const close = vi.fn(), failure = new TypeError('invalid config')
+    vi.stubGlobal('VideoDecoder', function () {
+      return { state, close, addEventListener() {}, configure() { throw failure } }
+    })
+    try {
+      expect(() => frameReader(avc, {}, 'i420')).toThrow(failure)
+      expect(close).toHaveBeenCalledTimes(state === 'closed' ? 0 : 1)
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it.for(['support', 'decoder'])('aborts a stalled native probe without handing off a picture (%s)', async (stage) => {
     const support = Promise.withResolvers<{ supported: boolean }>()
     const waiting = Promise.withResolvers<void>()

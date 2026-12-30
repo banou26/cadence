@@ -615,6 +615,8 @@ export const cardBytes = (o: { timestamps: boolean, moving: number, readingsOnly
  * call did not run whole, the batch fails: a pair is never read as (0, 0). `drags` false (the tests of steps 4 to 6
  * only, which give no `k`): no detail and no call, and no Read carries `drag`; an attempt never sets it. */
 export const gateOn = async (g: Gpu, e: Engine, opt: {
+  /** Throw if the shot expired while its programs were compiling. */
+  beforeAllocate?: () => void
   costs?: Costs, pace?: Pace, submitMs?: number, band?: number, repair?: Repair, proofs?: boolean, drags?: boolean, spread?: number, standardCalls?: ReadonlySet<number>, seam?: Seam,
   /** All primary reversal endpoints in this attempt. Together with standardCalls these determine exactly which details are read. */
   primaryCalls?: ReadonlySet<number>
@@ -635,6 +637,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   const needsDetail = (k: number) => drags && (!planned || planned.has(k) || planned.has(k + spread) || planned.has(k + 2 * spread))
   // The seams find theirs made.
   const { passes: { layout, pipes, detailPipe, diagonal }, holds: hp, drags: dp } = await gatePipes(device, e.source, e.sides.unit16, opt.seam, drags)
+  opt.beforeAllocate?.()
   const shifts = new Map<GPUBuffer, GPUBindGroup>()
   const shiftBoth = (pass: GPUComputePassEncoder, plan: GPUBuffer) => {
     let group = shifts.get(plan)

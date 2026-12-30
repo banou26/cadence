@@ -1732,6 +1732,21 @@ describe('a fresh analysis of the player’s stream', () => {
     await reader.destroy()
   })
 
+  it('leaves a verified probe with its owner on a scan request after disposal', async () => {
+    const s = windowOf(track, 0)
+    append(s, [...group(0, 8), ...group(8, 8)])
+    const probe = vi.fn()
+    const reader = await measureOn({} as Gpu, s, {
+      probe, active: () => false, yield: () => undefined, decision: vi.fn(),
+      head: () => ({ time: 0, playing: false, epoch: 1, mode: 'auto', rate: 1 }),
+    })
+    reader.pause('dispose')
+    await expect(reader.scan(s.groups[0]!)).rejects.toThrow()
+    expect(probe).not.toHaveBeenCalled()
+    expect(state.sources).toBe(0)
+    await reader.destroy()
+  })
+
   it.for(['scan', 'retry'])('closes a reader that finished opening after disposal without using it (%s)', async kind => {
     const { s, reader } = await setup()
     append(s, [...group(0, 8), ...group(8, 8)])

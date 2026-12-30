@@ -141,7 +141,7 @@ export type Options = {
   /** false: every output scored (measurement; never in play). Under a policy the decision is still the stopped one: the
    * outputs after a 'shot' check's stop carry no row, and there is no `unstopped` */
   stop?: boolean
-  /** asked before each range and each submit: false ends the attempt there ('left') */
+  /** Asked after compilation and before each range and submit. False ends the attempt there ('left'). */
   wanted?: () => boolean
   /** the player's word before each submit; a throw of it ends the attempt as 'left' */
   pace?: Pace
@@ -292,9 +292,10 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
     let rows = 0
 
     try {
-      e = await make.engine(d.g, d.source, d.table, opt.slots)
+      e = await make.engine(d.g, d.source, d.table, opt.slots, undefined, ask)
       if (d.source === 'tab') e.setColour(d.repair)
       card = await make.card(d.g, e, {
+        beforeAllocate: ask,
         costs: opt.costs, submitMs: opt.submitMs, spread, standardCalls: standard,
         primaryCalls: standard ? closing : undefined, seam: moved.measureEdge ? opt.seam ?? 'full' : undefined,
         band: opt.card?.band, proofs: opt.card?.proofs, readingsOnly: opt.card?.readingsOnly, byStrength: opt.card?.byStrength, repair: d.repair, sourceSize: d.sourceSize,

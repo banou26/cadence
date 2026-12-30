@@ -1525,6 +1525,12 @@ describe('the card on a made-up device', () => {
       expect(c.proofBytes).toEqual(saved)
       expect(c.plane).toBeUndefined()
       allocate.mockRestore()
+      if (fault === 'growth') {
+        await submit(two(5.4))
+        expect(c.proofBytes).toEqual(saved)
+        expect(c.plane?.n).toBe(5)
+        expect(stale).toEqual([])
+      }
       await submit(three(5.4))
       expect(c.plane?.n).toBe(5)
       expect(stale).toEqual([])

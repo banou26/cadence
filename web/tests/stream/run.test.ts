@@ -1474,7 +1474,10 @@ it('closes a display source that opens after the session retired, before priming
   handle(clock(1, 0.2))
   handle(fragment(0, 73))
   await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledOnce())
+  const signal: AbortSignal = mock.paint.mock.calls[0]![5]
+  expect(signal.aborted).toBe(false)
   handle({ type: 'give-end', from: 0, to: 0 })
+  expect(signal.aborted).toBe(true)
   expect(mock.display).toHaveBeenCalledOnce()
   blocked.resolve()
   await nextTurn()

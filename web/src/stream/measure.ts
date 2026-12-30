@@ -445,6 +445,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   })
 
   const scan = async (group: Group, prepared?: Feed['planes'], end = group.last) => {
+    shutdown.signal.throwIfAborted()
     const rolling = !stream.planes && !prepared
     const source = feedOf(stream, group.first, end, rolling)
     if (!source) return pause()

@@ -1131,6 +1131,8 @@ reader before releasing its device, including a decoder that is
 reconstructing a missing prefix. Finish input and resize compilation
 before allocating their buffers. Check for closure at that boundary
 and close a reader that finishes opening later without using it.
+An expired scan cannot claim a verified probe. Retire a decoder
+whose configuration fails before the reader can take ownership.
 Stop waiting for a probe on those interruptions, including a pending
 browser support check. A late answer cannot publish a picture, open
 a device or trigger fallback. If playback ends during device or pipeline
@@ -1286,6 +1288,10 @@ packing program and any required resize at the same time. Defer allocating
 their buffers until the display reader opens. It can retry a failed compile.
 No other stage of live playback draws from cells. Exercise the first draw of
 a display during preparation, without transferring it to the page.
+If the session closes during compilation, skip the canvas and history
+allocations and release any sibling views that already finished.
+After compiling blur, acquire the temporary picture only if the same
+shot is still on display.
 Prefer a fractional instant on that same drawing. A whole instant can skip
 the motion and border passes that the first visible picture needs.
 The actual output still requires a current clock, interval and display colour.
@@ -2827,6 +2833,8 @@ Otherwise select the lower middle value a byte at a time in float32 order.
 When a sample is negative zero, preserve the bitonic sort's tie order. An empty
 cell reports the sentinel so it is distinguishable from an unwritten cell.
 
+Before allocating the output history and again before allocating the
+quality checks, recheck that the shot is still wanted after compilation.
 For the live output checks, convert verified native planes into the
 reusable RGBA16 buffer and copy it to the 32-picture history in
 one submission per picture. Publish a layer only after submission.

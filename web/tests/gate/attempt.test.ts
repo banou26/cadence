@@ -65,6 +65,7 @@ const madeUp = (shot: MovedShot, script: Script = {}) => {
   const made: Parameters<Make['card']>[2][] = []
   const calls = new Set(callsOf(shot.instants.map((t) => nearest(t, shot.count)), spreadOf(shot.instants)))
   const card: Make['card'] = async (g, e, opts) => {
+    opts?.beforeAllocate?.()
     made.push(opts)
     const own = [g.device.createBuffer({ size: 64, usage: 4 }), g.device.createBuffer({ size: 128, usage: 4 })]
     const stats = { batches: 0, outputs: 0, submits: 0, waitMs: 0, longestGpu: 0, longestWall: 0, ms: {}, pieces: {}, encoded: {}, longestOf: {}, proofs: 0, calls: 0 }
@@ -400,11 +401,32 @@ describe('the rows in order, with t and k', () => {
 })
 
 describe('wanted and the player\'s word', () => {
+  it.for(['codes', 'gateDetail'])('does no further allocation if the shot expires during %s compilation', async target => {
+    const { g, made, calls } = recorder()
+    const job = { g, source: 'reference' as const, table: new Float32Array(65536) }
+    const compile = g.device.createComputePipelineAsync.bind(g.device)
+    const paused = vi.fn(), resume = Promise.withResolvers<void>()
+    using _compile = vi.spyOn(g.device, 'createComputePipelineAsync').mockImplementation(async d => {
+      if (d.label === target) { paused(); await resume.promise }
+      return compile(d)
+    })
+    let active = true
+    const work = attempt(job, shotOf(4), provider().frames, { wanted: () => active })
+    try { await vi.waitFor(() => expect(paused).toHaveBeenCalledOnce()) }
+    finally { active = false; resume.resolve() }
+    const before = calls.length
+    const result = await work
+    expect([result.stage, result.words]).toEqual(['left', 'no longer wanted'])
+    expect(calls.slice(before).filter(c => /^(createBuffer|createTexture|writeBuffer|submit) /.test(c))).toEqual([])
+    expect(made.filter(b => !b.destroyed)).toEqual([])
+    expect(made.length > 0).toBe(target === 'gateDetail')
+  })
+
   it('wanted false before a submit: \'left\', nothing judged after, no batch more, every buffer destroyed', async () => {
     let asks = 0
-    const { a, asked, alive } = await run(shotOf(40), {}, { wanted: () => ++asks <= 9 })
+    const { a, asked, alive } = await run(shotOf(40), {}, { wanted: () => ++asks <= 11 })
     expect([a.stage, a.verdict, a.words, a.decision, a.outputs]).toEqual(['left', 'repeat', 'no longer wanted', undefined, []])
-    // asked before each of 4 ranges and each of 5 submits; the tenth (the 6th submit) ended it
+    // Two allocations, four ranges and five submits pass. The sixth submit ends it.
     expect(asked.length).toBe(5)
     expect(alive).toEqual([])
   })

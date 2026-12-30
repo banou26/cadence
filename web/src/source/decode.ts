@@ -277,9 +277,14 @@ const makeReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i42
       },
       error: (error) => { if (d === decoder) errors.push(`${error.name}: ${error.message}`); poke() },
     })
-    d.addEventListener('dequeue', poke)
-    d.configure(feed.config)
-    return d
+    try {
+      d.addEventListener('dequeue', poke)
+      d.configure(feed.config)
+      return d
+    } catch (error) {
+      if (d.state !== 'closed') d.close()
+      throw error
+    }
   }
   let decoder = make()
   let next = 0          // the next unit to feed

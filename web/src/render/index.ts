@@ -116,18 +116,19 @@ export const enginePipes = oncePerDevice(async (device, source: Mode, size: Size
  * 'i420': lossless 2 by 2 cells for display pictures, read through the same colour filter and table.
  * 'tab': the bytes VideoFrame.copyTo gives (rgba8uint), put right by `repair`. `slots`: the jobs that may be written
  * before their submit (a job written past them is refused when it is encoded, never run on another job's plan).
+ * `beforeAllocate` can throw after compilation to stop an expired request before it takes a frame store.
  * `destroy` frees every buffer and the texture it made (`bytes` of them), but not the buffers `buffer` gives: those are
  * the caller's. After it, every call that would touch the card throws. */
-export const engine = (g: Gpu, source: Store, table?: Float32Array, slots = SLOTS, size: Size = REFERENCE) =>
-  makeEngine(g, source, table, slots, size)
+export const engine = (g: Gpu, source: Store, table?: Float32Array, slots = SLOTS, size: Size = REFERENCE, beforeAllocate?: () => void) =>
+  makeEngine(g, source, table, slots, size, beforeAllocate)
 
 /** Direct canvas playback uses the compact store and never writes an output buffer. */
-export const displayEngine = async (g: Gpu, size: Size) => {
-  const { inStore, forget, putCells, prepare, outputDirect, destroy, sides } = await makeEngine(g, 'display', units16(), 2, size)
+export const displayEngine = async (g: Gpu, size: Size, beforeAllocate?: () => void) => {
+  const { inStore, forget, putCells, prepare, outputDirect, destroy, sides } = await makeEngine(g, 'display', units16(), 2, size, beforeAllocate)
   return { inStore, forget, putCells, prepare, outputDirect, destroy, prepared: sides.P }
 }
 
-const makeEngine = async (g: Gpu, mode: Mode, table: Float32Array | undefined, slots: number, size: Size) => {
+const makeEngine = async (g: Gpu, mode: Mode, table: Float32Array | undefined, slots: number, size: Size, beforeAllocate?: () => void) => {
   const source = mode === 'display' ? 'i420' : mode
   const { device } = g
   const { width: W, height: H } = size
@@ -140,6 +141,7 @@ const makeEngine = async (g: Gpu, mode: Mode, table: Float32Array | undefined, s
   // (slice 6, step 8a) before anything is made: a throw after the store was made would leave it allocated
   if (values?.length !== (reference ? 65536 : 256)) throw new Error('render: the table of values has the wrong length')
   const { layout, pipes } = await enginePipes(device, mode, size)
+  beforeAllocate?.()
 
   const per = reference ? 8 : 4
   const layers = layersOf(size)
@@ -544,12 +546,20 @@ const smearPipes = oncePerDevice(async (device, format: GPUTextureFormat) => {
   return Promise.all([pipe('smear', 0xf), pipe('mark', 0x8)])
 })
 
+/** Compile the blur passes without allocating a picture until the caller confirms the shot. */
+export const compileSmear = async (g: Gpu) => {
+  const { device } = g
+  const format = navigator.gpu.getPreferredCanvasFormat()
+  const [smearPipe, maskPipe] = await smearPipes(device, format)
+  return (size: Size, prepared: GPUBuffer) => makeSmear(device, size, prepared, format, smearPipe, maskPipe)
+}
+
 /** Draw one finished picture into a temporary texture. Protect marks in the prepared drawing
  * before sampling that same texture along the camera path. Release the texture on destruction. */
-export const smearer = async (g: Gpu, size: Size, prepared: GPUBuffer) => {
-  const { device } = g
-  const format = navigator.gpu.getPreferredCanvasFormat(), light = `${format}-srgb` as GPUTextureFormat
-  const [smearPipe, maskPipe] = await smearPipes(device, format)
+export const smearer = async (g: Gpu, size: Size, prepared: GPUBuffer) => (await compileSmear(g))(size, prepared)
+
+const makeSmear = (device: GPUDevice, size: Size, prepared: GPUBuffer, format: GPUTextureFormat, smearPipe: GPURenderPipeline, maskPipe: GPURenderPipeline) => {
+  const light = `${format}-srgb` as GPUTextureFormat
   const texture = device.createTexture({
     size: [size.width, size.height], format, viewFormats: [light], usage: 0x10 /* RENDER_ATTACHMENT */ | 0x04 /* TEXTURE_BINDING */,
   })
@@ -593,20 +603,23 @@ export const smearer = async (g: Gpu, size: Size, prepared: GPUBuffer) => {
 }
 export type Smear = Way & { by: Awaited<ReturnType<typeof smearer>> }
 
-const canvasOn = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, colorSpace: PredefinedColorSpace, live: boolean, size: Size = REFERENCE) => {
+const canvasOn = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, colorSpace: PredefinedColorSpace, live: boolean, size: Size = REFERENCE, beforeAllocate?: () => void) => {
   const { device } = g
   const context = canvas.getContext('webgpu') as GPUCanvasContext
   const format = navigator.gpu.getPreferredCanvasFormat()
   const configure = () => context.configure({ device, format, colorSpace, alphaMode: 'opaque' })
-  configure()
   const code = live ? liveShader(size) : drawShader
   const module = await moduleOf(device, 'draw.wgsl', code)
   const pipe = await device.createRenderPipelineAsync({
     layout: 'auto', vertex: { module, entryPoint: 'vertex' }, fragment: { module, entryPoint: live ? 'live' : 'fragment', targets: [{ format }] },
     primitive: { topology: 'triangle-list' },
   })
-  const view = device.createBuffer({ size: 32, usage: UNIFORM | COPY_DST })
+  beforeAllocate?.()
   const layout = pipe.getBindGroupLayout(0)
+  configure()
+  let view: GPUBuffer
+  try { view = device.createBuffer({ size: 32, usage: UNIFORM | COPY_DST }) }
+  catch (error) { context.unconfigure(); throw error }
   const bind = (buffers: [number, GPUBuffer][]) => device.createBindGroup({
     layout, entries: [{ binding: 1, resource: { buffer: view } }, ...buffers.map(([binding, buffer]) => ({ binding, resource: { buffer } }))],
   })
@@ -644,8 +657,8 @@ export const drawer = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas
 }
 
 /** Finish one output in the same encoder that moved it. Submit before writing another view. */
-export const directDrawer = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, size: Size = REFERENCE) => {
-  const d = await canvasOn(g, canvas, 'srgb', true, size)
+export const directDrawer = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, size: Size = REFERENCE, beforeAllocate?: () => void) => {
+  const d = await canvasOn(g, canvas, 'srgb', true, size, beforeAllocate)
   const groups = new WeakMap<GPUBuffer, Map<GPUBuffer, GPUBindGroup>>()
   const encode = (encoder: GPUCommandEncoder, out: ReturnType<Engine['outputDirect']>, colour: Colour = 'bt709', smear?: Smear) => {
     out.current()

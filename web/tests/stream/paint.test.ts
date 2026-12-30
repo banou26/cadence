@@ -456,6 +456,31 @@ describe('the frames for a checked output', () => {
     expect(made.every((x) => x.destroyed)).toBe(true)
   })
 
+  it.for(['canvas', 'history'])('abandons a fast display during %s compilation without allocating late resources', async stage => {
+    const { g, made, calls } = recordingDisplay()
+    const owner = new AbortController(), resume = Promise.withResolvers<void>()
+    const paused = vi.fn()
+    const render = g.device.createRenderPipelineAsync.bind(g.device)
+    const compute = g.device.createComputePipelineAsync.bind(g.device)
+    using _render = vi.spyOn(g.device, 'createRenderPipelineAsync').mockImplementationOnce(async d => {
+      if (stage === 'canvas') { paused(); await resume.promise }
+      return render(d)
+    })
+    using _compute = vi.spyOn(g.device, 'createComputePipelineAsync').mockImplementationOnce(async d => {
+      if (stage === 'history') { paused(); await resume.promise }
+      return compute(d)
+    })
+    const job = Promise.allSettled([paintOn(g, undefined, undefined, false, true, owner.signal)])
+    try { await vi.waitFor(() => expect(paused).toHaveBeenCalledOnce()) }
+    finally { owner.abort(); resume.resolve() }
+    const at = calls.length
+    const [result] = await job
+    if (result.status === 'fulfilled') result.value.destroy()
+    expect(calls.slice(at).filter(c => /^(createBuffer|createTexture|writeBuffer|submit) /.test(c))).toEqual([])
+    expect(result).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } })
+    expect(made.filter(b => !b.destroyed)).toEqual([])
+  })
+
   it('retires a display reader during setup without allocating its resize buffers later', async () => {
     const { g, made } = recordingDisplay()
     const config = { codec: 'avc1', codedWidth: 720, codedHeight: 480 }
@@ -756,11 +781,13 @@ describe('the frames for a checked output', () => {
       vi.spyOn(g.device, 'createRenderPipelineAsync').mockReturnValue(making.promise)
       const drawing = shown.draw(4, 'bt709', 'light')
       await nextTurn()
+      const before = made.length
       if (end === 'shot') shown.close()
       else painter.destroy()
       making.resolve({ getBindGroupLayout: vi.fn() } as unknown as GPURenderPipeline)
       expect(await drawing).toBeUndefined()
       expect(events.filter((e) => e === 'draw')).toHaveLength(0)
+      expect(made).toHaveLength(before)
       if (end === 'shot') painter.destroy()
       expect(made.every((x) => x.destroyed)).toBe(true)
     })

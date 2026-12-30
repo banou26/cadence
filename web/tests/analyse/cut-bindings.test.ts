@@ -5,7 +5,7 @@ import { storage } from '../../src/device.ts'
 import * as scouting from '../../src/scout/index.ts'
 import { frameReader, I420_BYTES } from '../../src/source/decode.ts'
 import { repairOf, UNIT } from '../../src/source/host.ts'
-import { measureOn } from '../../src/stream/measure.ts'
+import { measureOn, recheck } from '../../src/stream/measure.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
 import * as planes from '../../src/stream/planes.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
@@ -114,14 +114,14 @@ it.for(['copy', 'finish', 'submit', 'map'] as const)('releases an unreturned cut
   expect(made.filter(b => !b.destroyed)).toEqual([])
 })
 
-it.for(['scan', 'retry', 'link', 'background'] as const)('closes a native reader during its second copy only on disposal (%s)', async action => {
+it.for(['scan', 'retry', 'link', 'recheck', 'background'] as const)('closes a native reader during its second copy only on disposal (%s)', async action => {
   const { g, made } = recorder()
   const stream = windowOf({
     id: 1, timescale: 90_000, config: { codec: 'avc1.640028' },
     defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4,
   }, 0)
   const link = action === 'link'
-  append(stream, Array.from({ length: link ? 5 : 1 }, (_, n) => ({ time: n / 24, key: n === 0, data: Uint8Array.of(n) })), true)
+  append(stream, Array.from({ length: link || action === 'recheck' ? 5 : 1 }, (_, n) => ({ time: n / 24, key: n === 0, data: Uint8Array.of(n) })), true)
   const makeWindow = planes.planeWindow, scout = scouting.scout
   using cache = vi.spyOn(planes, 'planeWindow')
   using search = vi.spyOn(scouting, 'scout')
@@ -164,14 +164,25 @@ it.for(['scan', 'retry', 'link', 'background'] as const)('closes a native reader
     simd: true, active: () => active, yield: () => undefined, decision: vi.fn(),
     head: () => ({ time: 0, playing: false, epoch: 1, mode: 'auto', rate: 1 }),
   })
-  const done = link ? scanner.again(0, 3, []) : action === 'retry' ? scanner.again(0, 0) : scanner.scan(stream.groups[0]!)
+  const owner = new AbortController()
+  const check = () => recheck(g, stream, {
+    span: { frames: [0, 3], first: 0, outputs: 10 }, reason: 'independent motion', share: 0.06,
+    linked: {
+      tau: 0.01, lead: 0, kind: { native: true, format: 'I420', matrix: 'bt709' },
+      tracks: [{ model: 'translation', size: [1080, 1920], frames: 4, support: 0.9,
+        matrices: Float64Array.from([0, 4, 8, 12].flatMap(x => [1, 0, x, 0, 1, 0, 0, 0, 1])),
+      }],
+    },
+  }, () => active, () => undefined, false, () => false, owner.signal)
+  const done = action === 'recheck' ? check() : link ? scanner.again(0, 3, []) : action === 'retry' ? scanner.again(0, 0) : scanner.scan(stream.groups[0]!)
   const result = Promise.allSettled([done])
   try {
     await vi.waitFor(() => expect(copying).toHaveBeenCalledOnce())
     using write = vi.spyOn(g.device.queue, 'writeBuffer')
     using submit = vi.spyOn(g.device.queue, 'submit')
     active = action === 'background'
-    if (active) scanner.pause()
+    if (action === 'recheck') owner.abort()
+    else if (active) scanner.pause()
     else scanner.pause('dispose')
     const closed = close.mock.calls.length
     resume.resolve()
@@ -184,7 +195,8 @@ it.for(['scan', 'retry', 'link', 'background'] as const)('closes a native reader
       expect(write).not.toHaveBeenCalled()
       expect(submit).not.toHaveBeenCalled()
       expect(closed).toBe(link ? 2 : 1)
-      expect(outcome).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } })
+      if (action === 'recheck') expect(outcome).toEqual({ status: 'fulfilled', value: undefined })
+      else expect(outcome).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } })
     }
     expect(close).toHaveBeenCalledTimes(link ? 2 : 1)
   } finally {

@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { bind, caught, compute, NoAdapter, open, pipeline, scoped } from '../src/device.ts'
+import { bind, caught, compute, moduleOf, NoAdapter, open, pipeline, scoped } from '../src/device.ts'
 
 it('distinguishes an absent adapter from a refused request or a fallback device', async () => {
   const requestAdapter = vi.fn()
@@ -95,6 +95,83 @@ describe('caught: a card error of any kind, scoped or delivered uncaught, is an 
   })
 })
 
+it.for(['ok', 'warning', 'error', 'read failed', 'build failed', 'both failed'])(
+  'starts compute pipelines during the module check but publishes only verified programs (%s)', async outcome => {
+    const info = Promise.withResolvers<{ messages: { type: string, message: string }[] }>()
+    const source = { getCompilationInfo: vi.fn(() => info.promise) }
+    const made = { name: 'pipeline' }
+    const build = vi.fn(async () => {
+      if (outcome === 'build failed' || outcome === 'both failed') throw new Error('bad pipeline')
+      return made
+    })
+    const d = { createShaderModule: vi.fn(() => source), createComputePipelineAsync: build } as unknown as GPUDevice
+    const first = pipeline(d, 'one', 'shared'), second = pipeline(d, 'two', 'shared')
+    const m = moduleOf(d, 'three', 'shared'), again = moduleOf(d, 'four', 'shared')
+    const programs = Promise.allSettled([first, second, m, again])
+    let done = false
+    const publish = () => { done = true }
+    void first.then(publish, publish)
+    await new Promise(resolve => setTimeout(resolve))
+    const started = build.mock.calls.length
+    expect(done).toBe(false)
+    if (outcome === 'read failed') info.reject(new Error('read failed'))
+    else {
+      const type = outcome === 'warning' ? 'warning' : ['error', 'both failed'].includes(outcome) ? 'error' : 'info'
+      info.resolve({ messages: [{ type, message: 'shader issue' }] })
+    }
+    const results = await programs
+    expect(first).toBe(second)
+    expect(m).toBe(again)
+    expect(started).toBe(1)
+    expect(build).toHaveBeenCalledOnce()
+    expect(source.getCompilationInfo).toHaveBeenCalledOnce()
+    for (const [i, result] of results.entries()) {
+      if (outcome === 'ok' || outcome === 'build failed' && i >= 2) {
+        expect(result).toEqual({ status: 'fulfilled', value: i >= 2 ? source : made })
+      } else {
+        const error = outcome === 'read failed' ? 'read failed' : outcome === 'build failed' ? 'bad pipeline' : 'shader issue'
+        expect(result).toMatchObject({ status: 'rejected', reason: { message: expect.stringContaining(error) } })
+      }
+    }
+  })
+
+it.for([false, true])('skips queued builds on a failed shader, delayed slot release %s', async delayed => {
+  const info = Promise.withResolvers<{ messages: never[] }>(), pending = Promise.withResolvers<number>()
+  const labels: string[] = []
+  const d = {
+    createShaderModule: ({ code }: { code: string }) => ({ getCompilationInfo: () => code === 'bad' ? info.promise : { messages: [] } }),
+    createComputePipelineAsync: ({ label }: { label: string }) => {
+      labels.push(label)
+      return pending.promise
+    },
+  } as unknown as GPUDevice
+  const failed = Array.from({ length: 11 }, (_, i) => pipeline(d, String(i), 'bad', {}, String(i)))
+  const valid = pipeline(d, 'ok', 'good')
+  const all = Promise.allSettled(failed)
+  await new Promise(resolve => setTimeout(resolve))
+  expect(labels).toEqual(['0', '1', '2', '3'])
+  let returned = false
+  void all.then(() => { returned = true })
+  info.reject(new Error('module failed'))
+  if (delayed) await new Promise(resolve => setTimeout(resolve))
+  expect(returned).toBe(false)
+  pending.resolve(42)
+  await expect(valid).resolves.toBe(42)
+  const results = await all
+  expect(results).toHaveLength(11)
+  for (const result of results) expect(result).toMatchObject({ status: 'rejected', reason: { message: 'module failed' } })
+  expect(labels).toEqual(['0', '1', '2', '3', 'ok'])
+})
+
+it('reports synchronous shader creation failures as rejected requests and retries the source', async () => {
+  const source = { getCompilationInfo: async () => ({ messages: [] }) }
+  const createShaderModule = vi.fn().mockImplementationOnce(() => { throw new Error('create failed') }).mockReturnValue(source)
+  const d = { createShaderModule, createComputePipelineAsync: async () => 123 } as unknown as GPUDevice
+  await expect(pipeline(d, 'one', 'source')).rejects.toThrow('create failed')
+  await expect(pipeline(d, 'two', 'source')).resolves.toBe(123)
+  expect(createShaderModule).toHaveBeenCalledTimes(2)
+})
+
 it('shares one checked shader across entry points and constants, retrying only what failed', async () => {
   let count = 0, attempts = 0
   const make = () => ({
@@ -104,7 +181,7 @@ it('shares one checked shader across entry points and constants, retrying only w
       return { getCompilationInfo: async () => ({ messages: id === 1 ? [{ type: 'error', message: 'bad module' }] : [] }) }
     },
     createComputePipelineAsync: async () => {
-      if (++attempts === 1) throw new Error('bad pipeline')
+      if (++attempts === 3) throw new Error('bad pipeline')
       return { attempts }
     },
   }) as unknown as GPUDevice
@@ -112,16 +189,16 @@ it('shares one checked shader across entry points and constants, retrying only w
   const first = pipeline(d, 'first', 'source', {}, 'a')
   const other = pipeline(d, 'other', 'source', {}, 'b')
   await expect(Promise.all([first, other])).rejects.toThrow(/bad module/)
-  expect([count, attempts]).toEqual([1, 0])
+  expect([count, attempts]).toEqual([1, 2])
   await expect(pipeline(d, 'retry', 'source', {}, 'a')).rejects.toThrow(/bad pipeline/)
   const a = await pipeline(d, 'ok', 'source', {}, 'a')
   expect(await pipeline(d, 'again', 'source', {}, 'a')).toBe(a)
   expect(await pipeline(d, 'constant', 'source', { W: 1 }, 'a')).not.toBe(a)
   expect(await pipeline(d, 'other', 'source', {}, 'b')).not.toBe(a)
-  expect([count, attempts]).toEqual([2, 4])
+  expect([count, attempts]).toEqual([2, 6])
   await pipeline(d, 'another source', 'new')
   await pipeline(make(), 'another device', 'source')
-  expect([count, attempts]).toEqual([4, 6])
+  expect([count, attempts]).toEqual([4, 8])
 })
 
 it('makes four programs at a time in the order asked, and goes on after those that fail', async () => {

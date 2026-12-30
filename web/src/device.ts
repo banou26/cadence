@@ -111,19 +111,29 @@ export const caught = async <T>(g: { device: Pick<GPUDevice, 'pushErrorScope' | 
 /** (wire2) The pipelines made on each device, by their code, entry point and constants: one set for a device's life
  * (the tab's own linking makes its cards again every shot). */
 type Shader = {
-  module: Promise<GPUShaderModule>
+  source: Promise<GPUShaderModule>
+  checked: Promise<GPUShaderModule>
+  failure?: { reason: unknown }
   entries: Map<string, Promise<GPUComputePipeline>>
 }
 
 const sources = new WeakMap<GPUDevice, Map<string, Shader>>()
 
-const compile = async (device: GPUDevice, label: string, code: string) => {
-  const module = device.createShaderModule({ label, code })
-  const messages = (await module.getCompilationInfo()).messages.filter((m) => m.type !== 'info')
-  if (messages.length) {
-    throw new Error(`${label}: ${messages.map((m) => `${m.type} ${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
+// Create in the caller's error scope and share even a synchronous failure.
+const create = async (device: GPUDevice, label: string, code: string) => device.createShaderModule({ label, code })
+
+const check = async (module: GPUShaderModule, label: string, owner: Shader) => {
+  try {
+    const messages = (await module.getCompilationInfo()).messages.filter((m) => m.type !== 'info')
+    if (messages.length) {
+      throw new Error(`${label}: ${messages.map((m) => `${m.type} ${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
+    }
+    return module
+  } catch (reason) {
+    // A compiler slot can become free in this very turn.
+    owner.failure = { reason }
+    throw reason
   }
-  return module
 }
 
 /** Compile and check each source once on this device, even for concurrent entry points.
@@ -136,15 +146,15 @@ const shader = (device: GPUDevice, label: string, code: string) => {
   }
   const known = cache.get(code)
   if (known) return known
-  const module = compile(device, label, code)
-  const result: Shader = { module, entries: new Map() }
+  const source = create(device, label, code)
+  const result: Shader = { source, checked: source.then(m => check(m, label, result)), entries: new Map() }
   cache.set(code, result)
-  module.catch(() => cache.delete(code))
+  result.checked.catch(() => cache.delete(code))
   return result
 }
 
 /** The checked module for a render pipeline or a compute pipeline with an explicit layout. */
-export const moduleOf = (device: GPUDevice, label: string, code: string) => shader(device, label, code).module
+export const moduleOf = (device: GPUDevice, label: string, code: string) => shader(device, label, code).checked
 
 /** How many programs are made at once. Each keeps a thread of the processor busy that the page may need for its drawing.
  * After a jump in the video, 130 programs asked for at once cost a busy PC 82 refreshes of the screen in 2.5 s, and
@@ -154,12 +164,13 @@ const turns = new WeakMap<GPUDevice, { free: number, waiting: (() => void)[] }>(
 
 /** The device's `createComputePipelineAsync`, a few at a time. What goes wrong in making one comes with the promise,
  * never to an error scope. So it needs none, and work beside it keeps its own errors. */
-export const compute = async (device: GPUDevice, descriptor: GPUComputePipelineDescriptor) => {
+export const compute = async (device: GPUDevice, descriptor: GPUComputePipelineDescriptor, owner?: Shader) => {
   const turn = turns.get(device) ?? { free: AT_ONCE, waiting: [] }
   turns.set(device, turn)
   if (turn.free) turn.free--
   else await new Promise<void>((go) => turn.waiting.push(go))
   try {
+    if (owner?.failure) throw owner.failure.reason
     return await device.createComputePipelineAsync(descriptor)
   } finally {
     const next = turn.waiting.shift()
@@ -176,11 +187,19 @@ export const pipeline = (
   constants: Record<string, number> = {},
   entryPoint = 'main',
 ): Promise<GPUComputePipeline> => {
-  const { module, entries } = shader(device, label, code)
+  const owner = shader(device, label, code)
+  const { source, checked, entries } = owner
   const key = `${entryPoint} ${JSON.stringify(constants)}`
   const known = entries.get(key)
   if (known) return known
-  const result = module.then((m) => compute(device, { label, layout: 'auto', compute: { module: m, entryPoint, constants } }))
+  // Pipeline creation can run while diagnostics travel back from the GPU
+  // process. A module warning or error still disqualifies every entry.
+  const made = source.then(module => compute(device, { label, layout: 'auto', compute: { module, entryPoint, constants } }, owner))
+  const result = Promise.allSettled([checked, made]).then(([module, built]) => {
+    if (module.status === 'rejected') throw module.reason
+    if (built.status === 'rejected') throw built.reason
+    return built.value
+  })
   entries.set(key, result)
   result.catch(() => entries.delete(key))
   return result

@@ -1225,7 +1225,12 @@ programs for the first scan. Defer the extra gradient and zoom
 programs until a cut needs a camera check, and the masked colour
 program until an overlay needs it. Check display priority and closure
 again after compilation, before writing temporary shifts or masks.
-Keep the per-device limit of four compiles.
+Keep the per-device limit of four compiles. Start compute pipelines
+while checking the module diagnostics. Wait for both results and
+reject every entry if the module reports a warning or error. Prefer
+the module's explanation if both operations fail. Skip queued work
+once the module has failed. A failed module can be compiled again. A failed pipeline leaves the other entries
+of a verified module intact.
 Allocate the scan window only after the arithmetic and programs are ready.
 While the player reports a visible pause with data ready for playback,
 the cut scan can start compiling the motion search. The current shot

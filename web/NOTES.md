@@ -17217,3 +17217,29 @@ The shift and mask passes together took 14.86% longer on RTX 5090
 across 16 pairs, 0.23% less on M6 across 16 and 2.45% less on the
 Radeon across 12, against 2fef2554. All 14364 output checks agreed.
 Keep the existing shader.
+
+## Consuming translation rows once, 30 December 2026
+
+Use the incoming coefficient before clearing its slot. At an empty
+pivot take the rest of the band and clear those slots too. The lower
+diagonal result discarded in a rotation needs no multiplication. Write
+translation corrections into the returned number array. Keep the
+general path and its rounding order. Expand a held run into separate
+matrices, one per drawing.
+
+The control at bd0c14a9 has the same link/solve.ts as alpha.30
+(35954273) and the alpha.31 candidate ebfd3152. In 36 paired
+measurements across 122 recorded systems, the median CPU time saving
+was 16.44% in the solver and 5.02% in the track estimator on Ryzen
+AI 9 HX 370 in Node 26.14. The solver finished sooner in 32 of 36
+comparisons, the estimator in 29. Two unchanged copies differed by
+0.82% and 0.30% respectively. Separate processes, three starting
+orders, every permutation twice per order. Both wider host replays
+showed variation as large as the saving. GPU, decode and presentation
+are outside these measurements.
+
+All 16724 recorded host values agreed. Interpreted replay also matched
+the bits of 1564064 coordinates across 14628 synthetic systems,
+including 20487 NaNs. Optimized JavaScript sometimes varied the bit
+patterns of NaNs, also between two unchanged copies. Every JavaScript
+value matched under Object.is, including negative zeros.

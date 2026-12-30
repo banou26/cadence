@@ -2608,8 +2608,16 @@ general solve on a nonpositive cosine, a nonfinite rotation factor or
 a nonfinite solution. With finite later coordinates, the intervening
 zero terms can affect only a negative zero. Include them for a right
 side starting at negative zero. Report row and rotation counts for all
-eight coordinates. In a 3 by 3 mean the nine interior samples use
-the constant divisor nine. Count the samples on edges and corners.
+eight coordinates.
+
+Consume each coefficient of an incoming translation row in order,
+clearing its slot to positive zero. A new pivot takes the remaining
+band and clears those slots too. Write corrections directly into the
+returned array, leaving unmeasured runs at positive zero. Each frame
+gets its own matrix, even in a run of identical held pictures.
+
+In a 3 by 3 mean the nine interior samples use the constant divisor
+nine. Count the samples on edges and corners.
 
 A chain with no hold is rigid as soon as it meets the support threshold.
 Check all its projected matrices, including those from the other tracks.

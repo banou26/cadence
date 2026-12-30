@@ -725,6 +725,23 @@ describe('votes taken together', () => {
     expect(solved.matrices).toEqual(expected)
   })
 
+  it('expands a held run into independent matrices without converting array-like frame lists', async () => {
+    const { pairs, chain } = extension(16)
+    const states = new Map<number, 'move' | 'hold'>(chain.states)
+    for (const q of [4, 5, 6]) { states.set(q, 'hold'); chain.picks.delete(q) }
+    const ops: TrackOps<number> = { ...unused, measure: async (jobs) => jobs.map(job => job.init) }
+    using from = vi.spyOn(Array, 'from')
+    const got = await solveOf(ops, pairs, { ...chain, states }, 1, 17, [])
+    const frames = from.mock.calls.filter(([xs]) => Object.getPrototypeOf(xs) === Object.prototype &&
+      'length' in xs && (xs.length === 16 || xs.length === 17))
+    expect(frames).toHaveLength(0)
+    expect(got.motions).toHaveLength(16)
+    expect(got.matrices).toHaveLength(17)
+    expect(new Set(got.motions).size).toBe(16)
+    expect(new Set(got.matrices).size).toBe(17)
+    expect(got.matrices.slice(4, 8)).toEqual(Array(4).fill(got.matrices[4]))
+  })
+
   it('uses no texture votes for an entirely linked track with no pending carries', async () => {
     const { pairs, chain } = extension(16)
     expect((await motionsOf(unused, pairs, chain, 1, 17, [])).states).toEqual(chain.states)
@@ -834,6 +851,33 @@ describe('the tracks\' host', () => {
     expect(got.x).toEqual(reference.x)
     expect(got.rotations).toBe(reference.rotations)
     expect(root.mock.calls.length * 8).toBe(got.rotations)
+  })
+
+  it('consumes every translation row without a second clear and leaves unused runs at positive zero', () => {
+    const run = [0, 1, 2, 3, 4, 5, 6, 7]
+    const guess = run.map(q => CORNERS.flatMap(([x, y]) => [x + q / 7, y - q / 11]))
+    const edges = [[0, 1], [1, 5], [1, 3], [1, 6], [1, 2], [2, 6], [3, 5], [3, 6], [4, 5], [5, 6]] as const
+    const terms = edges.map(([n, e], i) => ({ n, e, m: T(i / 3, -i / 17), w: i % 2 ? 0.1 : 1 }))
+    const expected = banded([...terms, { n: 0, e: 1, m: T(0), w: 0 }], run, guess)
+    using clears = vi.spyOn(Float64Array.prototype, 'fill')
+    const got = banded(terms, run, guess)
+    expect(clears).not.toHaveBeenCalled()
+    expect(got.x).toEqual(expected.x)
+    expect(got.rotations).toBe(expected.rotations)
+    expect(got.x.slice(-8)).toEqual(Array(8).fill(0))
+  })
+
+  it('writes each translation correction directly into the returned array', () => {
+    const run = [0, 1, 2, 3]
+    const guess = run.map(() => CORNERS.flat())
+    const terms = [[0, 1], [0, 2], [1, 2]].map(([n, e]) => ({ n: n!, e: e!, m: T(4, -1), w: 1 }))
+    using from = vi.spyOn(Array, 'from')
+    const { x } = banded(terms, run, guess)
+    const copies = from.mock.calls.filter(([src]) => src instanceof Float64Array && src.length === x.length)
+    expect(copies).toHaveLength(0)
+    expect(Array.isArray(x)).toBe(true)
+    expect(x).toHaveLength(24)
+    expect(x.slice(-8)).toEqual(Array(8).fill(0))
   })
 
   it('rotates just four right sides for exact rectangles and restores all eight coordinates', () => {

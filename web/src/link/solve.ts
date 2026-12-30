@@ -131,11 +131,18 @@ const translated = (measures: Measure[], run: number[], guess: number[][]) => {
     const first = a || b
     let end = first + band
     for (let j = first; j < end && j < runs; j++) {
+      // Consume the incoming row once. The first empty pivot
+      // takes its remaining band, so nothing survives into the next row.
       const q = v[j]!
+      v[j] = 0
       if (q === 0) continue
       const at = j * stride, p = rows[at]!
       if (p === 0) {
-        for (let k = 0; k < band; k++) rows[at + k] = v[j + k]!
+        rows[at] = q
+        for (let k = 1; k < band; k++) {
+          rows[at + k] = v[j + k]!
+          v[j + k] = 0
+        }
         rows.set(rhs, at + band)
         break
       }
@@ -143,12 +150,12 @@ const translated = (measures: Measure[], run: number[], guess: number[][]) => {
       const h = Math.sqrt(p * p + q * q), c = p / h, s = q / h
       // Otherwise a structural zero could change sign or become NaN.
       if (!(c > 0 && Number.isFinite(c) && Number.isFinite(s))) return
-      for (let k = 0; k < band; k++) {
+      rows[at] = c * p + s * q
+      for (let k = 1; k < band; k++) {
         const x = rows[at + k]!, y = v[j + k]!
         rows[at + k] = c * x + s * y
         v[j + k] = -s * x + c * y
       }
-      v[j] = 0
       for (let k = 0; k < width; k++) {
         const x = rows[at + band + k]!, y = rhs[k]!
         rows[at + band + k] = c * x + s * y
@@ -156,9 +163,8 @@ const translated = (measures: Measure[], run: number[], guess: number[][]) => {
       }
       rotations += 8
     }
-    v.fill(0, first, end)
   }
-  const x = new Float64Array((runs - 1) * 8)
+  const x = Array<number>((runs - 1) * 8).fill(0)
   for (let j = runs - 1; j > 0; j--) {
     const at = j * stride, divisor = rows[at]!
     if (!divisor) continue
@@ -176,7 +182,7 @@ const translated = (measures: Measure[], run: number[], guess: number[][]) => {
       if (!Number.isFinite(x[col])) return
     }
   }
-  return { x: Array.from(x), rotations, rows: 8 * measures.length }
+  return { x, rotations, rows: 8 * measures.length }
 }
 
 /** _solve's least squares: unknowns the 8 corner coordinates of each run but the first (fixed), one equation a corner
@@ -596,10 +602,11 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
   }
   const inferred = new Map<number, number[]>()
   for (const [q, s] of states) if (s === REDRAW) inferred.set(q, kept.get(q) ?? (firstMove < q && q < lastMove ? fit(moves, q).expected : spread.get(q)!))
-  const motions = Array.from({ length: n - 1 }, (_, q) => {
+  const motions: Matrix[] = []
+  for (let q = 0; q < Math.trunc(n - 1); q++) {
     const v = moves.get(q) ?? inferred.get(q)
-    return v ? project(motionOf(v), model) : [1, 0, 0, 0, 1, 0, 0, 0, 1]
-  })
+    motions.push(v ? project(motionOf(v), model) : [1, 0, 0, 0, 1, 0, 0, 0, 1])
+  }
   return { motions, states, model, regions }
 }
 
@@ -694,7 +701,7 @@ const solveMotions = async <R>(ops: TrackOps<R>, mo: Motions<R>): Promise<Solved
       screenFit(c[0]!, c[1]!, c[2]!, c[3]!, c[4]!, c[5]!, c[6]!, c[7]!)
     return project(fit ?? fromCorners(CORNERS, [[c[0]!, c[1]!], [c[2]!, c[3]!], [c[4]!, c[5]!], [c[6]!, c[7]!]]), model)
   })
-  const matrices = Array.from({ length: count }, (_, k) => [...byRun[run[k]!]!])
+  const matrices = run.map((i) => [...byRun[i]!])
   if (tapOn()) {
     tapNote('tracks.solve.in', { model, run, measures, todo, guess })
     tapNote('tracks.solve.out', { x, matrices })

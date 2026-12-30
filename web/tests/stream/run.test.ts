@@ -36,7 +36,7 @@ vi.mock('../../src/completion.ts', () => ({ checkCompletion: mock.completion }))
 vi.mock('../../src/source/decode.ts', async (original) => ({ ...await original<typeof import('../../src/source/decode.ts')>(), nativeFeed: mock.native }))
 vi.mock('../../src/stream/decoder.ts', () => ({ decoderFrom: mock.portable, packetReaders: () => vi.fn() }))
 vi.mock('../../src/stream/mp4.ts', () => ({
-  videoTrack: () => ({ config: { codec: mock.codec, ...mock.size }, timescale: 90000 }),
+  videoTrack: () => ({ config: { codec: mock.codec, hardwareAcceleration: 'prefer-software', ...mock.size }, timescale: 90000 }),
   videoSamples: (_t: unknown, data: ArrayBuffer, offset: number) => [...new Uint8Array(data)].map((n) => ({
     key: n % mock.gop === 0, time: 10 + n / 24 + offset, data: mock.packet ?? Uint8Array.of(n), ...(mock.openKeys.includes(n) && { open: true }),
   })),
@@ -1022,33 +1022,104 @@ it('stops drawing ahead on a decrease and fills the new target as playback advan
   expect(mock.close).not.toHaveBeenCalled()
 })
 
-it.for([95, 96, 120])('probes a closed AVC group of %i before the scan, never using a pending packet or advancing the scan', async (length) => {
+it.for([12, 24, 31, 32, 49, 72, 95, 96, 120])('probes a closed AVC group of %i without advancing the scan', async (length) => {
   mock.gop = length
   const { handle, sent } = setup()
-  handle(fragment(0, length))
+  const first = Math.max(32, length + 1)
+  handle(fragment(0, first - 1))
   await nextTurn()
   expect(mock.native).not.toHaveBeenCalled()
   handle({ ...clock(1, 0, false), background: true })
-  handle(fragment(length, 1))
+  handle(fragment(first - 1, 1))
   await nextTurn()
   expect(mock.native).not.toHaveBeenCalled()
   handle(clock(2, 0, false))
   await nextTurn()
-  expect(mock.device).toHaveBeenCalledTimes(Number(length >= 96))
-  if (length >= 96) {
-    const [probe, first] = mock.native.mock.calls[0]!
-    expect(probe.units).toHaveLength(length)
-    expect(first).toBe(0)
-  }
-  handle(fragment(length + 1, 46))
+  expect(mock.device).toHaveBeenCalledOnce()
+  const [probe, start, , options] = mock.native.mock.calls[0]!
+  expect(start).toBe(0)
+  expect(options.prefix).toBe(length < 96)
+  const count = length < 96 ? first : length
+  expect(probe.units).toHaveLength(count)
+  expect(probe.stamps.at(-1)).toBe(Math.round((count - 1) * 1e6 / 24))
+  expect(mock.open.mock.calls[0]![1].offset).toBeUndefined()
+  handle(fragment(first, length + 47 - first))
   await nextTurn()
   expect(mock.scan).not.toHaveBeenCalled()
-  expect(sent.some((m) => m.type === 'shot')).toBe(false)
+  expect(sent.some(m => m.type === 'shot')).toBe(false)
   handle(fragment(length + 47, 1))
   await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledOnce())
   expect(mock.scan.mock.calls).toEqual([[0, length - 1]])
   expect(mock.native).toHaveBeenCalledOnce()
   expect(mock.device).toHaveBeenCalledOnce()
+})
+
+it.for(['declined', 'error', 'portable', 'unavailable', '96 packets'])('retries a short AVC probe once with normal input (%s)', async (why) => {
+  const borrowed = why === '96 packets'
+  const length = borrowed ? 72 : 24
+  mock.gop = length
+  const first = borrowed ? 96 : 32
+  if (why === 'error') mock.native.mockRejectedValueOnce(new Error('no picture'))
+  else mock.native.mockResolvedValueOnce(undefined)
+  const fallback = why === 'portable', unavailable = why === 'unavailable'
+  if (fallback || unavailable) mock.native.mockResolvedValueOnce(undefined)
+  const { handle, sent } = setup(-10, unavailable ? undefined : '/decoder.wasm')
+  handle(fragment(0, first))
+  await nextTurn()
+  expect(mock.native).toHaveBeenCalledOnce()
+  handle(fragment(first, length + 47 - first))
+  await nextTurn()
+  expect(mock.native).toHaveBeenCalledOnce()
+  expect(mock.portable).not.toHaveBeenCalled()
+  expect(mock.device).not.toHaveBeenCalled()
+  expect(sent.some(m => m.type === 'original' || m.type === 'ready' || m.type === 'shot')).toBe(false)
+  handle(fragment(length + 47, 1))
+  await nextTurn()
+  expect(mock.native.mock.calls.map(([feed, , , options]) => [feed.units.length, options.prefix])).toEqual([
+    [first, true], [length + 48, false],
+  ])
+  expect(mock.portable).toHaveBeenCalledTimes(Number(fallback))
+  expect(mock.scan.mock.calls).toEqual(unavailable ? [] : fallback ? [[0, 23], [24, 47]] : [[0, length - 1]])
+  expect(sent.some(m => m.type === 'original')).toBe(unavailable)
+})
+
+it.for(['large', 'open key', 'open next'])('keeps a short AVC probe off an ineligible feed (%s)', async (why) => {
+  if (why === 'large') mock.size = { codedWidth: 3840, codedHeight: 2160 }
+  else mock.openKeys = [why === 'open key' ? 0 : 24]
+  const { handle } = setup()
+  handle(fragment(0, 40))
+  await nextTurn()
+  expect(mock.native).not.toHaveBeenCalled()
+  handle({ type: 'end' })
+  await nextTurn()
+  expect(mock.native).toHaveBeenCalledOnce()
+})
+
+it.for(['support', 'queue'])('does not let a stalled short AVC probe delay the full probe (%s)', async (why) => {
+  mock.size = { codedWidth: 8, codedHeight: 8 }
+  const { nativeFeed } = await vi.importActual<typeof import('../../src/source/decode.ts')>('../../src/source/decode.ts')
+  const support = Promise.withResolvers<{ supported: boolean }>()
+  const decoder = { addEventListener: vi.fn(), configure: vi.fn(), decodeQueueSize: 8, state: 'configured', close: vi.fn() }
+  decoder.close.mockImplementation(() => { decoder.state = 'closed' })
+  vi.stubGlobal('VideoDecoder', Object.assign(function () { return decoder }, { isConfigSupported: () => support.promise }))
+  if (why === 'queue') support.resolve({ supported: true })
+  mock.native.mockImplementationOnce(nativeFeed)
+  const { handle, sent } = setup()
+  handle(fragment(0, 32))
+  await nextTurn()
+  expect(mock.native).toHaveBeenCalledOnce()
+  const signal = mock.native.mock.calls[0]![2] as AbortSignal
+  handle(fragment(32, 40))
+  await nextTurn()
+  expect(signal.aborted).toBe(true)
+  expect(decoder.close).toHaveBeenCalledTimes(Number(why === 'queue'))
+  expect(mock.native).toHaveBeenCalledTimes(2)
+  expect(mock.scan).toHaveBeenCalledOnce()
+  support.resolve({ supported: true })
+  await nextTurn()
+  expect(decoder.configure).toHaveBeenCalledTimes(Number(why === 'queue'))
+  expect(sent.filter(m => m.type === 'ready')).toHaveLength(1)
+  expect(sent.some(m => m.type === 'original')).toBe(false)
 })
 
 it.for(['hidden', 'ended', 'complete', 'evicted', 'stopped', 'large', 'queue'])('interrupts a pending native probe and retries only in the foreground (%s)', async (action) => {
@@ -1539,7 +1610,7 @@ it('retires a worker even during a blocked scan, transferring the original packe
 it('uses enough incoming AVC packets to start WebCodecs without scanning those packets', async () => {
   const { handle } = setup()
   handle(fragment(0, 71))
-  expect(mock.native).not.toHaveBeenCalled()
+  expect(mock.scan).not.toHaveBeenCalled()
   handle(fragment(71, 1))
   await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledOnce())
   expect(mock.scan.mock.calls).toEqual([[0, 23]])

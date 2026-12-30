@@ -195,6 +195,14 @@ export const probeReady = (s: Window, g: Group) => ready(s, g) || (
   !ambiguous(s) && !g.samples[0]!.open && g.samples[0]!.n === g.first && s.next - g.first >= 2 * LEAD
 )
 
+/** A short native format check can try real packets across an AVC IDR.
+ * It cannot flush, decide against native decoding or advance the scan. */
+export const prefixReady = (s: Window, g: Group) => {
+  const pending = pendingAvc(s)
+  return pending > 0 && (s.fromStart || s.steps.length === 1) && !g.samples[0]!.open &&
+    g.samples[0]!.n === g.first && s.next - g.first + pending >= 32
+}
+
 const groupAt = (s: Window, n: number) => {
   const { groups } = s
   let lo = 1, hi = groups.length - 1
@@ -224,9 +232,10 @@ export const scanEnd = (s: Window, g: Group) => {
 }
 
 /** The groups covering a requested interval, including open-group dependencies.
- * Also supply lookahead for WebCodecs or a rolling reader.
+ * Also supply lookahead for WebCodecs or a rolling reader. Only a
+ * prefix probe accepts a partial lead. Its packets keep their timestamps.
  * Returned buffers remain valid while the input window advances. */
-export const feedOf = (s: Window, first: number, last: number, rolling = false) => {
+export const feedOf = (s: Window, first: number, last: number, rolling: boolean | 'prefix' = false) => {
   let start = groupAt(s, first)
   if (start < 0 || first > last) return
   const stop = last <= s.groups[start]!.last ? start : groupAt(s, last)
@@ -245,7 +254,8 @@ export const feedOf = (s: Window, first: number, last: number, rolling = false) 
   // Lookahead has provisional indices in this feed. Do not use them in the next one,
   // even when a decoder carries queued pictures over the boundary.
   const missing = last + LEAD + 1 - s.next
-  if (missing > 0 && !s.planes && missing <= pendingAvc(s)) {
+  const pending = missing > 0 && !s.planes ? pendingAvc(s) : 0
+  if (pending && (missing <= pending || rolling === 'prefix')) {
     for (const packet of s.pending.slice(0, missing)) samples.push({ ...packet, n: base + samples.length })
   } else if (missing > 0 && s.complete && !s.planes && s.track.config.codec.startsWith('avc1.')) {
     // Only at the true end, repeat a closed key instead. A stale picture released on flush

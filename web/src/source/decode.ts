@@ -165,6 +165,7 @@ export type Borrower = { loan: number }
  * Retain its bytes only by replacing them with an exclusive buffer of the same size, or with an empty one for a buffer
  * that `decoder` had on loan. A verified second read belongs to the reader and is valid only during the callback. */
 export type WritableFrame = { data: Uint8Array<ArrayBuffer>, decoder?: Borrower, verified?: Uint8Array<ArrayBuffer> }
+type Probe = Pick<ReadOptions, 'gate' | 'simd'> & { prefix?: boolean }
 type Pending = WritableFrame & { borrowed: boolean, frame: VideoFrame, row: Row, n: number, kind: Kind }
 
 /** How many units past the last wanted frame's own the decoder is fed before it is flushed for the frames it holds: the
@@ -317,13 +318,21 @@ const makeReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i42
   }
   const ok = () => !signal.aborted && !errors.length && decoder.state === 'configured'
 
+  // The last decode can post an output after its dequeue. Give it
+  // one more task without flushing a partial stream.
+  const lateOutput = async () => {
+    while (ok() && !queue.length && decoder.decodeQueueSize > 0) await wait()
+    if (ok() && !queue.length) await untilClosed(new Promise<void>(resolve => setTimeout(resolve, 0)))
+  }
+
   /** One pass of the decoder over frames `want` (ascending): from the key frame before the first, or carried on when
    * none of them is taken yet and the feed stands at or past that key (`force`: always from the key, on a new decoder).
    * Frames out that are not wanted are read too (`readAll`) or closed. Each wanted frame is read
    * whole and proven; `accept` takes those that pass, `reject` the rest. */
-  const decodePass = async (want: number[], force: boolean, readAll: boolean, accept: (p: Pending) => Promise<void>, reject: (n: number, final?: boolean) => void, t: Stages) => {
+  const decodePass = async (want: number[], force: boolean, readAll: boolean, accept: (p: Pending) => Promise<void>, reject: (n: number, final?: boolean) => void, t: Stages, prefix = false) => {
     const wanted = new Set(want)
     const key = keyBefore(want[0]!)
+    signal.throwIfAborted()
     if (force || fresh || want[0]! <= handled || next < key) {
       reset()
       // a new decoder's first picture is never one asked for: the hardware H.264 decoder gives it as garbage to its first
@@ -477,12 +486,21 @@ const makeReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i42
         while (queue.length) await takeOne()
         fresh = true
       }
-      if (wanted.size && ok()) await flushAll()
+      if (wanted.size && ok()) {
+        if (prefix) {
+          // The warm-up picture can arrive alone before the real key.
+          while (ok() && wanted.size) {
+            await lateOutput()
+            if (!queue.length) break
+            await takeOne()
+          }
+        } else await flushAll()
+      }
       // the frame held proven against the next frame out, or the end of a flush
       if (held) {
         const stop = Math.min(feed.units.length, next + LEAD)
         while (!queue.length && next < stop && ok() && !fresh) await step()
-        if (!queue.length && ok() && !fresh) await flushAll()
+        if (!queue.length && ok() && !fresh) await (prefix ? lateOutput() : flushAll())
         await settle(queue.length > 0 || (fresh && ok()))
       }
     } finally {
@@ -502,12 +520,12 @@ const makeReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i42
 
   // The format probe gets one attempt with ordinary destinations. Only
   // after it passes can the live scan use its own gate and SIMD slots.
-  const probe = async (first: number, live?: Pick<ReadOptions, 'gate' | 'simd'>) => {
+  const probe = async (first: number, live?: Probe) => {
     signal.throwIfAborted()
     if (used || probed) throw new Error('Cannot probe an active decoder.')
-    await decodePass([first], false, false, async (p) => { probed = p }, () => {}, stages())
+    await decodePass([first], false, false, async (p) => { probed = p }, () => {}, stages(), live?.prefix)
     signal.throwIfAborted()
-    if (!probed) return false
+    if (!probed || live?.prefix && (!ok() || !queue.length || times?.get(queue[0]!.timestamp) !== first + 1)) return false
     if (live) {
       options = { ...options, gate: live.gate }
       if (live.simd) {
@@ -529,6 +547,10 @@ const makeReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i42
       signal.throwIfAborted()
       probed = undefined
       await untilClosed(take(first, p.data, p.row, p.kind, p))
+      signal.throwIfAborted()
+      // The decoder can fail between a successful probe and its first
+      // scan. Keep the checked key and start the suffix on a fresh reader.
+      if (!ok()) fresh = true
       first++
       spare.push(p.data)
     }
@@ -553,6 +575,7 @@ const makeReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i42
   }
 
   const close = () => {
+    if (signal.aborted) return
     probed = undefined
     abort()
     poke()
@@ -580,9 +603,10 @@ export type FrameReader = Omit<ReturnType<typeof frameReader>, 'slide'> & {
 
 /** Try the native 8 bit path before reserving the renderer. Decoder support alone does not establish
  * the colour range, format, visible size or layout of its frames. Leave the original feed usable on failure.
- * A live scan can take ownership of the verified first picture and its decoder. */
+ * A live scan can take ownership of the verified first picture and its decoder.
+ * A prefix must verify the key with its successor without flushing. */
 export const nativeFeed = async (feed: Feed, first: number, signal?: AbortSignal,
-  live?: Pick<ReadOptions, 'gate' | 'simd'> & { keep: (reader: FrameReader) => void }): Promise<Feed | undefined> => {
+  live?: Probe & { keep: (reader: FrameReader) => void }): Promise<Feed | undefined> => {
   signal?.throwIfAborted()
   if (!feed.config.codec?.startsWith('avc1.') || !feed.config.codedWidth || !feed.config.codedHeight) return
   const config: VideoDecoderConfig = feed.config.hardwareAcceleration === 'prefer-software' ? feed.config
@@ -599,6 +623,7 @@ export const nativeFeed = async (feed: Feed, first: number, signal?: AbortSignal
     reader = raw
     signal?.addEventListener('abort', close, { once: true })
     const shared = first === 0 && feed.stamps && config === feed.config ? live : undefined
+    if (live?.prefix && !shared) return
     const passed = await raw.probe(first, shared)
     signal?.throwIfAborted()
     if (!passed) return

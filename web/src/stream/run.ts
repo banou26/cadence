@@ -27,7 +27,7 @@ import { coreOf, heldAtJoint, jointOf, pendingAt, tailOf, type Piece } from './p
 import { displayChoice, independentLimit, playbackShot, selectionOf } from './selection.ts'
 import { surfaceGrid, swatchOf } from './swatches.ts'
 import { UnverifiedPictures } from './unverified.ts'
-import { append, appendEnd, bufferedEnd, connectDisplay, displayLead, feedOf, frameOffset, intervalOf, probeReady, rateNow, ready, scanEnd, timeAt, windowOf } from './window.ts'
+import { append, appendEnd, bufferedEnd, connectDisplay, displayLead, feedOf, frameOffset, intervalOf, prefixReady, probeReady, rateNow, ready, scanEnd, timeAt, windowOf } from './window.ts'
 
 type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = {
@@ -234,7 +234,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let display: Gpu | undefined
   let sampleAt = 0, samples = 0
   let ahead: ReturnType<typeof decodeAhead> | undefined
-  let opening: { group: Group, controller: AbortController } | undefined
+  let triedAt = -1
+  let opening: { group: Group, controller: AbortController, prefix: boolean } | undefined
   let probed: { group: Group, reader: FrameReader } | undefined
   const dropProbe = () => {
     opening?.controller.abort()
@@ -876,25 +877,27 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         }
         return
       }
-      if (canTryNative && !preferred && !probeReady(s, initial)) return
+      const prefix = canTryNative && !preferred && !probeReady(s, initial)
+      if (prefix && (large || triedAt === initial.first || !prefixReady(s, initial))) return
       // An interrupted probe says nothing about support. The next foreground
       // pass tries again on the group that is still in the window.
       const checkNative = async () => {
-        const { feed, base } = feedOf(s, initial.first, initial.last, !large)!
+        if (prefix) triedAt = initial.first
+        const { feed, base } = feedOf(s, initial.first, initial.last, prefix ? 'prefix' : !large)!
         const controller = new AbortController()
         const { signal } = controller
-        opening = { group: initial, controller }
+        opening = { group: initial, controller, prefix }
         try {
           const checked = await nativeFeed(feed, initial.first - base, signal, large ? undefined : {
-            simd: !!decoderUrl, gate: yieldToDisplay,
+            prefix, simd: !!decoderUrl, gate: yieldToDisplay,
             keep: (reader) => {
               if (signal.aborted || closed || hidden || clock.ended || !s.groups.includes(initial)) reader.close()
               else probed = { group: initial, reader }
             },
           })
-          if (!signal.aborted) return !!checked
+          if (!signal.aborted && (checked || !prefix)) return !!checked
         } catch (error) {
-          if (!signal.aborted) throw error
+          if (!signal.aborted && !prefix) throw error
         } finally { opening = undefined }
       }
       let portable: Portable | undefined
@@ -1091,7 +1094,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           if (message.type === 'fragment') post({ type: 'received', bytes: message.data.byteLength })
         }
         const group = opening?.group ?? probed?.group
-        if (group && !stream.groups.includes(group)) dropProbe()
+        // A stalled prefix cannot hold up a full read or choose the fallback.
+        if (group && (!stream.groups.includes(group) || opening?.prefix && probeReady(stream, group))) dropProbe()
         if (starting && stream.fromStart && stream.origin !== undefined) post({ type: 'origin', time: stream.origin })
         if (plans.length && plans[0]!.first < firstReadable(stream)) render()
         analyse()

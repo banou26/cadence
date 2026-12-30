@@ -332,7 +332,76 @@ describe('the native planes of an 8 bit frame', () => {
     }
   })
 
-  it.for(['read', 'mismatch', 'hold', 'abort'])('can hand off the native probe and the queued pictures with stable timestamps (%s)', async (action) => {
+  it.for(['empty', 'key', 'wrong successor', 'changed', 'error', 'verified', 'late key', 'late successor', 'cancel late', 'warm first'])('never flushes a short native probe (%s)', async (what) => {
+    world = fresh()
+    const units = Array.from({ length: 32 }, (_, n) => ({ n, key: !n }))
+    const stream: Feed = {
+      ...avc, config: { ...avc.config, codedWidth: 6, codedHeight: 4, hardwareAcceleration: 'prefer-software' },
+      units, stamps: units.map(u => u.n * 1000),
+    }
+    const flush = vi.fn(async () => {})
+    const abort = new AbortController()
+    let submitted = 0, reads = 0, reader: FrameReader | undefined
+    vi.stubGlobal('VideoDecoder', Object.assign(function (init: Init) {
+      world.made++
+      const send = (n: number, stamp = 1000 * n) => init.output(Object.assign(frameOf(stamp, n), {
+        format: 'I420', colorSpace: { matrix: 'bt709', fullRange: false },
+        visibleRect: { width: 6, height: 4 }, displayWidth: 6, displayHeight: 4,
+        copyTo: async (bytes: Uint8Array, { layout }: VideoFrameCopyToOptions) => {
+          reads++
+          if (reads === 2 && what === 'error') init.error(new Error('decode failed'))
+          bytes.fill(what === 'changed' ? reads : n)
+          return layout
+        },
+      }))
+      return {
+        state: 'configured', decodeQueueSize: 0, addEventListener() {}, configure() {}, flush,
+        decode({ timestamp }: { timestamp: number }) {
+          if (timestamp < 0 || ++submitted < 32 || what === 'empty') return
+          if (what === 'warm first') {
+            setTimeout(() => { send(0, -1); setTimeout(() => { send(0); send(1) }, 0) }, 0)
+            return
+          }
+          if (what === 'late key') { setTimeout(() => { send(0); send(1) }, 0); return }
+          send(0)
+          if (what === 'cancel late') { setTimeout(() => { abort.abort(); send(1) }, 0); return }
+          if (what === 'late successor') { setTimeout(() => send(1), 0); return }
+          if (what !== 'key') send(what === 'wrong successor' ? 2 : 1)
+        },
+        close() { world.closed++ },
+      }
+    }, { isConfigSupported: async () => ({ supported: true }) }))
+    try {
+      const opening = nativeFeed(stream, 0, abort.signal, { prefix: true, keep: r => { reader = r } })
+      const success = what === 'verified' || what === 'warm first' || what === 'late key' || what === 'late successor'
+      if (what === 'cancel late') await expect(opening).rejects.toMatchObject({ name: 'AbortError' })
+      else expect(!!await opening).toBe(success)
+      expect(!!reader).toBe(success)
+      expect(submitted).toBe(32)
+      expect(flush).not.toHaveBeenCalled()
+      if (reader) expect(reads).toBe(what === 'warm first' ? 3 : 2)
+    } finally {
+      reader?.close()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.for(['no timestamps', 'other configuration', 'nonzero start'])('requires a reusable short native probe (%s)', async (why) => {
+    const stream: Feed = {
+      ...avc, config: { ...avc.config, hardwareAcceleration: why === 'other configuration' ? 'prefer-hardware' : 'prefer-software' },
+      stamps: why === 'no timestamps' ? undefined : feed.units.map(u => u.n),
+    }
+    world = fresh({ planes: {} })
+    const keep = vi.fn()
+    vi.stubGlobal('VideoDecoder', Object.assign(FakeDecoder, { isConfigSupported: async () => ({ supported: true }) }))
+    try {
+      expect(await nativeFeed(stream, why === 'nonzero start' ? 1 : 0, undefined, { prefix: true, keep })).toBeUndefined()
+      expect(keep).not.toHaveBeenCalled()
+      expect(world.frames).toBe(0)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it.for(['read', 'mismatch', 'hold', 'abort', 'prefix'])('can hand off the native probe and the queued pictures with stable timestamps (%s)', async (action) => {
     const packets: number[] = []
     const stream: Feed = {
       ...feed, config: { ...avc.config, codedWidth: 6, codedHeight: 4, hardwareAcceleration: 'prefer-software' },
@@ -347,7 +416,7 @@ describe('the native planes of an 8 bit frame', () => {
     let held = action === 'hold' || action === 'abort'
     try {
       const got = await nativeFeed(stream, 0, undefined, {
-        simd: true, gate: () => held ? waiting.promise : undefined, keep: (r) => { reader = r },
+        prefix: action === 'prefix', simd: true, gate: () => held ? waiting.promise : undefined, keep: (r) => { reader = r },
       })
       expect(got?.config).toBe(stream.config)
       expect(copies).toEqual([36, 36, 36])
@@ -1205,6 +1274,85 @@ describe('a persistent reader over a growing window', () => {
     if (count >= 4) [list[1], list[2], list[3]] = [list[3]!, list[1]!, list[2]!]
     return list
   }
+
+  it('never replaces a probe decoder closed during the key callback', async () => {
+    world = fresh({ live: true, planes: { width: 6, height: 4 } })
+    const s = windowOf({ ...track, config: { ...track.config, codedWidth: 6, codedHeight: 4, hardwareAcceleration: 'prefer-software' } }, 0)
+    append(s, [...group(0, 24), ...group(24, 8)])
+    let reader: FrameReader | undefined
+    vi.stubGlobal('VideoDecoder', Object.assign(FakeDecoder, { isConfigSupported: async () => ({ supported: true }) }))
+    try {
+      await nativeFeed(feedOf(s, 0, 23, 'prefix')!.feed, 0, undefined, { prefix: true, keep: r => { reader = r } })
+      const read = reader!.range(0, 1, async () => {})
+      queueMicrotask(() => reader!.close())
+      await expect(read).rejects.toMatchObject({ name: 'AbortError' })
+      expect(world.made).toBe(1)
+    } finally {
+      reader?.close()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('preserves an ordinary reader’s single attempt after a decoder error between ranges', async () => {
+    world = fresh({ planes: { width: 6, height: 4 } })
+    let stop: () => void
+    vi.stubGlobal('VideoDecoder', function (init: Init) {
+      const d = FakeDecoder.call(undefined, init)
+      stop = () => { d.close(); init.error(new Error('lost between ranges')) }
+      return d
+    })
+    const reader = frameReader({ ...feed, config: { ...track.config, codedWidth: 6, codedHeight: 4 } }, { tries: 1 }, 'i420')
+    try {
+      expect((await reader.range(0, 2, async () => {})).verdict).toBe('frames')
+      stop!()
+      const read = await reader.range(3, 4, async () => {})
+      expect(read).toMatchObject({ verdict: 'refused', failed: [3, 4], passes: 1 })
+      expect(world.made).toBe(1)
+    } finally {
+      reader.close()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.for([false, true])('reindexes the short native reader before delivering reordered pictures, late decoder failure %s', async failed => {
+    world = fresh({ live: true, planes: { width: 6, height: 4 } })
+    const s = windowOf({ ...track, config: { ...track.config, codedWidth: 6, codedHeight: 4, hardwareAcceleration: 'prefer-software' } }, 0)
+    append(s, [...group(0, 4), ...group(4, 28)])
+    const packets: number[] = []
+    const record = (feed: Feed) => ({ ...feed, data: (i: number) => { packets.push(i); return feed.data(i) } })
+    const short = record(feedOf(s, 0, 3, 'prefix')!.feed)
+    let reader: FrameReader | undefined
+    let stop: () => void
+    vi.stubGlobal('VideoDecoder', Object.assign(function (init: Init) {
+      const d = FakeDecoder.call(undefined, init)
+      stop = () => { d.close(); init.error(new Error('lost before handoff')) }
+      return d
+    }, { isConfigSupported: async () => ({ supported: true }) }))
+    try {
+      expect(await nativeFeed(short, 0, undefined, { prefix: true, keep: r => { reader = r } })).toBeDefined()
+      expect(packets.length).toBeGreaterThan(5)
+      if (failed) stop!()
+      append(s, [...group(32, 24), ...group(56, 8)])
+      const full = record(feedOf(s, 0, 3, true)!.feed)
+      expect(short.units[5]!.n).toBe(5)
+      expect(full.units[5]!.n).toBe(7)
+      reader!.slide!(full, 0)
+      const seen: number[] = []
+      const read = await reader!.range(0, 15, async (n, bytes) => {
+        expect(n).toBe(seen.length)
+        seen.push(bytes[0]!)
+      })
+      expect(read.verdict).toBe('frames')
+      expect(read.passes).toBe(1)
+      expect(read.rejected).toEqual([])
+      expect(seen).toEqual(Array.from({ length: 16 }, (_, n) => content(n)))
+      if (!failed) expect(packets).toEqual(packets.map((_, i) => i))
+      expect(world.made).toBe(failed ? 2 : 1)
+    } finally {
+      reader?.close()
+      vi.unstubAllGlobals()
+    }
+  })
 
   it('keeps checked pictures across B frames in borrowed lookahead, short groups and the final key', async () => {
     world = fresh({ planes: {}, live: true, flushStale: true })

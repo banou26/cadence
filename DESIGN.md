@@ -1119,7 +1119,18 @@ omits the decoder URL keeps the native path at every size.
 The first native format check can start on a closed AVC key with 96
 committed packets from that key and no uncertainty about 24 fps after
 a seek. These packets cover both 48-packet limits of the first read.
-Keep the normal lookahead requirement for scanning the group itself.
+Through 1080p, allow one earlier attempt per closed group from the
+start or with a single clock after a seek. It needs 32 real packets,
+including any borrowed from the next verified AVC IDR. A partial
+feed cannot flush. Require both reads of the key and its actual
+successor in the queue. The last submission can release a picture
+on the task after dequeue. If the decoder fails between the probe
+and the scan, reopen it before counting any retries of the suffix.
+On rejection, interruption or error, close the short reader and
+try a fresh one at normal readiness. Stop a pending
+attempt when that point arrives. Only the ordinary attempt may start
+fallback or report a failure. Keep the normal lookahead requirement
+for scanning the group itself.
 
 Through 1080p the first scan may take the verified probe picture and
 continue with the same decoder. The group, configuration and timestamps

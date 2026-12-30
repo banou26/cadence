@@ -17327,3 +17327,33 @@ timestamps agreed. The 12 paired uninstrumented runs took 155.856 s
 and 154.326 s respectively. The trial won seven pairs but the sign
 depended on which ran first. The laptop was heavily loaded, so use
 the allocation and GPU evidence independently of that timing.
+
+## Checking the AVC decoder while remuxing, 31 December 2026
+
+A decoder that holds pictures until flush cannot establish a short
+probe. At the last real packet allow an output after dequeue. Keep
+the verified picture and queued successor only when their actual
+timestamps agree. If normal input arrives first, abandon that
+attempt. An unsuccessful early reader cannot choose the fallback.
+
+In one controlled sequence the first two complete fragments held
+24 packets each. With libav-wasm 3fd742f in both JSPI and Asyncify
+a short probe could start there. Alpha.31 (ebfd3152) waited for the
+third fragment. With a 72-picture interval the fragments held 25,
+24, 23, 25 and 24 packets. The fourth had enough for the new probe
+and the fifth for both scans. The extra packets keep provisional
+indices until a following IDR commits their presentation order.
+The remuxer can mark a recovery point as a key. A key flag or
+fragment length by itself cannot supply that evidence.
+
+Compare the previous release with the test worker built on 67f956c0
+in Chromium 159 on Apple M6. A generated 960 by 544 pan ended
+at picture 48. Each worker saw the same libav-wasm fragments on
+a visible pause. In 48 alternating pairs both workers approved the
+same 119 outputs without a hold. With a 170 ms pause before the
+last required append, the first decision from that append took a
+paired median 64 ms less with groups of 24 and 31 ms less with
+groups of 72. With 35 ms the reductions were 18 and 22 ms. With
+all input at once results were mixed, 10 ms less and 16 ms more.
+These measurements include verifying and accepting a complete
+shot. The video clock, playback and network are outside the trial.

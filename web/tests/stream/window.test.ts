@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import { outputsIn } from '../../src/record/index.ts'
 import { checkedAt, stepAt } from '../../src/record/timeline.ts'
 import { playbackShot, type PlaybackShot } from '../../src/stream/selection.ts'
-import { append, appendEnd, bufferedEnd, connectDisplay, displayInterval, feedOf, frameOffset, intervalOf, MAX_BYTES, ready, scanEnd, timeAt, windowOf } from '../../src/stream/window.ts'
+import { append, appendEnd, bufferedEnd, connectDisplay, displayInterval, feedOf, frameOffset, intervalOf, MAX_BYTES, prefixReady, ready, scanEnd, timeAt, windowOf } from '../../src/stream/window.ts'
 
 const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028' }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
 const sample = (i: number, key = false) => ({ time: Math.round(i * 1001 / 24) / 1000, key, data: Uint8Array.of(i) })
@@ -355,6 +355,42 @@ describe('the rolling stream', () => {
     append(s, [sample(78, true)])
     expect(ready(s, s.groups[1]!)).toBe(true)
     expect(feedOf(s, 24, 77)!.base).toBe(0)
+  })
+
+  it('loans a partial AVC lead only to a prefix probe and keeps reordered packet times', async () => {
+    const s = windowOf(track, 0)
+    const next = [sample(24, true), sample(27), sample(25), sample(26)]
+    append(s, [...group(0, 24), ...next, sample(28), sample(29), sample(30)])
+    const first = s.groups[0]!
+    expect(prefixReady(s, first)).toBe(false)
+    append(s, [sample(31)])
+    expect(prefixReady(s, first)).toBe(true)
+    expect(ready(s, first)).toBe(false)
+    expect(feedOf(s, 0, 23, true)!.feed.units).toHaveLength(24)
+    const short = feedOf(s, 0, 23, 'prefix')!.feed
+    expect(short.units).toHaveLength(32)
+    expect(timeAt(s, 24)).toBeUndefined()
+    expect(s.next).toBe(24)
+    append(s, [...group(32, 16).map(p => ({ ...p, key: false })), ...group(48, 24)])
+    const full = feedOf(s, 0, 23, true)!.feed
+    expect(ready(s, first)).toBe(true)
+    expect(short.units[25]!.n).toBe(25)
+    expect(full.units[25]!.n).toBe(27)
+    expect(await short.data(25)).toBe(next[1]!.data)
+    expect(short.stamps).toEqual(full.stamps!.slice(0, 32))
+  })
+
+  it('waits for a single clock after a seek before a prefix probe', () => {
+    const s = windowOf(track, 100, 0)
+    const data = [...group(0, 24), ...group(24, 12), sample(36, true)].map((p, i) => ({ ...p, time: 100 + i / 24 }))
+    append(s, data.slice(0, 32))
+    const first = s.groups[0]!
+    expect(s.steps.length).toBeGreaterThan(1)
+    expect(prefixReady(s, first)).toBe(false)
+    append(s, data.slice(32))
+    expect(s.steps).toEqual([1 / 24])
+    expect(prefixReady(s, first)).toBe(true)
+    expect(s.offset).toBeUndefined()
   })
 
   it('keeps lookahead out of the choice of drawing cadence after a seek', () => {

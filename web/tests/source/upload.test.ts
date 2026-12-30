@@ -4,17 +4,70 @@ import { cutsOn } from '../../src/analyse/cuts-gpu.ts'
 import * as completion from '../../src/completion.ts'
 import { engine } from '../../src/render/index.ts'
 import { units16 } from '../../src/source/host.ts'
-import { readerLife } from '../../src/source/decode.ts'
+import { planeCheck, readerLife } from '../../src/source/decode.ts'
 import { frameSource } from '../../src/source/index.ts'
 import { planeInput } from '../../src/source/upload.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
-import { cellsOn, i420On } from '../../src/source/i420.ts'
+import { cellsOn, cutInput, i420On } from '../../src/source/i420.ts'
 import { i420Layout, REFERENCE } from '../../src/source/size.ts'
 import { recorder } from '../render/recorder.ts'
 
 afterEach(() => vi.restoreAllMocks())
 
 const BULK = 4 * 1024 * 1024
+
+it.for([true, false])('borrows only the verified scan window for bulk writes, fast=%s', async (fast) => {
+  const { g, made, stale } = recorder()
+  const { device } = g
+  const { bytes } = i420Layout(REFERENCE)
+  const check = planeCheck(bytes, true)!
+  const data = new Uint8Array(bytes)
+  const start = check.second.byteOffset
+  const input = await cutInput(g, 8, REFERENCE)
+  const luma = device.createBuffer({ size: 1920 * 1080 * 2, usage: GPUBufferUsage.STORAGE })
+  const small = device.createBuffer({ size: 194400 * 4, usage: GPUBufferUsage.STORAGE })
+  const slot = device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM })
+  let now = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  const writes: ArrayBufferLike[] = []
+  vi.spyOn(device.queue, 'writeBuffer').mockImplementation((target, at, src, offset = 0, count) => {
+    const buffer = ArrayBuffer.isView(src) ? src.buffer : src
+    const size = count ?? src.byteLength
+    expect(at + size).toBeLessThanOrEqual(target.size)
+    if (buffer === check.second.buffer) {
+      expect(offset).toBe(0)
+      expect(size).toBe(BULK)
+    }
+    writes.push(buffer)
+    now += size === BULK && fast ? 0.125 : 1
+  })
+  const bindings = vi.spyOn(device, 'createBindGroup')
+  try {
+    expect(start).toBe(1024 * 1024)
+    for (let i = 0; i < 11; i++) {
+      data.fill(i)
+      check.second.set(data)
+      expect(check.matches(data)).toBe(true)
+      const second = i === 9 ? new Uint8Array(check.second.buffer, start + 1, bytes) : check.second
+      const writer = input.prepare(data, luma, second)
+      const encoder = device.createCommandEncoder()
+      const pass = encoder.beginComputePass()
+      writer(pass, small, slot)
+      pass.end()
+      device.queue.submit([encoder.finish()])
+      const resource = [...bindings.mock.calls.at(-1)![0].entries][0]!.resource as GPUBufferBinding
+      const borrowed = i >= 3 && i <= (fast ? 8 : 6)
+      expect(writes.at(-1) === check.second.buffer).toBe(borrowed)
+      expect(resource.offset ?? 0).toBe(borrowed ? start : 0)
+      expect(resource.size).toBe(borrowed ? bytes : undefined)
+    }
+  } finally {
+    input.destroy()
+    for (const b of [luma, small, slot]) b.destroy()
+  }
+  expect(stale).toEqual([])
+  expect(made.every(b => b.destroyed)).toBe(true)
+})
 
 it('charges the current bulk write to the input allowance even when a trial changes the next write', () => {
   const { g, made } = recorder()

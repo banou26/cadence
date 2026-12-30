@@ -698,6 +698,48 @@ const onCard = () => {
 }
 
 describe('one decoder and upload buffer across analysis passes', () => {
+  it('times ordinary padding again after a verified bulk upload falls back during a retry', async () => {
+    const bulk = 4 * 1024 * 1024
+    let verified: ArrayBufferLike | undefined
+    world = fresh({ planes: { copied: (data) => {
+      if (data.buffer.byteLength !== bulk) return
+      verified = data.buffer
+      if (data[0] === content(8)) throw new Error('Private copy refused')
+    } } })
+    const card = onCard()
+    const uploads: string[] = []
+    let now = 0
+    const time = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    card.gpu.device.queue.writeBuffer = (_target, _at, source) => {
+      const buffer = ArrayBuffer.isView(source) ? source.buffer : source
+      const borrowed = buffer === verified
+      uploads.push(borrowed ? 'verified' : source.byteLength === bulk ? 'padded' : 'direct')
+      now += borrowed ? 0.125 : 1
+    }
+    const kept: Uint8Array[] = []
+    const src = await frameSource(card.gpu, feed, {
+      native: true, ordered: true, simd: true,
+      into: (_, bytes, _row, _kind, slot) => {
+        expect(bytes.buffer.byteLength).toBe(I420_BYTES)
+        kept.push(bytes)
+        slot!.data = new Uint8Array(I420_BYTES)
+      },
+      onCut: () => {},
+    })
+    try {
+      for (const first of [0, 6, 12]) {
+        const got = await src.range(first, Math.min(first + 5, 13))
+        for (const frame of got.luma) frame.destroy()
+        expect(got.verdict).toBe('frames')
+        if (first === 6) expect(got.rejected).toContain(8)
+      }
+      expect(kept.map(v => v.at(-1))).toEqual(Array.from({ length: 14 }, (_, i) => content(i)))
+      expect(uploads).toEqual([...Array(3).fill('direct'), ...Array(5).fill('verified'),
+        ...Array(4).fill('padded'), 'direct', 'direct'])
+    } finally { time.mockRestore(); src.close() }
+    expect(card.live.size).toBe(0)
+  })
+
   it('never advances a sequential consumer past a picture that fails every retry', async () => {
     world = fresh({ late: new Set([2]) })
     const reader = frameReader(feed, { ordered: true, tries: 2 })

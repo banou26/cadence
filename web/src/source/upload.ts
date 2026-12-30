@@ -22,8 +22,9 @@ export const planeInput = (device: GPUDevice, bytes: number, unscaledScan: boole
   }
   let checks = eligible ? SAMPLES : 0
   let fastest = Infinity, trials = 0, elapsed = 0
+  let bulk = false
   let padded: Uint8Array<ArrayBuffer> | undefined
-  const write = (data: Uint8Array, target = buffer) => {
+  const write = (data: Uint8Array, target = buffer, verified?: Uint8Array<ArrayBuffer>) => {
     if (data.byteLength !== bytes) throw new Error('incomplete I420 frame')
     if (checks) {
       const start = performance.now()
@@ -31,25 +32,38 @@ export const planeInput = (device: GPUDevice, bytes: number, unscaledScan: boole
       fastest = Math.min(fastest, performance.now() - start)
       checks--
       if (fastest < 0.2) checks = 0
-      else if (!checks) padded = new Uint8Array(BULK)
+      else if (!checks) bulk = true
       return
     }
-    if (!padded) return direct(data, target)
-    // Exclude the first fill, which also touches each page of the allocation.
+    if (!bulk) { direct(data, target); return }
+    // For a native 1080p scan the SIMD check already owns exactly 4 MiB.
+    // Bind only the second picture, after the comparison's scratch space.
+    const borrow = !padded && verified && verified.byteLength === bytes && verified.buffer.byteLength === BULK &&
+      verified.byteOffset % 256 === 0 && bytes === full
+    // A refused private read switches the decoder to ordinary storage.
+    // Measure copying separately, excluding the first fill of the new array.
+    if (!borrow && !padded) {
+      padded = new Uint8Array(BULK)
+      trials = elapsed = 0
+    }
     const measuring = trials > 0 && trials <= SAMPLES
     const start = measuring ? performance.now() : 0
-    padded.set(data)
-    queue.writeBuffer(target, 0, padded)
+    if (borrow) queue.writeBuffer(target, 0, verified.buffer)
+    else {
+      padded!.set(data)
+      queue.writeBuffer(target, 0, padded!)
+    }
     if (measuring) {
       elapsed += performance.now() - start
-      if (trials === SAMPLES && elapsed * 2 >= SAMPLES * fastest) padded = undefined
+      if (trials === SAMPLES && elapsed * 2 >= SAMPLES * fastest) { bulk = false; padded = undefined }
     }
     trials++
+    if (borrow) return { buffer: target, offset: verified.byteOffset, size: bytes }
   }
   // Charge the actual write, including any bulk padding. A timing trial
   // can change the size of the next write, never the one in progress.
   const keep = (data: Uint8Array, available: number) => {
-    const size = padded ? BULK : Math.max(16, Math.ceil(bytes / 4) * 4)
+    const size = bulk ? BULK : Math.max(16, Math.ceil(bytes / 4) * 4)
     if (!(available >= size) || data.byteLength !== bytes) return
     const own = storage(device, size)
     try {

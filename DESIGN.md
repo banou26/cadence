@@ -1187,9 +1187,14 @@ the upload is queued. Use the exact samples and zero-fill the last partial
 word. For unscaled analysis batches between 2 MiB inclusive and 4 MiB
 exclusive (currently 8-bit 1080p), reserve a 4 MiB input buffer for the
 queue's bulk transfer path. Time the first three ordinary writes on the
-worker. If each takes at least 0.2 ms, try one reusable 4 MiB array with a
-zero suffix. After one warm-up, keep it only if the mean time to copy and
-queue three padded writes is less than half the fastest ordinary write.
+worker. If each takes at least 0.2 ms, try a bulk write. An 8-bit
+1080p native scan can upload the private 4 MiB verification buffer
+during the callback after both reads match. Bind only the second
+picture after the scratch block. Keep the transferable first read for
+the scan window. Otherwise copy into a reusable array with a zero suffix.
+If a private read fails, measure the ordinary copies afresh.
+After one warm-up, keep bulk writes only if the mean time to prepare
+and queue three is less than half the fastest ordinary write.
 Display and resized inputs always use ordinary writes. Neither path may
 read past the final chroma sample. Only the transfer size changes. Never
 charge padding to a decoded picture or interpret it as a sample.

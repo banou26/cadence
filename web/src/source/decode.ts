@@ -163,8 +163,8 @@ export const sameKind = (a: Kind, b: Kind) =>
 export type Borrower = { loan: number }
 /** When supplied to a frame consumer, the reader will reuse this slot after the callback.
  * Retain its bytes only by replacing them with an exclusive buffer of the same size, or with an empty one for a buffer
- * that `decoder` had on loan. */
-export type WritableFrame = { data: Uint8Array<ArrayBuffer>, decoder?: Borrower }
+ * that `decoder` had on loan. A verified second read belongs to the reader and is valid only during the callback. */
+export type WritableFrame = { data: Uint8Array<ArrayBuffer>, decoder?: Borrower, verified?: Uint8Array<ArrayBuffer> }
 type Pending = WritableFrame & { borrowed: boolean, frame: VideoFrame, row: Row, n: number, kind: Kind }
 
 /** How many units past the last wanted frame's own the decoder is fed before it is flushed for the frames it holds: the
@@ -339,7 +339,7 @@ const makeReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i42
       held = undefined
       // The live cut detector cannot accept the following frame before a retry fills
       // the gap. Retry the rest of this small batch without buffering extra pictures.
-      let passed = later && (!options.ordered || h.n === want[delivered]), again: Uint8Array | undefined
+      let passed = later && (!options.ordered || h.n === want[delivered]), again: Uint8Array<ArrayBuffer> | undefined
       try {
         if (check === 'again' && passed) {
           const g = options.gate?.()
@@ -365,6 +365,7 @@ const makeReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i42
       if (observed) await untilClosed(observed)
       signal.throwIfAborted()
       if (passed) {
+        if (verifier && !h.borrowed) h.verified = again
         await accept(h)
         delivered++
       } else reject(h.n)

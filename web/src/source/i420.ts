@@ -85,12 +85,12 @@ export type CutWriter = (pass: GPUComputePassEncoder, small: GPUBuffer, slot: GP
  * luma in the cut detector's pass. Submit it before the next upload. */
 export const cutInput = async (g: Gpu, depth: 8 | 10 = 8, size: Size) => {
   const { pipe, input, row, resize, write, destroy } = await inputOn(g.device, depth, size, REFERENCE, 'cuts')
-  const prepare = (data: Uint8Array, luma: GPUBuffer): CutWriter => {
-    write(data)
+  const prepare = (data: Uint8Array, luma: GPUBuffer, verified?: Uint8Array<ArrayBuffer>): CutWriter => {
+    const picture = write(data, undefined, verified) ?? input
     return (pass, small, slot) => {
       resize?.encode(pass)
       pass.setPipeline(pipe)
-      pass.setBindGroup(0, bind(g.device, pipe, [input, small, row, luma, slot]))
+      pass.setBindGroup(0, bind(g.device, pipe, [picture, small, row, luma, slot]))
       pass.dispatchWorkgroups(W / 64, H / 8)
     }
   }

@@ -17013,3 +17013,29 @@ on the next block also changed it. All 2081 pictures from 72 clean
 inputs, 698 of them AVC, matched native FFmpeg 9.0.2. The old and
 new portable decoders agreed on 408 damaged-input trials and 276
 seek ranges.
+
+## Uploading a verified scan buffer, 30 December 2026
+
+A native 1080p I420 scan with SIMD verification already holds a
+4 MiB allocation. The second read starts at byte 1048576. Where a
+bulk write is worthwhile, use this allocation directly and bind
+only the 3110400 bytes of the checked picture. The first read
+remains transferable. If a later read cannot use private storage,
+time ordinary padded uploads again, starting with a warm-up.
+
+Compared with 35954273 in Chrome 158 on Radeon 890M. With bulk
+uploads fixed in both arms, five predecoded 1080p inputs took
+11.8326 and 10.9448 seconds to scan 7536 pictures, 26.56x and
+28.72x realtime. Reusing the second read won 100 of 112 pairs.
+Every verdict matched on every pass. Compared the half precision
+luma of every input on the first pass. This includes verification
+and excludes video decoding, motion search and final checks.
+
+With adaptive uploads on six buffered WebCodecs clips in two
+orders, the scan took 7202.7 and 7026.2 ms, faster in ten pairs.
+The new path avoided 1377 copies into a separate padded array, but
+chose bulk uploads more often and sent 6.33% more bytes during the
+scan. All 3868 output checks matched. The whole worker took 79.273
+and 78.908 seconds, faster in only five of twelve pairs. A longer
+trial reached its time limit and is excluded. The late fallback
+timing correction followed these measurements.

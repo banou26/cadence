@@ -171,7 +171,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
           luma.get(n)?.destroy()
           luma.set(n, frame)
           if (cuts && onCut) {
-            onCut(n, cuts.prepare(bytes, frame), kind)
+            onCut(n, cuts.prepare(bytes, frame, slot?.verified), kind)
             t.luma += performance.now() - start
             return
           }

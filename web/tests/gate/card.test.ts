@@ -1490,6 +1490,41 @@ describe('the card on a made-up device', () => {
     } finally { c.destroy(); e.destroy() }
   })
 
+  it('keeps the zoom and masks inside the frame, and all layers even when no edge needs filling', async () => {
+    const { c, e, calls, words } = await card(32, undefined, fast(), false, false, true, true)
+    const names = new Map([...ids(calls)].map(([name, id]) => [`  setPipeline #${id}`, name]))
+    const input = (x: number, graphic = false) => {
+      const { shot, tau } = pan([0])(5)
+      const curves = shot.tracks.map(curveOf)
+      const scale = x < 0 ? 0.9996 : 0.999
+      shot.tracks[0]!.matrices!.set([scale, 1e-6, x, 0, scale, 0.3, 0, 0, 1], 5 * 9)
+      const zone = graphic ? new Uint32Array(256).fill(1) : undefined
+      const plan = planOf({ ...shot, tau, curves, lead: 0, readingsOnly: true, measureEdge: true, fill: 'own', zone }, 5.2, false, 5)
+      return { plan, shot, tau }
+    }
+    const run = async (item: ReturnType<typeof input>, window: boolean) => {
+      c.forget()
+      report(words, 0, window, false, false)
+      const start = calls.length
+      await expect(c.batch([item])).resolves.toHaveLength(1)
+      return calls.slice(start).flatMap(s => names.get(s) ?? [])
+    }
+    try {
+      const inward = input(0.8), narrow = input(-0.6), graphic = input(0.8, true)
+      expect(inward.plan.rect).toEqual([0, W, 0, H])
+      expect(narrow.plan.projectedSides).toBe(1)
+      const inside = await run(inward, false)
+      expect(inside).toEqual(expect.arrayContaining(['zoom', 'gateMasks']))
+      for (const pass of ['borderA', 'judge', 'gatePatches']) expect(inside).not.toContain(pass)
+      const edge = await run(narrow, true)
+      expect(edge).toEqual(expect.arrayContaining(['zoom', 'borderA', 'gateMasks', 'gatePatches']))
+      expect(edge).not.toContain('judge')
+      expect(await run(graphic, true)).toEqual(expect.arrayContaining(['zoom', 'keep', 'gateMasks', 'gatePatches']))
+      e.put(32, new Uint16Array(32))
+      for (const item of [inward, narrow]) await expect(c.batch([item])).rejects.toThrow('frame 0 is not in the store')
+    } finally { c.destroy(); e.destroy() }
+  })
+
   it('clears a live native mask only for an unchanged, fully visible bracketing drawing', async () => {
     const { c, words, calls } = await card(32, undefined, fast(), false, false, true, true)
     const move = pan([2])

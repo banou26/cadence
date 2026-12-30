@@ -2936,6 +2936,16 @@ ample room inside the 1e-6 visibility tolerance. Keep the actual
 motion and every candidate layer in the history. Apply the usual
 checks for secondary motion, graphics and detail independently.
 
+For an inward zoom, keep the inverse check and the conservative
+inner rectangle. With the actual float32 coefficients, bound the
+absolute terms of q by 0.01 and each displacement numerator by 64.
+On rasters up to 4096 per axis, require more than 0.01 pixels of
+clearance at all four corners. A positive denominator makes each
+side's clearance a ratio of affine forms with its minimum at a
+corner. A completely visible picture needs no border work. Keep
+the actual zoom, frame history, pixel comparisons and all required
+stationary proofs.
+
 The gate validates every source layer even for an output with no border. Such an output
 needs only the lead transform and its header. Preparing a drawing without a graphic
 needs only the first four words. For an exposed edge upload all separable positions
@@ -3006,8 +3016,12 @@ For a gate border, schedule the ring comparison only for sides that
 can request a candidate. A side keeping its own edge cannot request
 one. With the separable side table made from its matrix at upload,
 an exposed pixel's winning coordinate is past an end of the source.
-Bound each coordinate by its two endpoints, keeping both sides on
-a general projection. Every retained side checks the entire ring
+Bound each separable coordinate by its two endpoints. On a live
+projection meeting the zoom bounds, omit just the sides with the
+same 0.01 pixel margin at all corners. Keep uncertain sides and
+all ties. If all possible sides keep their own edges, retain the
+full frame history and the edge guard without requesting a supplier.
+Every retained side checks the entire ring
 in the original groups of 256, in the same candidate order.
 
 At the start of a gate border, clear the refused frame word in the

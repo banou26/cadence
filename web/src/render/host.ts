@@ -87,6 +87,8 @@ export type Plan = {
   sides?: Sides, sideMatrix?: Matrix
   /** where it is not (a zoom): output pixels it surely shows (`innerOf`), which the border's passes need not visit */
   inner?: Rect
+  /** Sides a live projection can expose, before excluding those that keep their own edge. */
+  projectedSides?: number
   /** Layers still required by the gate when no side can request a fill. */
   borderHistory?: { m: number }[]
   candidates: Candidate[], readings: Reading[]
@@ -322,6 +324,29 @@ const fullyVisible = ({ e }: Move, [h, w]: [number, number]) => {
   return span(0) + Math.abs(e[2]!) + w * q < 1e-8 && span(3) + Math.abs(e[5]!) + h * q < 1e-8
 }
 
+// The projected coordinates are ratios of affine forms with a positive
+// denominator. Each side's least clearance occurs at a corner. Limit the
+// absolute terms in displaced() so rounding, including sideOf's final
+// coordinate addition, stays well inside the 0.01 pixel margin.
+const projectedSides = ({ e }: Move, [h, w]: [number, number]) => {
+  const right = w - 1, bottom = h - 1
+  const span = (i: number) => Math.abs(e[i]!) * right + Math.abs(e[i + 1]!) * bottom
+  const q = span(6)
+  if (!(w >= 1 && h >= 1 && w <= 4096 && h <= 4096 && q <= 0.01 && span(0) + Math.abs(e[2]!) + right * q <= 64 &&
+    span(3) + Math.abs(e[5]!) + bottom * q <= 64)) return
+  let sides = 0
+  for (const x of [0, right]) for (const y of [0, bottom]) {
+    const z = 1 + e[6]! * x + e[7]! * y
+    const sx = (x + e[0]! * x + e[1]! * y + e[2]!) / z
+    const sy = (y + e[3]! * x + e[4]! * y + e[5]!) / z
+    if (sx <= 0.01) sides |= 1
+    if (sx >= right - 0.01) sides |= 2
+    if (sy <= 0.01) sides |= 4
+    if (sy >= bottom - 0.01) sides |= 8
+  }
+  return sides
+}
+
 /** Everything the card needs at shot-local time `t`. In live checks, giving the next output's drawing
  * (count at the end) lets the renderer write single-use grids straight into its upload table. */
 export const planOf = (s: Moved, t: number, keepAll = false, next?: number): Plan => {
@@ -339,7 +364,11 @@ export const planOf = (s: Moved, t: number, keepAll = false, next?: number): Pla
   const a = mul(source, inverses[lead]!)
   const move = moveOf(a)
   const rect = separable(a) ? rectOf(a, size) : undefined
-  const full = direct && s.measureEdge && !rect && move.translation && fullyVisible(move, size)
+  const check = direct && s.measureEdge && !rect
+  const still = check && move.translation && fullyVisible(move, size)
+  const inner = rect || still ? undefined : innerOf(a, size)
+  const projected = check && inner && !move.translation ? projectedSides(move, size) : undefined
+  const full = still || projected === 0
   const border = !full && (!rect || rect[0] !== 0 || rect[1] !== size[1] || rect[2] !== 0 || rect[3] !== size[0])
   const own = border && s.fill === 'own' ? ownMask(a, size) : 0
   // An exact translation can expose only the side in the direction of each nonzero offset.
@@ -358,7 +387,8 @@ export const planOf = (s: Moved, t: number, keepAll = false, next?: number): Pla
     judgedOf.set(s, cache)
   }
   const candidates: Candidate[] = []
-  const borderHistory: Plan['borderHistory'] = ownOnly || full ? [] : undefined
+  const noFill = projected !== undefined && (projected & ~own) === 0
+  const borderHistory: Plan['borderHistory'] = ownOnly || still || noFill ? [] : undefined
   for (const m of order) {
     const frame = frameOf(leadTrack, m)
     const am = mul(frame, inverses[lead]!)
@@ -413,11 +443,11 @@ export const planOf = (s: Moved, t: number, keepAll = false, next?: number): Pla
   // In every plan of frame n or in none, since what is prepared once a source frame depends on it.
   const kept = keptOf(s, n, t)
   for (const b of kept?.beside ?? []) b.move = moveOf(mul(frameOf(leadTrack, b.m), inverses[lead]!))
-  const inner = rect || full ? undefined : innerOf(a, size)
   return {
     t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, own, measureEdge: s.measureEdge,
     rect: full ? [0, size[1], 0, size[0]] : rect,
-    ...(rect && border && (direct ? { sideMatrix: a } : { sides: sidesOf(a, size) })), ...(inner && { inner }),
+    ...(rect && border && (direct ? { sideMatrix: a } : { sides: sidesOf(a, size) })), ...(inner && !full && { inner }),
+    ...(projected !== undefined && !full && { projectedSides: projected }),
     candidates, ...(borderHistory && { borderHistory }), readings, ...(kept && { kept }), samples,
   }
 }

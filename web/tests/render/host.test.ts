@@ -573,6 +573,54 @@ describe('a made-up shot of four tracks', () => {
     expect(near.positions!.xs).not.toEqual(identity!.xs)
   })
 
+  it('retains every zoom layer and only certifies projections clear of every edge', () => {
+    const plan = (dx: number, dy: number, q = 0, scale = 0.99, live = true) => {
+      const track = { ...s.tracks[1]!, matrices: Float64Array.from(translation(0, 0)) }
+      const curves = [motion.curveOf(track)]
+      track.matrices.set([scale, 1e-6, dx, 0, scale, dy, q, 0, 1], 4 * 9)
+      return planOf({ ...s, lead: 0, tracks: [track], curves, fill: 'own', readingsOnly: true, measureEdge: live }, 4.4, false, 5)
+    }
+    const full = plan(9, 5, 1e-7), display = plan(9, 5, 1e-7, 0.99, false)
+    expect(full.rect).toEqual([0, W, 0, H])
+    expect(full.inner).toBeUndefined()
+    expect(full.lead.translation).toBe(false)
+    expect(full.lead).toEqual(display.lead)
+    expect(full.readings).toEqual(display.readings)
+    expect(full.candidates).toEqual([])
+    expect(full.borderHistory?.map(c => c.m)).toEqual(display.candidates.map(c => c.m))
+    expect(display.rect).toBeUndefined()
+    for (const p of [plan(0.009, 5), plan(9, 0.009), plan(9, 5, -5e-6), plan(9, 5, 6e-6), plan(500, 250, 0, 0.5)]) {
+      expect(p.rect).toBeUndefined()
+      expect(p.inner).toBeDefined()
+    }
+    for (const [x, y, mask] of [[-3, 5, 1], [22, 5, 2], [9, -2, 4], [9, 14, 8], [-3, -2, 5]] as const) {
+      const p = plan(x, y)
+      expect(p.projectedSides).toBe(mask)
+      expect(p.candidates).toHaveLength(9)
+    }
+    const own = plan(-0.25, 5)
+    expect(own.own).toBe(1)
+    expect(own.candidates).toEqual([])
+    expect(own.borderHistory).toEqual(full.borderHistory)
+    const mixed = plan(-1.25, -2)
+    expect(mixed.projectedSides).toBe(5)
+    expect(mixed.own).toBe(1)
+    expect(mixed.candidates).toHaveLength(9)
+    expect(mixed.borderHistory).toBeUndefined()
+    expect(plan(0.009, 5).projectedSides).toBe(1)
+    expect(plan(9, 5, 6e-6).projectedSides).toBeUndefined()
+    expect(plan(500, 250, 0, 0.5).projectedSides).toBeUndefined()
+    expect(display.projectedSides).toBeUndefined()
+  })
+
+  it('still inverts an inward projection with no candidate frames', () => {
+    const track: motion.Track = { ...s.tracks[1]!, frames: 1, size: [32, 32], matrices: Float64Array.from(motion.IDENTITY) }
+    const curves = [motion.curveOf(track)]
+    track.matrices!.set([0.75, 1e-6, 2, 0, 0, 5, 0, 0, 1])
+    const shot = { ...s, count: 1, lead: 0, tracks: [track], curves, readingsOnly: true, measureEdge: true }
+    expect(() => planOf(shot, 0, false, 1)).toThrow('singular matrix')
+  })
+
   it('proves a roundoff-sized projection fully visible only for a live edge check', () => {
     const plan = (xy: number, q = 0, measured = true, inspect = false) => {
       const track = { ...s.tracks[1]!, matrices: Float64Array.from(translation(0, 0)) }

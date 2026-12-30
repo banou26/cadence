@@ -420,33 +420,57 @@ export const compareBorders = async (power: Power) => {
   const cases = [left, { ...right, candidates: [] }, right, { ...left, own: 15 }, { ...left, own: 1 }, { ...right, own: 8 }]
   const collect = async (target: 'gate' | 'display') => {
     const list = []
-    for (const [i, plan] of cases.entries()) {
+    const track: Track = {
+      model: 'homography', support: 1, size: [size.height, size.width], frames: 5,
+      matrices: Float64Array.from(Array.from({ length: 5 }, (_, n) => [1, 0, 8 * (n - 2), 0, 1, 3 * (n - 2), 0, 0, 1]).flat()),
+    }
+    const project = (x: number, y: number) => {
+      const a = [0.97, 0.0001, x, -0.0001, 0.97, y, -0.00001, 0, 1]
+      const curves = [{ times: [0], values: [inv3(a)], plain: false, cs: [] }]
+      return planOf({ tracks: [track], lead: 0, count: 5, tau: 0.02, fill: 'own', curves,
+        readingsOnly: target === 'gate', measureEdge: true }, 2.4, false, 2)
+    }
+    const inward = project(2, 1.25), left = project(-2.5, 1.25), narrow = project(-1.25, 1.25)
+    const corner = project(7, -2.25), mixed = project(-1.25, 5.5)
+    const zooms = [left, inward, narrow, corner, mixed]
+    if (target === 'gate' && (!inward.rect || left.projectedSides !== 1 || narrow.own !== 1 ||
+      narrow.candidates.length || corner.projectedSides !== 6 || mixed.projectedSides !== 9 ||
+      mixed.own !== 1 || !mixed.candidates.length)) throw new Error('Missing projected border case.')
+    for (const [i, plan] of [...cases, ...zooms].entries()) {
       const enc = device.createCommandEncoder()
       enc.clearBuffer(e.sides.v)
+      enc.clearBuffer(e.sides.moved)
       const pass = enc.beginComputePass()
-      const jobs = i ? [] : [e.prepare(plan.n)]
+      const jobs = i && i !== cases.length ? [] : [e.prepare(plan.n)]
       jobs.push(e.outputOn(plan, 0.02, target).job)
       for (const job of jobs) (typeof job === 'function' ? job : job[0])(pass)
       pass.end()
       device.queue.submit([enc.finish()])
       const flags = new Uint32Array(await read(device, e.sides.v))
       const history = new Uint32Array(await read(device, e.sides.tally))
-      list.push({ flags, history })
+      const moved = new Uint32Array(await read(device, e.movedOf(plan)))
+      list.push({ flags, history, moved, inward: plan === inward })
     }
     return list
   }
   try {
     for (let n = 0; n < 5; n++) {
       const frame = new Uint16Array(size.width * size.height * 4)
-      frame.fill(n % 2 ? 52000 : 8000)
+      // Spatial detail distinguishes a moved edge from a repeated sample.
+      // Keep even drawings within two codes so they still supply each other.
+      for (let i = 0; i < frame.length; i++) frame[i] = (n % 2 ? 52000 : 8000) + (i * 71 % 509)
       e.put(n, frame)
     }
     const full = await collect('display')
     const gate = await collect('gate')
     let different = 0, missing = 0, bare = 0, filled = 0
-    for (const [k, { flags, history }] of gate.entries()) {
+    const zooms = []
+    for (const [k, { flags, history, moved, inward }] of gate.entries()) {
       const want = full[k]!
-      for (let i = 0; i < history.length; i++) if (history[i] !== want.history[i]) different++
+      for (let i = 0; i < moved.length; i++) if (moved[i] !== want.moved[i]) different++
+      // A borderless output does not use the refusal word. The next border has to clear it.
+      for (let i = 0; i < history.length; i++) if (!(inward && i === 4) && history[i] !== want.history[i]) different++
+      const before = { missing, bare, filled }
       for (let i = 0; i < flags.length; i++) {
         if (flags[i] !== want.flags[i]) different++
         if (i % 4 !== 3) continue
@@ -454,8 +478,9 @@ export const compareBorders = async (power: Power) => {
         if (flags[i]! & 128) bare++
         if (flags[i]! >>> 8) filled++
       }
+      if (k >= cases.length) zooms.push({ missing: missing - before.missing, bare: bare - before.bare, filled: filled - before.filled })
     }
-    return { different, missing, filled, bare, refused: gate.map(x => x.history[4]), uncaptured: [...g.uncaptured] }
+    return { different, missing, filled, bare, zooms, refused: gate.map(x => x.history[4]), uncaptured: [...g.uncaptured] }
   } finally { e.destroy(); device.destroy() }
 }
 

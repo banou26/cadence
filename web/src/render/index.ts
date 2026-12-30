@@ -378,11 +378,11 @@ const makeEngine = async (g: Gpu, mode: Mode, table: Float32Array | undefined, s
   /** One moved output (P must hold frame plan.n), its codes into `target` (W x H words). */
   const output = (plan: Plan, tau: number, target: GPUBuffer, base = 0): Weighted => outputOn(plan, tau, target, base).job
 
-  // At an exposed pixel the winning side has positive overhang.
+  // The projected bounds retain every possible winner, including rounded ties.
   // Each separable coordinate is monotone, including a reversed axis.
   const borderSides = (plan: Plan) => {
     if (!plan.candidates.length) return 0
-    let sides = 15
+    let sides = plan.projectedSides ?? 15
     const a = plan.sideMatrix
     if (a && plan.rect && !plan.sides && a[8] && Number.isFinite(a[8])) {
       const x = sxOf(a, 0), u = sxOf(a, W - 1), y = syOf(a, 0), v = syOf(a, H - 1)

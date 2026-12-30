@@ -22,6 +22,18 @@ onBoth('the gate border on consecutive outputs of a drawing', (power) => {
     expect(r.refused[1]).toBe(0)
     expect(r.refused[2]).toBeGreaterThan(0)
     expect(r.refused[3]).toBe(0)
+    const [left, inward, narrow, corner, mixed] = r.zooms
+    expect(left!.filled).toBeGreaterThan(0)
+    expect(r.refused[6]).toBeGreaterThan(0)
+    expect(inward).toEqual({ missing: 0, bare: 0, filled: 0 })
+    expect(narrow!.missing).toBeGreaterThan(0)
+    expect(narrow!.bare).toBe(0)
+    expect(narrow!.filled).toBe(0)
+    expect(r.refused[8]).toBe(0)
+    expect(corner!.filled).toBeGreaterThan(0)
+    expect(mixed!.filled).toBeGreaterThan(0)
+    expect(mixed!.missing).toBeGreaterThan(mixed!.filled)
+    expect(r.refused[10]).toBeGreaterThan(0)
   })
 })
 

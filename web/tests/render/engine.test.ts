@@ -470,6 +470,11 @@ it('schedules only the requested border checks in the gate', async () => {
     expect(run(3.25, -1, 4)).toContain('dispatchWorkgroups 34 2 1')
     expect(run(-4.75, 0)).toContain('dispatchWorkgroups 34 2 1')
     expect(run(0, 6.125)).toContain('dispatchWorkgroups 60 2 1')
+    const projected = zoom(1)
+    expect(send({ ...projected, projectedSides: 2 })).toContain('dispatchWorkgroups 34 1 1')
+    expect(send({ ...projected, projectedSides: 9, own: 1 })).toContain('dispatchWorkgroups 60 1 1')
+    expect(send({ ...projected, projectedSides: 10, own: 10 })).toEqual(['borderA'])
+    expect(send(projected)).toContain('dispatchWorkgroups 60 1 4')
     const p = translation(1, 3, 0)
     for (const a of [[-1, 0, W + 2, 0, 1, 0, 0, 0, 1], [-1, 0, -3, 0, -1, 0, 0, 0, -1]]) {
       const plan = { ...p, lead: moveOf(a), rect: rectOf(a, [H, W]), sides: undefined, sideMatrix: a }

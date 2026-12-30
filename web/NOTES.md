@@ -16709,3 +16709,38 @@ The clips included four slice and six tile cases at 8 and 10 bits.
 On two separate AVC clips the combined decoder took 2.92% and
 2.36% less time than alpha.29, within 0.4% of f4deec7c. These
 timings cover decoding only. The module grew 1695 bytes over f4deec7c.
+
+## Bounding zoom edges at the corners, 30 December 2026
+
+A projected picture can cover every output pixel without having
+a separable transform. When its denominator stays positive, each
+projected edge coordinate reaches its extrema at corners. Use the
+high float32 coefficients used by the visibility shader, including
+the cross terms. With the bounded numerator and denominator, the
+last coordinate addition and the comparison with the opposite edge
+can lose just over 0.001 pixel on a 4096 grid. Keep a margin of 0.01
+and test the ordinary edges outside the bounds. All layers must
+still be present, even on a fully visible picture.
+
+On 283 recorded trajectories compared with the alpha.30 candidate
+(85e73c76), the planner scheduled 12323066 ring workgroups instead
+of 39409694. Reach readings occupied 120048000 instead of 246840000
+bytes. It retained all 43101 masks, 11656 stationary proofs and 25794
+triples for reversal checks. A zoom can still move an independent
+detail when the entire picture is in view.
+
+In six pairs on each of two 1080p AVC zoom clips, frame checks took
+22.028 instead of 22.832 seconds in Chromium 159 on M6 and 8.020
+instead of 8.300 seconds in Chrome 158 on RTX 5090. The two workers
+timed each stage. Total worker time fell 1.95% and 0.81% respectively,
+with 6078 matching output checks per machine. These trials used the
+same alpha.30 code with and without the projection bounds, before
+the redundant positive-dimension check was added.
+
+A solid drawing can hide an omitted zoom. Compare textured drawings
+and clear the target between poses. The test includes a kept strip
+past half a pixel, a borderless pose between two borders, and a
+thin left edge beside an open bottom edge. It caught six changes
+on Radeon 890M, including skipping the zoom and retaining stale
+refusals. The unchanged test also passed on M6 in Chromium, WebKit
+and Firefox.

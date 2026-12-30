@@ -1674,6 +1674,14 @@ and its unfiltered matches when it holds the identity. That slot is
 always in bounds. Apply the energy test against the new minimum each
 time. Never reuse a winner or the matches of a moving candidate.
 
+After refinement in ordinary playback, the support comparison on
+the whole surviving list can precede the read of the cover table.
+Take it only if the cover keeps every slot. Otherwise discard the
+speculative counts and cell grid and evaluate the smaller set on
+the original point evidence. Each pruning retry still uses its own
+winner and drops the first weakest slot. Diagnostics wait for the
+cover before every comparison.
+
 With that slot reused and one moving candidate left, read each four by
 four luma patch directly in a separate pipeline. Keep the original
 pipeline for longer lists. Use the same clipped neighbourhoods and
@@ -1782,6 +1790,10 @@ Within a batch, alignments with the same parameters can bind the same immutable 
 The ten iteration weights depend on the scale and the first block. Bind one
 immutable table per schedule and select the current entry by a 256-byte
 dynamic uniform offset. Release the shared buffers after submitting the batch.
+Release temporary noise, bound and comparison buffers on an interruption,
+including grids awaiting transfer from earlier segments. Clear cached
+alignment settings, partial lists and jobs even when refinement or a
+zoom stops early. Keep the scanner's fixed settings for the next shot.
 Each pair still has its own writable jobs.
 
 Back substitution visits all five slots in descending order, skipping

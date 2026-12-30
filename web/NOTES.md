@@ -16391,3 +16391,28 @@ saving in this step was 4.23% in M6 Chromium 159 (23 of 24 faster)
 and 9.49% in desktop RTX 5090 Chrome 158 (19 of 24). On Radeon 890M
 Chrome 158 it was 0.53% (9 of 16). The readings and decisions of all
 64 paired 1080p trials matched. Timing the whole worker gave mixed results.
+
+## Read a motion cover and its likely winner together, 30 December 2026
+
+After refinement, most covers take every candidate. Compute their
+support while the cover table is still on the card. Discard a
+speculative result unless the sorted cover kept all the slots.
+Recompute reduced sets from the original proof bits as in a pruning
+retry. The diagnostic path still reads them separately.
+
+Against the search code in alpha.28, 71 recorded searches needed
+1320 waits for answers instead of 1485. Six misses added nine
+decisive dispatches. All 7501 covers, 10754 pruning rounds and 12981
+candidate checks agreed. On the private 8b295061 build with this
+change alone, search time was 0.14% lower on M6 (36 pairs), 4.37%
+lower on RTX 5090 (24 pairs) and 0.70% lower on Radeon 890M (16
+pairs). All 28784 output checks matched. Timing varies more than the
+change on some clips. In a fresh comparison with 164975be, the new
+search with cleanup saved 53 mappings across 24 M6 pairs and took
+10.69 seconds against 10.73. All 8952 output checks agreed.
+
+On the same scanner, interrupting a range, noise or energy pass
+used to leave three to seven temporary buffers until reclamation.
+Also release partial unions, job and zoom uniforms, grids from
+previous segments and every alignment list on interruption.
+An accepted grid belongs to the caller until it releases it.

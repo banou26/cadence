@@ -144,9 +144,9 @@ export const alignOn = async (device: GPUDevice) => {
   }
 
   /** The same storage holds the packed union, then one index and weight mask per chosen point. */
-  const lists = () => ({
-    marks: storage(device, CHOSEN * 4), rows: storage(device, (2 + SEGMENTS) * LEVELS.H.h * 4),
-    points: storage(device, CHOSEN * 4), header: storage(device, 16),
+  const lists = (allocate = (bytes: number) => storage(device, bytes)) => ({
+    marks: allocate(CHOSEN * 4), rows: allocate((2 + SEGMENTS) * LEVELS.H.h * 4),
+    points: allocate(CHOSEN * 4), header: allocate(16),
   })
   type List = ReturnType<typeof lists>
 

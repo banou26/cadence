@@ -1,4 +1,5 @@
 import type { Clock, Output } from '../../src/stream/messages.ts'
+import type { GateAsk } from '../../src/analyse/shadow.ts'
 
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
@@ -9,6 +10,7 @@ const mock = vi.hoisted(() => ({
   packet: new Uint8Array(1),
   cut: 48, extraCuts: [] as number[], keys: [] as number[],
   scouted: 0,
+  moving: false,
   onPicture: undefined as ((n: number) => void) | undefined,
   live: { decoders: 0, pictures: 0, luma: 0 },
 }))
@@ -44,10 +46,31 @@ vi.mock('../../src/device.ts', async original => ({
 }))
 vi.mock('../../src/completion.ts', () => ({ checkCompletion: async () => {} }))
 vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: true }) }))
-vi.mock('../../src/analyse/compile.ts', () => ({ compileScan: async () => {} }))
+vi.mock('../../src/analyse/compile.ts', () => ({ compileScan: async () => {}, compileAhead: async () => {} }))
 vi.mock('../../src/scout/index.ts', () => ({ scout: async () => ({
-  run: async () => { mock.scouted++; return { verdict: 'still' } }, destroy: async () => {},
+  run: async () => {
+    mock.scouted++
+    return mock.moving ? { verdict: 'goes on', pairs: [], noise: {}, stride: 1 } : { verdict: 'still' }
+  },
+  destroy: async () => {},
 }) }))
+vi.mock('../../src/analyse/shadow.ts', () => ({
+  timingFor: () => ({}),
+  shadowOn: async () => ({
+    judge: async (a: number, b: number, _offset: unknown, _s: unknown, _active: unknown, _kind: unknown, { span, instants }: GateAsk) => {
+      const frames = b - a + 1
+      const matrices = Float64Array.from(Array.from({ length: frames }, (_, i) => [1, 0, i * 2, 0, 1, 0, 0, 0, 1]).flat())
+      const track = { frames, matrices, support: 1, size: [8, 8], model: 'translation' }
+      const outputs = instants.map(t => [Number.isInteger(t) ? 0 : [0, 0.3, 0, 0, 0, 0, 0]])
+      const readings = { outputs, tau: 5, changes: [] }
+      const entry = { ...span, verdict: 'moved', moved: { tracks: [track], lead: 0, tau: 0.02, readings } }
+      return { stage: 'moved', gate: {
+        entry, end: 'judged', verdict: 'moved', outputs: span.outputs, kind: { native: true, format: 'I420', matrix: 'bt709' },
+      } }
+    },
+    destroy() {},
+  }),
+}))
 vi.mock('../../src/source/i420.ts', () => ({
   cutInput: async () => ({ prepare: (bytes: Uint8Array) => bytes[0]! + 256 * bytes[1]!, destroy() {} }),
   i420On: async () => ({ convert() {}, destroy() {} }),
@@ -137,7 +160,12 @@ const open = (stall?: 'copy' | 'second copy' | 'queue' | 'first batch' | 'second
   handle({ type: 'start', init: new ArrayBuffer(0), pts: 0, from: 0 })
   clock()
   append(0, packets)
-  return { clock, append, end, finish, shots, decisions, close, stalled: () => stalled, unblock: pending.resolve }
+  const rate = (pictureRate: 36 | 48) => handle({ type: 'picture-rate', pictureRate })
+  const sections = () => {
+    expect(sent.filter(m => m.type === 'original')).toEqual([])
+    return sent.filter(m => m.type === 'shot').map(m => [m.piece?.index, m.piece?.final, m.effectivePictureRate])
+  }
+  return { clock, append, end, finish, shots, decisions, rate, sections, close, stalled: () => stalled, unblock: pending.resolve }
 }
 
 afterEach(() => {
@@ -145,6 +173,7 @@ afterEach(() => {
   mock.packet = new Uint8Array(1)
   mock.cut = 48
   mock.scouted = 0
+  mock.moving = false
   mock.extraCuts = []
   mock.keys = []
   mock.onPicture = undefined
@@ -364,7 +393,7 @@ it.for(['copy', 'queue'] as const)('can interrupt an ordinary scan before its fi
   } finally { await run.close() }
 })
 
-it.for(['unchanged', 'disabled', 'evicted', 'evicted and disabled'])('settles the retained long shot on replay (%s)', async action => {
+it.for(['unchanged', 'disabled', 'evicted', 'evicted and disabled', 'evicted both'])('settles the retained long shot on replay (%s)', async action => {
   const evicted = action.startsWith('evicted'), pieces = !action.endsWith('disabled')
   mock.cut = -1
   mock.keys = evicted ? [0, 61, 122, 183, 244, 305, 366] : [0, 366]
@@ -372,7 +401,8 @@ it.for(['unchanged', 'disabled', 'evicted', 'evicted and disabled'])('settles th
   if (evicted) mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 414))
   const run = open(undefined, 0)
   const before = [[0, 119, false], [120, 239, false]]
-  const last = evicted ? 436 : 413
+  const lost = action === 'evicted both' ? 2 : Number(evicted)
+  const last = lost === 2 ? 475 : evicted ? 436 : 413
   try {
     run.clock({ pieces: true })
     run.append(0, 414)
@@ -380,7 +410,7 @@ it.for(['unchanged', 'disabled', 'evicted', 'evicted and disabled'])('settles th
     expect(run.shots('converted')).toEqual(before)
     expect(mock.scouted).toBe(2)
     run.clock({ pieces: true, background: true })
-    if (evicted) run.append(414, 23)
+    if (evicted) run.append(414, last - 413)
     run.end()
     run.clock({ pieces: true, background: true, ended: true, time: (last + 1) / 24 })
     await nextTurn()
@@ -390,7 +420,33 @@ it.for(['unchanged', 'disabled', 'evicted', 'evicted and disabled'])('settles th
     const tail = pieces && !evicted ? [[240, 359, false], [360, last, false]] : [[240, last, false]]
     expect(run.shots('converted')).toEqual([...before, ...tail])
     expect(mock.scouted).toBe(pieces && !evicted ? 4 : 2)
-    expect(run.decisions()?.map(d => d.slice(0, 2))).toEqual([...before.slice(Number(evicted)), ...tail].map(d => d.slice(0, 2)))
+    expect(run.decisions()?.map(d => d.slice(0, 2))).toEqual([...before.slice(lost), ...tail].map(d => d.slice(0, 2)))
+    expect(run.sections().at(-1)).toEqual([tail.length + 1, true, undefined])
     expect({ ...mock.live }).toEqual(released)
+  } finally { await run.close() }
+})
+
+it('keeps the measured rate on replay of an unfinished pan, then accepts the new rate at the cut', async () => {
+  mock.moving = true
+  mock.cut = 400
+  mock.keys = [0, 366]
+  const run = open(undefined, 0)
+  try {
+    run.rate(36)
+    run.clock({ pieces: true })
+    run.append(0, 414)
+    await nextTurn()
+    expect(run.sections()).toEqual([[0, false, 36], [1, false, 36]])
+    run.clock({ background: true, pieces: true })
+    run.end()
+    run.clock({ ended: true, pieces: true, time: 414 / 24 })
+    await nextTurn()
+    run.rate(48)
+    run.clock({ pieces: true })
+    await nextTurn()
+    expect(run.sections()).toEqual([
+      [0, false, 36], [1, false, 36], [2, false, 36], [3, true, 36], [undefined, undefined, 48],
+    ])
+    expect(mock.scouted).toBe(5)
   } finally { await run.close() }
 })

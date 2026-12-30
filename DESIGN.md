@@ -1151,8 +1151,8 @@ Use only verified pictures from the closed group. Another six arrivals
 can expose another batch. If playback interrupted a batch, a later
 pause can use the remaining input without a new append. Leave the
 outer cursor at the group's key and keep cuts and active reading
-time across these advances. Stop
-at 360 pictures or when playback resumes. The scan of the remainder
+time across these advances. Stop at 360 pictures or when playback
+resumes. The scan of the remainder
 starts with the first unread picture. A refusal involving a flush
 must await normal readiness or a true end before applying the final
 batch rule. A fragment boundary alone never ends a shot.
@@ -1169,7 +1169,9 @@ need another look, reuse the decoder choice without repeating the scan.
 Keep the portable reader available to retained plans before reopening
 analysis. A change to Auto during a pause can use the buffered opening.
 For a retained long section, keep its overlap for the next core without
-repeating motion search or output checks.
+repeating motion search or output checks. Keep its parent identity,
+section number and original picture rate until the shot ends, even
+when its earlier display plans have left the buffer.
 If the start of a long shot was evicted or section analysis is now off,
 finish any unreported remainder as an original section.
 A hidden tab without an end can resume with its cut state and verified

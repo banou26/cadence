@@ -95,6 +95,7 @@ type Hooks = {
   simd?: boolean,
   /** Replay must recover the cut history but need not judge an earlier decision again. */
   reported?: number,
+  unfinished?: { shot: number, pictureRate: Window['pictureRate'] },
   probe?: (group: Group, feed: Feed) => FrameReader | undefined,
   active: () => boolean,
   head: () => Pick<Clock, 'time' | 'playing' | 'paused' | 'background' | 'ended' | 'epoch' | 'mode' | 'rate' | 'pieces'>,
@@ -368,6 +369,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       if (part && long) {
         r.first = part.core[0]
         r.last = part.core[1]
+        r.pictureRate = long.pictureRate
         r.piece = { ...part, shotStart: long.shotStart }
         long.done++
         if (r.shot) long.moved++
@@ -548,8 +550,10 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
             if (frames.length === LONGEST && !long) {
               const shot = v.n - LONGEST
               const shotStart = hooks.head().pieces ? timeAt(stream, shot) : undefined
-              if (shotStart !== undefined) long = { shot, shotStart, pictureRate: stream.pictureRate, from: shot, done: 0, moved: 0 }
-              else { release(); discardUntilCut = true }
+              if (shotStart !== undefined) {
+                const pictureRate = hooks.unfinished?.shot === shot ? hooks.unfinished.pictureRate : stream.pictureRate
+                long = { shot, shotStart, pictureRate, from: shot, done: 0, moved: 0 }
+              } else { release(); discardUntilCut = true }
             }
             if (discardUntilCut) {
               saved.advance(v.n + 1)

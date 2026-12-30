@@ -1272,8 +1272,9 @@ Publish the frame number after the write has been submitted. A failed write
 leaves the slot empty. Keep the fixed preparation bindings per display plan
 slot. Each canvas needs new view settings only when its origin or display
 colour changes.
-Compile only the fourteen compute passes used by the canvas on the
-display device. Keep all eighteen passes for buffer outputs, including
+Compile only the thirteen compute passes used by the canvas on the
+display device. Clear the refusal word in the border passes already
+scheduled there. Keep all eighteen passes for buffer outputs, including
 diagnostic comparisons on the same compact history. Request the input
 packing program and any required resize at the same time. Defer allocating
 their buffers until the display reader opens. It can retry a failed compile.
@@ -3126,6 +3127,14 @@ pixel directly in the first guard and clear the word there. A side
 keeping its edge uses the moved colour. An open edge keeps its usual
 bare test, source colour and readings. The previous judged frames,
 all candidate layers and any earlier edge history are still required.
+
+The compact display uses the same ring selection and clears the
+refusal word in the request pass or the first guard. Keep both guard
+passes and every required frame, including on a copy of the edge.
+With no candidate and no reach measurement, a separable side table
+serves only to choose the owner. Omit it when every exposed side
+keeps the moved edge or none of the sides does. Preserve the table
+for mixed ownership, supplied tables and uncertain geometry.
 
 The gate checks the moved picture and the filled edge with its flags. It leaves the final edge
 correction and byte packing to the renderer. The live display draws directly from the moved

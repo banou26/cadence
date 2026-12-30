@@ -12,10 +12,12 @@ import { H, unnormalized, W } from '../src/host.ts'
 import { pacer } from '../src/pace.ts'
 import { instantsOf, stepOf } from '../src/record/timeline.ts'
 import { curveOf, inv3, mul, sample, taps } from '../src/record/track.ts'
-import { BLUR_MODES, moveOf, planOf, rgbOf, RING, shotOf, smearOf, sourcePlan, texelOf } from '../src/render/host.ts'
-import { directDrawer, drawer, engine, smearer, writeMove } from '../src/render/index.ts'
+import { BLUR_MODES, keptOf, moveOf, planOf, rgbOf, RING, shotOf, smearOf, sourcePlan, texelOf } from '../src/render/host.ts'
+import { directDrawer, displayEngine, drawer, engine, smearer, writeMove } from '../src/render/index.ts'
 import { zoomWeights } from '../src/render/weights.ts'
 import { repairMatrix, repairOf, units16 } from '../src/source/host.ts'
+import { cellsOn } from '../src/source/i420.ts'
+import { i420Layout } from '../src/source/size.ts'
 import { frameSource } from '../src/source/index.ts'
 import { submitter, tally } from '../src/submit.ts'
 import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
@@ -874,4 +876,93 @@ export const renderTab = async (power: Power, clip: string, accel: HardwareAccel
   }
   await sub.settle(t)
   return { info: g.info, rows, uncaptured: [...g.uncaptured] }
+}
+
+/** Compare the compact display to the complete I420 renderer on exactly the same
+ * device, including every final canvas pixel and guard word across consecutive poses. */
+export const compareDisplayEdges = async (power: Power, depth: 8 | 10) => {
+  const g = await open(power)
+  const { device } = g
+  const size = { width: 128, height: 96 }
+  const { width: w, height: h } = size, pixels = w * h
+  const canvasFrame = device.createTexture({
+    size: [w, h], format: navigator.gpu.getPreferredCanvasFormat(), usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT,
+  })
+  const canvas = { getContext: () => ({ configure() {}, unconfigure() {}, getCurrentTexture: () => canvasFrame }) } as unknown as OffscreenCanvas
+  const staging = device.createBuffer({ size: pixels * 20, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const render = async (compact: boolean) => {
+    const e = compact ? await displayEngine(g, size) : await engine(g, 'i420', units16(), 2, size)
+    const input = await cellsOn(g, depth, size, size)
+    const draw = await directDrawer(g, canvas, size)
+    const by = await smearer(g, size, 'prepared' in e ? e.prepared : e.sides.P)
+    const frames: Uint32Array[] = []
+    try {
+      const bytes = new Uint8Array(i420Layout(size, depth).bytes)
+      const samples = depth === 8 ? bytes : new Uint16Array(bytes.buffer)
+      for (let n = 0; n < 5; n++) {
+        for (let i = 0; i < samples.length; i++) samples[i] = ((i * 53 + n * 91) ^ (i >> 5) ^ (i >> 9)) & ((1 << depth) - 1)
+        e.putCells(n, layer => input.pack(bytes, layer))
+      }
+      for (const [dx, dy, graphic] of [[9, -5, false], [8, 0, false], [0, -7, false], [5, 5, true]] as const) {
+        const track: Track = {
+          model: 'translation', frames: 5, size: [h, w], support: 1,
+          matrices: Float64Array.from([0, 1, 2, 3, 4].flatMap(n => [1, 0, dx * n, 0, 1, dy * n, 0, 0, 1])),
+        }
+        const model = { ...shotOf({
+          frames: [0, 4], first: 0, outputs: 13, verdict: 'moved',
+          moved: { lead: 0, tracks: [track], tau: 0.02, ...(graphic && { zone: new Uint32Array(256).fill(0xffffffff) }) },
+        }, 'neighbour'), readingsOnly: true }
+        const left = planOf(model, 1.6, false, 2), right = planOf(model, 2.4, false, 3)
+        if (!left.sideMatrix || !right.sideMatrix || !left.candidates.length || !right.candidates.length) throw new Error('Missing edge inputs.')
+        const kept = { ...right, candidates: [], own: 15 }
+        const openEdge = { ...left, candidates: [] }
+        const mixed = { ...right, own: 3 }
+        const list = [left, kept, right, openEdge, mixed, { ...mixed, candidates: [] }, left, sourcePlan(2, size), right]
+        for (const [k, plan] of list.entries()) {
+          const encoder = device.createCommandEncoder()
+          const prep = !k ? e.prepare(2, 0, keptOf(model, 2)) : undefined
+          const out = e.outputDirect(plan, 0.02)
+          if (prep || out.job) {
+            const pass = encoder.beginComputePass()
+            for (const job of [prep, out.job]) if (job) (typeof job === 'function' ? job : job[0])(pass)
+            pass.end()
+          }
+          const way = k === 6 || k === 8 ? smearOf(model, plan.t, k === 6 ? 'light' : 'sphinx30') : undefined
+          if ((k === 6 || k === 8) && !way) throw new Error('Missing shutter samples.')
+          draw.encode(encoder, out, k % 2 ? 'bt601' : 'bt709', way && { ...way, by })
+          encoder.copyTextureToBuffer({ texture: canvasFrame }, { buffer: staging, bytesPerRow: w * 4 }, [w, h])
+          encoder.copyBufferToBuffer(out.sideN, 0, staging, pixels * 4, pixels * 16)
+          device.queue.submit([encoder.finish()])
+          await staging.mapAsync(GPUMapMode.READ)
+          try { frames.push(new Uint32Array(staging.getMappedRange()).slice()) }
+          finally { staging.unmap() }
+        }
+      }
+      return frames
+    } finally {
+      by.destroy()
+      draw.destroy()
+      input.destroy()
+      e.destroy()
+    }
+  }
+  try {
+    const original = await render(false), compact = await render(true)
+    let different = 0, changedGuards = 0
+    const failed: number[] = []
+    const unique = new Set<string>()
+    for (const [k, frame] of original.entries()) {
+      const now = compact[k]!
+      const start = different + changedGuards
+      for (let i = 0; i < pixels; i++) if (frame[i] !== now[i]) different++
+      for (let i = pixels; i < frame.length; i++) if (frame[i] !== now[i]) changedGuards++
+      if (different + changedGuards !== start) failed.push(k)
+      unique.add(await sha(new Uint8Array(frame.buffer, 0, pixels * 4)))
+    }
+    return { frames: original.length, pixels: original.length * pixels, unique: unique.size, different, changedGuards, failed, uncaptured: [...g.uncaptured] }
+  } finally {
+    staging.destroy()
+    canvasFrame.destroy()
+    device.destroy()
+  }
 }

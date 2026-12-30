@@ -17145,3 +17145,27 @@ timestamp queries together. With direct uploads in both workers
 on 2fef2554, Radeon mappings for the checks fell from 12701 to 11355
 over 12 pairs but total analysis time rose 1.01%. On M6 over 16 pairs
 the total rose 1.26%. Keep the ordinary scheduling order.
+
+## Reusing the exposed sides on compact display, 30 December 2026
+
+Use the same side selection as the frame checks, keeping both
+border guards and all history validation. Clear the refusal word
+in the first active pass. Omit separable position tables only when
+no candidate can supply the missing pixels, no reach reading is
+needed and every exposed side has the same owner.
+
+On a CPU recorder with 16 accepted 1080p shots, 5139 outputs
+including 87 copies, plus one unseen warm-up, compact display
+issued 20621 compute dispatches instead of 29215. Workgroups on the
+border fell from 7820640 to 2462488. The writes other than I420
+input fell from 474656476 to 409964476 bytes. The control was
+2fef2554, with the events compared again after 1c15dcff and
+b96f4ada. These counts do not give GPU time.
+
+A separate comparison of the two I420 engines drew the same 36 poses
+on one device for each bit depth. It covered a change of edge on the
+same drawing, a held drawing, graphics and both shutter presets.
+The 442368 pixels and the guard words at each depth matched on
+Radeon 890M Chrome 158 and M6 Chromium, Firefox and WebKit. The
+production display prepares thirteen compute pipelines. A diagnostic
+engine still has all eighteen.

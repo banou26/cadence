@@ -80,8 +80,9 @@ export const engineBytes = (source: Store, slots = SLOTS, size: Size = REFERENCE
 
 const STORAGE = 0x80, COPY_DST = 0x08, COPY_SRC = 0x04, UNIFORM = 0x40
 
-const DISPLAY_PASSES = ['prepare', 'rows', 'columns', 'zoom', 'clearTally', 'clearRefused', 'need', 'judge', 'fill', 'borderA', 'borderB', 'compare', 'label', 'keep'] as const
-const PASSES = [...DISPLAY_PASSES, 'codes', 'repeated', 'u16s', 'u16s:repeat'] as const
+const DRAW_PASSES = ['prepare', 'rows', 'columns', 'zoom', 'clearTally', 'clearRefused', 'need', 'judge', 'fill', 'borderA', 'borderB', 'compare', 'label', 'keep'] as const
+const DISPLAY_PASSES = DRAW_PASSES.filter(name => name !== 'clearRefused')
+const PASSES = [...DRAW_PASSES, 'codes', 'repeated', 'u16s', 'u16s:repeat'] as const
 
 /** What `engine` runs, and their one bind group layout: an engine made per attempt costs its buffers only. A caller can
  * ask for it ahead of the first attempt. Not device.ts's `pipeline`: its pipelines have layout 'auto'. */
@@ -380,8 +381,8 @@ const makeEngine = async (g: Gpu, mode: Mode, table: Float32Array | undefined, s
 
   // The projected bounds retain every possible winner, including rounded ties.
   // Each separable coordinate is monotone, including a reversed axis.
-  const borderSides = (plan: Plan) => {
-    if (!plan.candidates.length) return 0
+  const borderSides = (plan: Plan, checkEmpty = false) => {
+    if (!plan.candidates.length && !checkEmpty) return 0
     let sides = plan.projectedSides ?? 15
     const a = plan.sideMatrix
     if (a && plan.rect && !plan.sides && a[8] && Number.isFinite(a[8])) {
@@ -418,9 +419,15 @@ const makeEngine = async (g: Gpu, mode: Mode, table: Float32Array | undefined, s
       for (const c of plan.candidates) layerOf(base + c.m)
       for (const r of plan.readings) layerOf(base + r.frame)
     }
-    const sides = target === 'gate' && borderCount ? borderSides(plan) : undefined
+    const compact = mode === 'display' && target === 'display'
+    const sides = (target === 'gate' || compact) && borderCount ? borderSides(plan) : undefined
     const flags = sides === undefined ? 0 : 8 | (sides << 4)
-    const s = writePlan(plan.n, plan, tau, base, address, !packed && borderCount === 0, plan.kept, flags)
+    // Without a supplier or a reach measurement, only the own-edge choice
+    // uses the side table. Encode a constant choice only when all sides agree.
+    const fixed = compact && sides === 0 && !plan.measureEdge && !plan.candidates.length &&
+      plan.rect && plan.sideMatrix && !plan.sides && (!plan.own || borderSides(plan, true) === 0)
+    const upload = fixed ? { ...plan, own: plan.own ? 15 : 0, sideMatrix: undefined } : plan
+    const s = writePlan(plan.n, upload, tau, base, address, !packed && borderCount === 0, plan.kept, flags)
     const buffers = bindingsFor(s)
     const passes: [Entry, GPUBindGroup, [number, number?, number?]][] = []
     const moved = pictureOf(plan)
@@ -437,7 +444,7 @@ const makeEngine = async (g: Gpu, mode: Mode, table: Float32Array | undefined, s
       const groups: [number] = [Math.ceil(borderCount / 256)]
       // the fill (render._single at 72d69fd): which candidates each side needs judged, their judging on the ring, the
       // fill a pixel at a time; then the guard
-      if (target !== 'gate') passes.push(['clearRefused', b, [1]])
+      if (sides === undefined) passes.push(['clearRefused', b, [1]])
       if (sides !== 0) {
         passes.push(['need', b, groups])
         if (sides === undefined) {

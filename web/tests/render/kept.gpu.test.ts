@@ -143,3 +143,16 @@ onBoth('a graphic that keeps its place over the moving picture', (power) => {
     expect(faint!.lent).toBe(0)
   })
 })
+
+onBoth('compact display edge pixels', (power) => {
+  it.for([8, 10] as const)('matches every final pixel and guard word at depth %i', async depth => {
+    const r = await call(page, 'compareDisplayEdges', [power, depth])
+    expect(r.uncaptured).toEqual([])
+    expect(r.frames).toBe(36)
+    expect(r.pixels).toBe(36 * 128 * 96)
+    expect(r.unique).toBeGreaterThan(8)
+    expect(r.failed).toEqual([])
+    expect(r.different).toBe(0)
+    expect(r.changedGuards).toBe(0)
+  })
+})

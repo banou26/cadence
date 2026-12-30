@@ -461,12 +461,15 @@ describe('the frames for a checked output', () => {
     const labels = () => calls.filter((c) => c.startsWith('createComputePipelineAsync ')).map((c) => c.split(' ')[2])
     const common = ['prepare', 'rows', 'columns', 'zoom', 'clearTally', 'clearRefused', 'need', 'judge', 'fill', 'borderA', 'borderB', 'compare', 'label', 'keep']
     const all = [...common, 'codes', 'repeated', 'u16s', 'u16s:repeat']
+    const compact = common.filter(name => name !== 'clearRefused')
+    expect(compact).toHaveLength(13)
+    expect(all).toHaveLength(18)
     for (const display of [first, !first]) {
       const before = labels().length
       for (let i = 0; i < 2; i++) {
         const e = display ? await paintOn(g) : await engine(g, 'i420', units16(), 2)
         e.destroy()
-        expect(labels().slice(before)).toEqual(display ? common : all)
+        expect(labels().slice(before)).toEqual(display ? compact : all)
       }
     }
     expect(made.every((b) => b.destroyed)).toBe(true)

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import { H, W } from '../../src/host.ts'
 import { tapValues } from '../../src/record/track.ts'
 import { moveOf, rectOf, type Plan } from '../../src/render/host.ts'
-import { engine, LAYERS, SLOTS } from '../../src/render/index.ts'
+import { displayEngine, engine, LAYERS, SLOTS } from '../../src/render/index.ts'
 import { ZOOM_WORDS, zoomWeights } from '../../src/render/weights.ts'
 import { units16 } from '../../src/source/host.ts'
 import { still, translation, zoom } from './plans.ts'
@@ -562,4 +562,81 @@ it('finishes compact shifts directly from the prepared drawing or its vertical s
   expect(sent(zoom(1))).toEqual([true, false, ['zoom']])
   expect(sent({ ...translation(1), kept: { zone: new Uint32Array(256), beside: [] } })).toEqual([true, false, ['rows', 'columns']])
   e.destroy()
+})
+
+it('uses the requested rings and both guards on the compact display', async () => {
+  const r = recorder()
+  const { g, calls } = r
+  const e = await displayEngine(g, { width: W, height: H })
+  const words = planWords(r.device)
+  for (let n = 0; n < 3; n++) e.putCells(n, () => {})
+  const names = new Map(calls.flatMap(line => {
+    const m = /^createComputePipelineAsync (#\d+) (\S+) /.exec(line)
+    return m ? [[m[1]!, m[2]!] as const] : []
+  }))
+  const send = (plan: Plan) => {
+    const start = calls.length
+    const result = e.outputDirect(plan, 0.01)
+    expect(result.compute).toBe(true)
+    encode(g, result.job!)
+    let label = ''
+    const passes = calls.slice(start).flatMap(line => {
+      if (line.startsWith('  setPipeline ')) label = names.get(line.trim().split(' ')[1]!)!
+      return line.startsWith('  dispatchWorkgroups ') && ['clearRefused', 'need', 'judge', 'fill', 'borderA', 'borderB'].includes(label)
+        ? [label === 'judge' ? line.trim() : label] : []
+    })
+    return { passes, header: words.at(-1)! }
+  }
+  const direct = (x: number, y: number, own: number, empty = false) => {
+    const p = translation(1, x, y)
+    return { ...p, own, sides: undefined, sideMatrix: p.lead.r, candidates: empty ? [] : p.candidates }
+  }
+  const guard = ['borderA', 'borderB']
+  const full = (x: number, count: number) => ['need', `dispatchWorkgroups ${x} 2 ${count}`, 'fill', ...guard]
+  try {
+    const left = send(direct(-3.25, 0, 0))
+    expect(left.passes).toEqual(full(34, 1))
+    expect(left.header[6]).toBe(27)
+    const both = send(direct(3.25, -2.5, 0))
+    expect(both.passes).toEqual(full(60, 2))
+    expect(both.header[6]).toBe(107)
+    const mixed = send(direct(3.25, -1.25, 4))
+    expect(mixed.passes).toEqual(full(34, 1))
+    expect(mixed.header[6]).toBe(43)
+    const owned = send(direct(1.25, -1.25, 6))
+    expect(owned.passes).toEqual(guard)
+    expect(owned.header[6]).toBe(11)
+    const projected = send(zoom(1))
+    expect(projected.passes).toContain('dispatchWorkgroups 60 1 4')
+    expect(projected.header[6]).toBe(248)
+    const one = direct(-1.25, 0.75, 9, true)
+    const held = send(one)
+    expect(held.passes).toEqual(guard)
+    expect(held.header[6]).toBe(10)
+    expect(held.header[19]).toBe(15)
+    expect(held.header[5]).toBe(one.readings.length)
+    expect(one.own).toBe(9)
+    expect(one.sideMatrix).toBe(one.lead.r)
+    const open = send({ ...one, own: 0 })
+    expect(open.header[6]).toBe(10)
+    expect(open.header[19]).toBe(0)
+    const partial = send({ ...one, own: 1 })
+    expect(partial.passes).toEqual(guard)
+    expect(partial.header[6]).toBe(11)
+    expect(partial.header[19]).toBe(1)
+    const measured = send({ ...one, measureEdge: true })
+    expect(measured.header[6]).toBe(11)
+    expect(measured.header[19]).toBe(25)
+    const supplied = send({ ...one, sides: translation(1).sides })
+    expect(supplied.header[6]).toBe(11)
+    expect(supplied.header[19]).toBe(9)
+    // A slot that held a simplified plan can still need the complete table on its next use.
+    expect(send(direct(1.5, 0.75, 0)).passes).toEqual(full(60, 2))
+    e.putCells(LAYERS, () => {})
+    expect(() => send({ ...one, borderHistory: [{ m: 0 }] })).toThrow(/frame 0 is not in the store/)
+    e.putCells(LAYERS + 2, () => {})
+    expect(() => send(one)).toThrow(/frame 2 is not in the store/)
+  } finally { e.destroy() }
+  expect(r.stale).toEqual([])
+  expect(r.made.every(b => b.destroyed)).toBe(true)
 })

@@ -5,7 +5,7 @@ import type { VideoTrack } from '../../src/stream/mp4.ts'
 import { expect, it, vi } from 'vite-plus/test'
 import { planeWindow } from '../../src/stream/planes.ts'
 import { decodeAhead, decodeGroup, decoderSlots, displayReader, packetJob } from '../../src/stream/ahead.ts'
-import { append, feedOf, windowOf } from '../../src/stream/window.ts'
+import { append, feedOf, MAX_BYTES, windowOf } from '../../src/stream/window.ts'
 
 const track: VideoTrack = {
   id: 1, timescale: 90000, config: { codec: 'avc1.640028' }, lengthSize: 4,
@@ -35,8 +35,7 @@ const verifyPackets = (job: Job, required: { n: number, key: boolean, data: Uint
   expect(job.index.buffer.byteLength).toBe(at)
 }
 
-const setup = (count = 2) => {
-  const s = init()
+const setup = (count = 2, s = init()) => {
   const ended = vi.fn()
   const returned = vi.fn()
   const started: number[] = []
@@ -83,6 +82,31 @@ const setup = (count = 2) => {
   }
   return { s, started, sent, returned, workers, at, ahead, ended, readers, spawn, jobs }
 }
+
+it.for([false, true])('rebuilds a queued job if its open predecessor changes origin (evict %s)', async evict => {
+  const s = windowOf({ ...track, config: { codec: 'hev1.1.6.L90.90' } }, 0)
+  const { at, readers, jobs, ahead } = setup(2, s)
+  s.planes = readers
+  const open = (key: number) => [
+    { ...sample(key, true), open: true }, ...[-2, -1, 1, 2, 3].map(n => sample(key + n)),
+  ]
+  append(s, [...group(0), ...open(8), ...open(14), sample(18, true)])
+  ahead.advance(6)
+  expect(jobs.map(x => x.base)).toEqual([0, 6])
+  const { r, a, b } = at(1)
+  const seen: number[] = []
+  const take = async (_n: number, bytes: Uint8Array) => { seen.push(bytes[0]!) }
+  try {
+    await r.range(a, a + 1, take)
+    if (evict) append(s, [{ ...sample(19), data: new Uint8Array(MAX_BYTES - 18) }])
+    await r.range(a + 2, b, take)
+    ahead.advance(12)
+    const next = at(evict ? 1 : 2)
+    await next.r.range(next.a, next.b, take)
+    expect(seen).toEqual(Array.from({ length: 12 }, (_, i) => i + 6))
+    expect(jobs.map(x => x.base)).toEqual(evict ? [0, 6, 8] : [0, 6])
+  } finally { ahead.close() }
+})
 
 it.for([
   { first: 8, last: 10, from: 6, through: 11 },

@@ -69,7 +69,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
     const fallback = data.feed.planes
     const decode = (last: number) => spawn && !pieces && fallback ? displayReader(spawn, data.base, data.samples, last, fallback) : fallback
     data.feed.planes = pixels ? pixels(data.base, decode) : decode(b)
-    let base = data.base, shift = 0
+    let base = data.base, units = data.feed.units, shift = 0
     const first = origin + frameOffset(s)
     // Private display plans need only the frame numbers of unused border candidates.
     const displayShot = (part: PlaybackShot) => ({ ...shotOf(part, 'own', size), readingsOnly: true })
@@ -101,7 +101,12 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       if (Math.floor(timeOf(next.first, next.step) + 0.5) !== last + 1) return false
       const more = feedOf(s, a, end, true)
       if (!more) return false
-      read.slide(more.feed, more.base - base)
+      // Dropping leading HEVC pictures changes the packet order within
+      // a group. Only slide at a key in the previous decode order.
+      const removed = more.base - base
+      if (!units[removed]?.key) return false
+      read.slide(more.feed, removed)
+      units = more.feed.units
       base = more.base
       shift = a - origin
       shot = next

@@ -177,7 +177,7 @@ const jobFor = (decoder: Decoder, request: Span & { packets: Packet[], boundary?
   }
   // An interrupted final consumer may have taken its picture without returning a slot.
   const consumed = (through: number) => returned >= through - first + 1
-  return { reader, decoder, abort, consumed, finished: () => consumed(last) && !failed }
+  return { reader, decoder, base, abort, consumed, finished: () => consumed(last) && !failed }
 }
 
 /** Overlap a large portable decode with drawing. Start at the first requested picture.
@@ -225,12 +225,16 @@ export const decodeAhead = (s: Window, spawn: () => Worker, count: number,
     loans?.lost(decoder)
   }
   const advance = (next: number, loans?: Loans) => {
+    const oldest = s.groups[0]?.first ?? s.next
     for (const [group, job] of jobs) {
-      if (group.first >= next && s.groups.includes(group)) continue
+      // The preceding open group can lose its leading pictures while
+      // this group stays in the window. Its old packet indices no longer fit.
+      const retained = job.base >= oldest && s.groups.includes(group)
+      if (group.first >= next && retained) continue
       jobs.delete(group)
       const carry = following
       following = undefined
-      if (carry?.first === next && s.groups.includes(group) && s.groups.includes(carry) && job.consumed(group.last)) {
+      if (carry?.first === next && retained && s.groups.includes(carry) && job.consumed(group.last)) {
         // Keep the worker reachable by close() if sending the handoff fails.
         jobs.set(carry, job)
         job.decoder.worker.postMessage({ type: 'continue' } satisfies Command)

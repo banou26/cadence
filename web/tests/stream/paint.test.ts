@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { FAR, MOST_STEPS, sphinxWeight } from '../../src/render/host.ts'
 import { directDrawer, drawer, engine, LAYERS, smearer } from '../../src/render/index.ts'
-import { I420_BYTES, readerLife } from '../../src/source/decode.ts'
+import { checkSlide, I420_BYTES, readerLife } from '../../src/source/decode.ts'
 import { BT709, units16 } from '../../src/source/host.ts'
 import { i420Layout } from '../../src/source/size.ts'
 import { firstReusable, paintOn, requiredRange } from '../../src/stream/paint.ts'
@@ -13,7 +13,7 @@ import { outputSpan, pieceAt } from '../../src/stream/pieces.ts'
 import { stepAt, timeOf } from '../../src/record/timeline.ts'
 import { thinned, type PlaybackShot } from '../../src/stream/selection.ts'
 import { UnverifiedPictures } from '../../src/stream/unverified.ts'
-import { append, windowOf } from '../../src/stream/window.ts'
+import { append, MAX_BYTES, windowOf } from '../../src/stream/window.ts'
 import { planWords, recorder } from '../render/recorder.ts'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -983,6 +983,53 @@ describe('the frames for a checked output', () => {
       expect(targets).toEqual(transfers.slice(used))
     } finally { painter.destroy() }
     expect(made.every((x) => x.destroyed)).toBe(true)
+  })
+
+  it.for([false, true])('reopens a section reader after trimming inside its open HEVC group (evict %s)', async evict => {
+    const { g, made } = recordingDisplay()
+    const size = { width: 320, height: 240 }
+    const config = { codec: 'hev1.1.6.L90.90', codedWidth: size.width, codedHeight: size.height }
+    const s = windowOf({ id: 1, timescale: 90000, config, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
+    append(s, Array.from({ length: 433 }, (_, i) => {
+      const n = [8, 6, 7][i - 6] ?? i
+      return { time: n / 24, data: Uint8Array.of(n), key: n === 0 || n === 8 || n === 432, open: n === 8 }
+    }))
+    const bytes = new Uint8Array(size.width * size.height * 3 / 2)
+    const opened: number[] = [], slides: number[] = []
+    s.planes = feed => {
+      const { untilClosed, abort } = readerLife()
+      opened.push(feed.stamps![0]!)
+      return {
+        untilClosed, close: abort,
+        slide: (more, removed) => {
+          slides.push(removed)
+          checkSlide(feed, more, removed, 120)
+        },
+        range: async (a, b, take) => {
+          for (let i = a; i <= b; i++) await take(i, bytes, BT709, { native: true, format: 'I420', matrix: 'bt709' })
+          return { verdict: 'frames', rejected: [], failed: [], flushed: [], passes: 1 }
+        },
+      }
+    }
+    const shot = (index: number): PlaybackShot => {
+      const { frames, core } = pieceAt(8, index, 411, 'cut')!
+      const count = frames[1] - frames[0] + 1, step = stepAt(60)
+      return { frames, ...outputSpan(core, 0, false, step), step, verdict: 'moved',
+        moved: { tau: 0.01, lead: 0, tracks: [{ model: 'translation', size: [1080, 1920], matrices: pan(count), support: 1, frames: count }] } }
+    }
+    const painter = await paintOn(g, size)
+    try {
+      const first = shot(0), second = shot(1)
+      const shown = (await painter.begin(s, first, undefined, true))!
+      await shown.prime(first.first + first.outputs - 1)
+      if (evict) append(s, [{ time: 433 / 24, key: false, data: new Uint8Array(MAX_BYTES - 432) }])
+      expect(shown.follow(second)).toBe(!evict)
+      const next = evict ? (await painter.begin(s, second, undefined, true))! : shown
+      expect((await next.draw(second.first))?.frame).toBe(128)
+      expect(slides).toEqual(evict ? [] : [0])
+      expect(opened).toEqual(Array(evict ? 2 : 1).fill(Math.round(8e6 / 24)))
+    } finally { painter.destroy() }
+    expect(made.every(x => x.destroyed)).toBe(true)
   })
 
   it.for([[60, 60, 60, 60], [36, 36, 36, 36], [48, 48, 48, 48], [120, 120, 120, 120], [120, 60, 120, 30]] as const)(

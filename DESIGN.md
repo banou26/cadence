@@ -1536,8 +1536,11 @@ predecessor. Add lookahead only to this list. Later group eviction must
 leave a feed already in use intact. If the first retained HEVC group
 loses its predecessor, remove its leading pictures and keep the rest
 from its key with the original frame numbers. Replace the group so
-a prepared job with the old origin cannot be claimed. Count its full
-compressed bytes until eviction because packets can share storage.
+a prepared job with the old origin cannot be claimed. Rebuild a
+following job that used that group as its predecessor. A display
+reader can slide only to a key in its original packet order. Reopen
+it if trimming crossed that key. Count the group's full compressed
+bytes until eviction because packets can share storage.
 
 WebCodecs still needs 48 packets of lookahead. After a verified AVC IDR the
 worker can borrow real packets from the unfinished group for this purpose. Borrowing a packet never

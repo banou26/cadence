@@ -1196,6 +1196,9 @@ when the original key and then the overlap leave the window. Use the
 measured start to identify the parent and the readable start to report
 the remainder. Count each reported parent once per run by its start
 time, even when its first reported section has an index above zero.
+If the first search was interrupted before any report, retain the
+parent's start and rate. Number a replayed remainder by its first
+readable core, including a short final margin in the last core.
 
 Through 1080p the first scan may take the verified probe picture and
 continue with the same decoder. The group, configuration and timestamps

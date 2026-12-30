@@ -166,7 +166,8 @@ const open = (stall?: 'copy' | 'second copy' | 'queue' | 'first batch' | 'second
     expect(sent.filter(m => m.type === 'original')).toEqual([])
     return sent.filter(m => m.type === 'shot').map(m => [m.piece?.index, m.piece?.final, m.effectivePictureRate])
   }
-  return { clock, append, end, finish, shots, decisions, rate, sections, close, stalled: () => stalled, unblock: pending.resolve }
+  const parent = (at: number) => sent.filter(m => m.type === 'shot')[at]?.piece?.shotStart
+  return { clock, append, end, finish, shots, decisions, rate, sections, parent, close, stalled: () => stalled, unblock: pending.resolve }
 }
 
 afterEach(() => {
@@ -517,6 +518,42 @@ it.for([false, true])('keeps a parent across two overlapping retained scans (int
     expect(run.sections().slice(2)).toEqual([[2, true, undefined]])
     expect({ ...mock.live }).toEqual(released)
   } finally { await run.close() }
+})
+
+it.for([20, 139, 140, 259, 260, 300, 380, 381, 382])('recovers the unreported parent after interruption with first key %i', async first => {
+  const scout = Promise.withResolvers<void>()
+  mock.thirdScout = scout.promise
+  mock.cut = 10
+  mock.extraCuts = [20, 381]
+  mock.keys = [0, first, 390]
+  mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 438))
+  const run = open(undefined, 0)
+  try {
+    run.clock({ pieces: true })
+    run.append(0, 438)
+    await nextTurn()
+    expect(mock.scouted).toBe(3)
+    expect(run.shots().slice(2)).toEqual([])
+    run.clock({ pieces: true, background: true })
+    run.append(438, 1)
+    run.end()
+    run.clock({ pieces: true, ended: true, time: 439 / 24 })
+    scout.resolve()
+    await nextTurn()
+    expect({ ...mock.live }).toEqual(released)
+    run.clock({ pieces: true })
+    await nextTurn()
+    if (first <= 380) {
+      const index = first < 140 ? 0 : first < 260 ? 1 : 2
+      expect(run.shots().slice(2)).toEqual([[first, 380, 'partial shot'], [381, 438, 'still']])
+      expect(run.sections()[2]).toEqual([index, true, undefined])
+      expect(run.parent(2)).toBe(20 / 24)
+    } else {
+      expect(run.shots().slice(2)).toEqual([[first, 438, 'partial shot']])
+      expect(run.sections()[2]).toEqual([undefined, undefined, undefined])
+    }
+    expect({ ...mock.live }).toEqual(released)
+  } finally { scout.resolve(); await run.close() }
 })
 
 it('keeps the original section number when hidden appends evict both earlier cores before reporting', async () => {

@@ -657,6 +657,10 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   return {
     scan, lead, ready, again, pause, trimSpare: saved.trimSpare, loans: saved, destroy,
     // A replay can extend an earlier section even without its luma or first key.
-    get verifiedRange() { return verified && verified.first <= verified.through ? verified : undefined },
+    get verifiedRange() {
+      if (!verified || verified.first > verified.through) return
+      const parent = long && { shot: long.shot, shotStart: long.shotStart, pictureRate: long.pictureRate }
+      return { ...verified, parent }
+    },
   }
 }

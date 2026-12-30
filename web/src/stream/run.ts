@@ -24,7 +24,7 @@ import { decoderFrom, packetReaders } from './decoder.ts'
 import { measureOn, recheck } from './measure.ts'
 import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
-import { coreOf, heldAtJoint, jointOf, pendingAt, tailOf } from './pieces.ts'
+import { coreOf, heldAtJoint, jointOf, MARGIN, pendingAt, PIECE, tailOf } from './pieces.ts'
 import { displayChoice, independentLimit, playbackShot, selectionOf } from './selection.ts'
 import { surfaceGrid, swatchOf } from './swatches.ts'
 import { UnverifiedPictures } from './unverified.ts'
@@ -241,7 +241,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let prefixPackets: number | undefined
   let reported = 0, restart = 0
   // Display plans can be evicted before the last section is reported.
-  let unfinished: { shot: number, shotStart: number, index: number, pictureRate: PictureRate, through: number } | undefined
+  let unfinished: { shot: number, shotStart: number, index?: number, pictureRate: PictureRate, through: number } | undefined
   let interrupting = false
   let opening: { group: Group, controller: AbortController, prefix: boolean } | undefined
   let probed: { group: Group, reader: FrameReader } | undefined
@@ -745,6 +745,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     const range = analyst.verifiedRange
     if (unfinished && range && range.first >= unfinished.shot && range.first <= unfinished.through) {
       unfinished.through = Math.max(unfinished.through, range.through)
+    } else if (range?.parent && range.parent.shot >= reported) {
+      // A seek can interrupt even the first section before any report.
+      unfinished = { ...range.parent, through: range.through }
     }
     interrupting = true
     analyst.pause('dispose')
@@ -1048,9 +1051,16 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           if (closed || start === undefined || last === undefined) return
           // Finish an interrupted long shot with an original section so
           // the previous core can release its pending last drawing.
-          if (unfinished && !d.piece && !d.shot && (measured === reported || measured <= unfinished.through)) {
-            d = { ...d, pictureRate: unfinished.pictureRate, piece: {
-              shot: unfinished.shot, shotStart: unfinished.shotStart, index: unfinished.index + 1,
+          if (unfinished && !d.piece && !d.shot && measured >= unfinished.shot &&
+            (measured === reported || measured <= unfinished.through)) {
+            const { shot, shotStart, pictureRate } = unfinished
+            // Without an earlier report use the first retained core. A short
+            // right margin still belongs to the final core.
+            const index = unfinished.index === undefined
+              ? Math.floor(Math.max(0, Math.min(d.first, d.last + 1 - MARGIN) - shot) / PIECE)
+              : unfinished.index + 1
+            d = { ...d, pictureRate, piece: {
+              shot, shotStart, index,
               frames: [d.first, d.last], core: [d.first, d.last], final: true, end: s.complete && d.last === s.next - 1,
             } }
           }

@@ -2808,7 +2808,8 @@ it('keeps the earlier handoff when the next cycle would run into trailing holds'
   expect(mock.draw.mock.calls[0]![0]).toBe(40)
 })
 
-it.for([1 / 24, 1001 / 24000, 1 / 23.976])('matches sparse reports across the full paused colour window at %s s per frame', async (period) => {
+const colourWindows = [1 / 24, 1001 / 24000, 1 / 23.976].flatMap(period => [false, true].map(paused => ({ period, paused })))
+it.for(colourWindows)('matches sparse colour reports at $period s per frame, visible pause $paused', async ({ period, paused }) => {
   const pixels = 1920 * 1080
   const bytes = new Uint8Array(pixels * 3 / 2).fill(130)
   bytes.fill(88, pixels, pixels * 5 / 4)
@@ -2821,13 +2822,13 @@ it.for([1 / 24, 1001 / 24000, 1 / 23.976])('matches sparse reports across the fu
     },
   }))
   const { handle, sent } = setup()
-  handle(clock(1, 0, false))
+  handle(paused ? pausedAt(1, 0) : clock(1, 0, false))
   handle(fragment(0, 73))
   await nextTurn()
   const swatches = sent.filter(m => m.type === 'swatch')
   const times = swatches.map(m => m.time)
+  expect(times.slice(0, 2)).toEqual((paused ? [1, 3] : [3, 5]).map(time))
   expect(times.length).toBeLessThanOrEqual(256)
-  expect(times[0]).toBeLessThan(0.15)
   expect(times.at(-1)).toBeGreaterThan(89.5)
   // A resume near the end of the preparation window still needs two
   // agreeing samples, even if fast playback skips source drawings.

@@ -16837,3 +16837,28 @@ stage took 1.54% and 8.14% less time. Complete analysis was close,
 checks matched. A further 6260 matched on Radeon 890M, where other
 work had slowed the card and the run took 5.5% longer. A hardware
 control now compares 208 values for each adapter and each luma layout.
+
+## Collecting the first colour sample under a visible pause, 30 December 2026
+
+During playback the first sample needs time to reach the page.
+A visible pause already supplies that time. Allow the next drawing
+from half a frame ahead, preserving the sample pattern and the
+requirement for two matching measurements. At 24 fps this gives
+pictures one and three at the start, previously three and five.
+
+Compared three schedules on the alpha.30 candidate (85e73c76) on
+M6 Chromium 159, four recorded pans and ten sets of three plays.
+Each set used the same local example, with the play order varied.
+The chosen change confirmed the same colours earlier in nine pairs,
+a median 62.8 ms saved. Median paired saving at the first visible
+overlay was 32.8 ms. On the four plays of a pan after a blank lead,
+colour matched 44.5 ms earlier and the overlay appeared 73.8 ms
+earlier by the paired medians. It started later once. A second
+schedule starting on drawing two with a rotated interval sequence
+saved only 0.5 ms at the overlay overall. All 30 plays kept one
+uninterrupted visible interval.
+
+A paused video can already have the entire input window buffered.
+The three frame periods in the tests retain at most 256 swatches
+over 90 seconds. Both schedules still cover all eight phases in
+each set of eight attempts, even where the spacing changes.

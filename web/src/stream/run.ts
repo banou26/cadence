@@ -908,7 +908,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         head: () => clock,
         yield: yieldToDisplay,
         sample: (time, bytes) => {
-          if (closed || clock.colour || clock.sampleColour === false || time < sampleAt || time < clock.time + 0.1) return
+          // A visible pause can use the next drawing. During playback
+          // leave time for the sample to reach the page before presentation.
+          const lead = clock.paused ? 0.5 / 24 : 0.1
+          if (closed || clock.colour || clock.sampleColour === false || time < sampleAt || time < clock.time + lead) return
           // Cover the initial three seconds of preparation and the colour
           // wait. At high speeds the browser can skip several source frames.
           const frames = SWATCH_STEPS[samples % SWATCH_STEPS.length]! + (samples < 48 ? 0 : 8)

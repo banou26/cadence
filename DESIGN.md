@@ -3342,6 +3342,8 @@ The surface grid copies all four bytes of a pixel together and releases
 the mapping before handing the samples to the page.
 
 Keep at most 256 source swatches, one pending surface comparison and eight comparisons per run.
+During a visible pause, the first comparison can use a drawing at least half
+a source frame ahead of the clock. Otherwise leave 100 ms for delivery.
 For the first 48 samples, try one per two source frames on average, covering the
 initial three seconds of display preparation and the colour wait. Then average
 one per ten so the whole 90-second window still fits during a pause. Vary the

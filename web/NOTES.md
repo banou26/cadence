@@ -16559,3 +16559,19 @@ of 1546 million. The three schedules kept every accepted chain and
 region in order. The negative controls removed the third-move test,
 a strict dependency, the return after a hold and the singular-matrix
 check separately. Each changed a test result.
+
+## Read only the requested motion weights, 30 December 2026
+
+During live voting omit point counts and the pass clearing them. Keep
+both for ownership, recording and direct requests. A hold reads one
+weight per group, a redraw share two. Clear the requested words even
+after a dense job. A failed centre requires no offset checks. For a
+match, stop on the first offset ruling out a miss on the same side.
+
+Together with e24a8c2b against alpha.29 (51d0461c), on a Radeon 890M
+in Chrome 158 the chain search used 1319 submissions instead of 1522
+over sixteen pairs of eight 1080p AVC clips. Tracking read 103273152
+bytes instead of 122062464. Chain search took 5.640 instead of 6.012
+seconds. The complete analysis took 119.325 instead of 119.850 seconds,
+a small difference. All 6084 output checks agreed. The two luma
+formats also matched on the dense followed by sparse inputs.

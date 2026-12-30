@@ -2023,7 +2023,10 @@ Only immutable parameters can be reused within that shot. Keep at most 192 such 
 release any overflow with its submission. Read the timestamps directly
 from the mapped buffer. During analysis, only the seven sums and the
 region total of each vote slot are needed on the host. Retain separate
-point counts for callers requesting the diagnostic parts. Decode
+point counts for callers requesting the diagnostic parts. Live votes
+without a diagnostic recording omit the per-point counts, their
+atomic updates and the clearing pass. Ownership still clears and
+accumulates both its counters before every read. Decode
 answers before unmapping. Keep at most one idle staging buffer per
 card for live votes, sized for four groups of 32 slots and their
 timestamps. Map only the bytes in use. An overlapping read uses
@@ -2032,6 +2035,14 @@ when its card closes.
 Discarding a chain also discards its pending matrix uploads. Surviving regions beyond
 the device budget use disjoint views of one readback per follow. Release unused chain
 storage before allocating the track estimator's alignment buffers.
+
+In a strict quarter-pixel check, return the held weight alone for a
+hold, or the off and passed weights for a redraw share. Skip the hold
+counts in a share. Clear every requested sum for an empty group and
+add all other contributions in their original order on both sides.
+A failed centre contributes no weight and is already bad for a hold.
+Otherwise the nine values must all miss on the same side for the
+point to be off. Stop when either side fails, including equality.
 
 When extending a track, a step needs at least 85% of the lesser of two
 texture medians. Fix the track-wide sample before adding moves. Flush

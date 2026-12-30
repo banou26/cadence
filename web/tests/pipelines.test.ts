@@ -59,7 +59,7 @@ type Stage = { name: string, count: number, fails: [string, string], ready: (r: 
 
 /** What `work` gives, all its compiles let go. */
 const done = async <T>(r: Slow, work: Promise<T>) => { await r.rounds(work); return work }
-const chains = (r: Slow, frame = storage(r.device, 16)) => cardOn(r.g, [frame, frame], 0.02, () => new Float32Array(32400), undefined, undefined, true)
+const chains = (r: Slow, frame = storage(r.device, 16)) => cardOn(r.g, [frame, frame], 0.02, () => new Float32Array(32400), undefined, undefined, true, 0, false)
 
 const searching: Stage[] = [
   { name: 'cuts', count: 17, fails: ['cuts cells', 'cuts cols 135'], ready: async (r) => () => cutsOn(r.g) },

@@ -35,7 +35,7 @@ fn textured(i: u32, j: u32) -> bool {
 
 var<workgroup> cellN: array<atomic<u32>, 4>;
 var<workgroup> cellBad: array<atomic<u32>, 4>;
-var<workgroup> wsums: array<array<f32, 3>, 64>;
+var<workgroup> wsums: array<vec2f, 64>;
 
 // A translation after projection changes each coordinate independently. The three diagonal offsets
 // supply the columns and rows of all nine samples. Only the centre needs a neighbourhood range.
@@ -45,21 +45,30 @@ fn strictValue(x: f32, y: f32) -> f32 {
 }
 
 // tracks._strict over the nine offset pairs at every point, and per cell of 4 x 4 points
-// _holds' rule (n >= 8 points seen, those seen and off or failing <= f32(0.1) n); four cells a workgroup. Sums a
-// workgroup into parts: the region's weight where its cell holds (16 a cell), _redrawn's w off and w (w = the weight
-// where seen and passed)
+// _holds' rule (n >= 8 seen and at most 10% bad). Store only the held
+// weight for a hold or the off and passed weights for a redraw share.
 @compute @workgroup_size(64)
 fn strict(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  if (li < 4u) { atomicStore(&cellN[li], 0u); atomicStore(&cellBad[li], 0u); }
-  workgroupBarrier();
+  let hold = pr.hold == 1u;
+  let width = select(2u, 1u, hold);
+  let group = wg.y * 60u + wg.x;
+  let at = group * 4u;
+  let weights = vec4f(region[at], region[at + 1u], region[at + 2u], region[at + 3u]);
+  if (all((bitcast<vec4u>(weights) & vec4u(0x7fffffffu)) == vec4u(0u))) {
+    if (li < width) { parts[group * width + li] = 0.0; }
+    return;
+  }
+  if (hold) {
+    if (li < 4u) { atomicStore(&cellN[li], 0u); atomicStore(&cellBad[li], 0u); }
+    workgroupBarrier();
+  }
   let c = li / 16u;
   let pt = li % 16u;
   let cx = 4u * wg.x + c;
   let cy = wg.y;
   let i = 4u * cy + pt / 4u;
   let j = 4u * cx + pt % 4u;
-  let a = aAt(i, j);
-  let w = region[cy * CW + cx];
+  let w = weights[c];
   var seen = false;
   var passed = false;
   var off = false;
@@ -72,34 +81,41 @@ fn strict(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li:
     }
     seen = samples[0].inside && samples[1].inside && samples[2].inside;
     if (seen) {
+      let a = aAt(i, j);
       let mid = readingAt(samples[1], x, y);
       passed = mid.r <= pr.t1;
-      var lo = mid.value;
-      var hi = mid.value;
-      for (var col = 0u; col < 3u; col++) {
-        for (var row = 0u; row < 3u; row++) {
+      // A match at any offset rules out a miss on both sides. A failed
+      // centre already makes the point bad for holds and weightless for shares.
+      let delta = mid.value - a;
+      off = passed && abs(delta) > pr.t1;
+      let above = delta > 0.0;
+      for (var col = 0u; col < 3u && off; col++) {
+        for (var row = 0u; row < 3u && off; row++) {
           if (col == 1u && row == 1u) { continue; }
           let value = strictValue(samples[col].ix, samples[row].iy);
-          lo = min(lo, value);
-          hi = max(hi, value);
+          let difference = value - a;
+          off = select(-difference, difference, above) > pr.t1;
         }
       }
-      off = lo - a > pr.t1 || a - hi > pr.t1;
     }
   }
-  if (seen) { atomicAdd(&cellN[c], 1u); }
-  if (seen && (off || !passed)) { atomicAdd(&cellBad[c], 1u); }
+  if (hold) {
+    if (seen) { atomicAdd(&cellN[c], 1u); }
+    if (seen && (off || !passed)) { atomicAdd(&cellBad[c], 1u); }
+    workgroupBarrier();
+    let n = f32(atomicLoad(&cellN[c]));
+    let bad = f32(atomicLoad(&cellBad[c]));
+    let held = n >= 8.0 && bad <= prod(pr.keep, n, pr.zero);
+    wsums[li] = vec2f(select(0.0, w, held), 0.0);
+  } else {
+    let wsp = select(0.0, w, seen && passed);
+    wsums[li] = vec2f(select(0.0, wsp, off), wsp);
+  }
   workgroupBarrier();
-  let n = f32(atomicLoad(&cellN[c]));
-  let bad = f32(atomicLoad(&cellBad[c]));
-  let held = n >= 8.0 && bad <= prod(pr.keep, n, pr.zero);
-  let wsp = select(0.0, w, seen && passed);
-  wsums[li] = array<f32, 3>(select(0.0, w, held), select(0.0, wsp, off), wsp);
-  workgroupBarrier();
-  if (li < 3u) {
+  if (li < width) {
     var s = 0.0;
     for (var p = 0u; p < 64u; p++) { s = s + wsums[p][li]; }
-    parts[(wg.y * 60u + wg.x) * 3u + li] = s;
+    parts[group * width + li] = s;
   }
 }
 

@@ -531,9 +531,28 @@ const linkSparse = async (power: Power, full: boolean) => {
   }
   const lum = [storage(g.device, blank()), storage(g.device, stripes)]
   const card = await cardOn(g, lum, 1 / 128, () => new Float32Array(CELLS), undefined, undefined, full)
+  const live = await cardOn(g, lum, 1 / 128, () => new Float32Array(CELLS), undefined, undefined, full, 0, false)
   const shift = (x: number) => [1, 0, x, 0, 1, 0, 0, 0, 1]
+  let checked = 0, wrong = 0
+  const compare = async (c: Card, region: number, paired: boolean) => {
+    const m = shift(128)
+    const jobs = (paired ? [null, shift(64)] : [null]).map(base => ({
+      q: 0, region, asks: [{ seen: region, base, ms: paired ? [m] : [m, shift(256)] }],
+    }))
+    const batch = c.queue(jobs, !paired)
+    const data = new Uint32Array(await c.flush(batch.reads))
+    const at = paired ? 0 : 8
+    return [...data.subarray(at, at + 7), ...data.subarray(at + 8, at + 15)]
+  }
   const ask = async (weights: Float32Array) => {
     const seen = card.put(weights)
+    const other = live.put(weights)
+    for (const paired of [false, true]) {
+      const expected = await compare(card, seen, paired)
+      const got = await compare(live, other, paired)
+      checked += expected.length
+      wrong += expected.filter((v, i) => v !== got[i]).length
+    }
     const { sum } = await card.ask(0, seen, [{ seen, base: null, ms: [shift(128), shift(256)] }])
     return { sum, parts: card.last.parts[0]! }
   }
@@ -549,8 +568,9 @@ const linkSparse = async (power: Power, full: boolean) => {
     const empty = await ask(cells.fill(-0))
     cells[4] = 2 ** -88
     const tiny = await ask(cells)
-    return { dense, sparse, empty, tiny, uncaptured: g.uncaptured }
+    return { dense, sparse, empty, tiny, checked, wrong, uncaptured: g.uncaptured }
   } finally {
+    live.destroy()
     card.destroy()
     for (const b of lum) b.destroy()
   }

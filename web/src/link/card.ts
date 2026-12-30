@@ -122,9 +122,11 @@ export type Card = Ops<number> & {
 const ENTRIES = ['prepareAxes', 'vote', 'votePair', 'reduce', 'total', 'owned', 'carry', 'keep', 'fromCounts', 'keepCounts', 'zero'] as const
 
 /** What `cardOn` runs. A caller can ask for it ahead of the first shot that needs it. */
-export const cardPipes = (device: GPUDevice, fullLuma: boolean) => {
+export const cardPipes = (device: GPUDevice, fullLuma: boolean, countPoints = true) => {
   const code = arithmetic + '\n' + voteWgsl
-  return eachOf(ENTRIES, (e) => pipeline(device, e, code, fullLuma ? { FULL_LUMA: 1 } : {}, e))
+  const format: Record<string, number> = fullLuma ? { FULL_LUMA: 1 } : {}
+  const vote = countPoints ? format : { ...format, COUNT_POINTS: 0 }
+  return eachOf(ENTRIES, (e) => pipeline(device, e, code, e === 'vote' || e === 'votePair' ? vote : format, e))
 }
 
 /** Measurements over packed half or full float luma. Each decisive input is either one candidate's weights
@@ -139,7 +141,8 @@ export const cardOn = async (
   if (!Number.isFinite(retainBytes) || retainBytes < 0) throw new RangeError('Invalid region budget.')
   const capacity = Math.floor(retainBytes / REGION_BYTES)
   const { device } = g
-  const pipes = await cardPipes(device, fullLuma)
+  const countPoints = keepParts || tapOn()
+  const pipes = await cardPipes(device, fullLuma, countPoints)
   const mats = storage(device, MATS * 72)
   const axes = storage(device, SLOTS * COLUMNS * 16)
   const parts = storage(device, SLOTS * GROUPS * 7 * 4)
@@ -321,7 +324,7 @@ export const cardOn = async (
     const slots = slotsOf(questions) - questions.length + start
     const paired = !totals && predictionOf(questions)
     stats.asks += questions.length
-    run('zero', [params({ slot: 0, count: SLOTS }), undefined, undefined, undefined, undefined, undefined, counts], 1)
+    if (countPoints) run('zero', [params({ slot: 0, count: SLOTS }), undefined, undefined, undefined, undefined, undefined, counts], 1)
     let slot = start
     questions.forEach(({ q, region, asks }, i) => {
       if (totals) run('total', [params({ slot: i }), undefined, undefined, undefined, bufOf(region), undefined, undefined, sums], 1)

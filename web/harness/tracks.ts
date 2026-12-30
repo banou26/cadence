@@ -531,7 +531,46 @@ const heldCells = async (power: Power, full: boolean) => {
   }
 }
 
-const entries = { heldCells, alignCells, alignPairs, tracksParts, tracksWhole, tracksOwn, measureEdge, searchWide, searchMask, searchPartitions, alignStale }
+// The left field agrees with the first frame. The right one reverses its
+// stripes, so its range passes but every quarter-pixel reading lies outside.
+const strictFields = async (power: Power, full: boolean) => {
+  const g = await gpu(power)
+  const frame = (which: number) => {
+    const line = full ? new Float32Array(1920) : new Uint16Array(1920)
+    for (let x = 0; x < line.length; x++) {
+      const value = ((x >> 1) & 1) ? 0.75 : 0.25
+      const pixel = which === 2 ? 0 : which === 1 && x >= 960 ? 1 - value : value
+      line[x] = full ? pixel : f16bits(pixel)
+    }
+    const data = full ? new Float32Array(1920 * 1080) : new Uint16Array(1920 * 1080)
+    for (let y = 0; y < 1080; y++) data.set(line, 1920 * y)
+    return storage(g.device, data)
+  }
+  const frames = [frame(0), frame(1), frame(2)]
+  const card = await cardOn(g, frames, 1 / 64, () => new Float32Array(CELLS), undefined, undefined, full)
+  const tr = await tracksOn(g, card, frames, () => frames[0]!, 1 / 64)
+  const values = new Float32Array(CELLS)
+  const job = (q: number) => ({ q, region: card.put(values), m: IDENTITY_MATRIX })
+  try {
+    const empty = job(0)
+    values.fill(1)
+    const all = job(0)
+    values.fill(0)
+    values[240 * 34 + 12] = 1
+    values[240 * 54 + 180] = 0.25
+    const mixed = job(0), failed = job(1)
+    const jobs = [all, mixed, failed, empty, mixed]
+    const held = await tr.ops.strict!(jobs, jobs.length, 'held')
+    const share = await tr.ops.strict!(jobs, jobs.length, 'share')
+    return { held: held.slice(1), share: share.slice(1), uncaptured: [...g.uncaptured] }
+  } finally {
+    tr.destroy()
+    card.destroy()
+    for (const b of frames) b.destroy()
+  }
+}
+
+const entries = { strictFields, heldCells, alignCells, alignPairs, tracksParts, tracksWhole, tracksOwn, measureEdge, searchWide, searchMask, searchPartitions, alignStale }
 
 declare global {
   interface Window {

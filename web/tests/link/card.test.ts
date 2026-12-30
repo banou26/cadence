@@ -367,6 +367,46 @@ it('keeps a large state intact and limits later groups without a GPU clock', asy
 })
 
 describe('strict sums for multiple pairs', () => {
+  it.for(['held', 'share'] as const)('reads only the requested strict totals, switching after a %s batch', async (first) => {
+    const r = recorder({ timestamps: true, rate: () => 10 })
+    const { device } = r.g
+    const frame = storage(device, 16)
+    const card = await cardOn(r.g, [frame, frame], 0.02, cells)
+    const tr = await tracksOn(r.g, card, [frame, frame], () => frame, 0.02)
+    const job = { q: 0, region: card.put(cells()), m: IDENTITY_MATRIX }
+    const flush = card.flush
+    try {
+      for (const kind of [first, first === 'held' ? 'share' : 'held', first] as const) {
+        const size = kind === 'held' ? 8100 : 16200
+        let read = 0
+        card.flush = async (requests) => {
+          const buffer = await flush(requests)
+          expect(requests.map(([, offset, bytes]) => [offset, bytes])).toEqual(requests.map(() => [0, 4 * size]))
+          const f = new Float32Array(buffer)
+          for (let i = 0; i < requests.length; i++) {
+            const n = ++read
+            f[i * size] = n
+            if (kind === 'held') f[(i + 1) * size - 1] = n
+            else {
+              f[i * size + 1] = 32
+              f[(i + 1) * size - 2] = 1
+              f[(i + 1) * size - 1] = 8
+            }
+          }
+          return buffer
+        }
+        const got = await tr.ops.strict!(Array(20).fill(job), 20, kind)
+        expect(got).toEqual(Array.from({ length: 20 }, (_, i) => kind === 'held' ? (i + 1) / 8 : (i + 2) / 40))
+      }
+    } finally {
+      tr.destroy()
+      card.destroy()
+      frame.destroy()
+    }
+    expect(r.stale).toEqual([])
+    expect(r.made.every(b => b.destroyed)).toBe(true)
+  })
+
   it('reconstructs all nine quarter-pixel positions from three projections, including perspective', async () => {
     const { g } = recorder()
     const frame = storage(g.device, 16)
@@ -404,7 +444,7 @@ describe('strict sums for multiple pairs', () => {
     expect(tr.stats.strict).toBe(33)
     expect(tr.stats.holds).toBe(2)
     expect(await tr.ops.strict!(list, 2, 'held')).toHaveLength(kind === 'fast' ? 16 : 2)
-    expect(r.made.filter((b) => !b.destroyed && b.bytes === 8100 * 3 * 4)).toHaveLength(kind === 'fast' ? 16 : 1)
+    expect(r.made.filter((b) => !b.destroyed && b.bytes === 8100 * 2 * 4)).toHaveLength(kind === 'fast' ? 16 : 1)
     tr.destroy()
     card.destroy()
     frame.destroy()
@@ -1200,4 +1240,36 @@ it('discards out-of-order pass timings and never carries a split into another su
   frame.destroy()
   expect(r.stale).toEqual([])
   expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+})
+
+it.for([false, true])('omits point counters only on the live vote pipelines, full luma %s', async (full) => {
+  const r = recorder()
+  const { device } = r.g
+  const frame = storage(device, 16)
+  using build = vi.spyOn(device, 'createComputePipelineAsync')
+  for (const details of [true, false, true]) {
+    const card = await cardOn(r.g, [frame, frame], 0.02, cells, undefined, undefined, full, 0, details)
+    const zero = r.calls.find(line => line.startsWith('createComputePipelineAsync ') && line.includes(' zero '))!.split(' ')[1]
+    try {
+      const region = card.put(cells())
+      const at = r.calls.length
+      const m = translation(2, 0)
+      await card.ask(0, region, [{ seen: region, base: null, ms: [m] }])
+      const batch = card.queue([null, translation(1, 0)].map(base => ({ q: 0, region, asks: [{ seen: region, base, ms: [m] }] })), false)
+      batch.answers(await card.flush(batch.reads))
+      await card.owned([{ q: 0, own: m, others: [], hold: false }])
+      expect(r.calls.slice(at).filter(line => line === `  setPipeline ${zero}`)).toHaveLength(details ? 3 : 1)
+    } finally {
+      card.destroy()
+    }
+  }
+  for (const entry of ['vote', 'votePair']) {
+    const made = build.mock.calls.map(([d]) => d).filter(d => d.label === entry)
+    expect(made.map(d => d.compute.constants?.COUNT_POINTS ?? 1)).toEqual([1, 0])
+    expect(made.map(d => d.compute.constants?.FULL_LUMA ?? 0)).toEqual([Number(full), Number(full)])
+  }
+  expect(build.mock.calls).toHaveLength(13)
+  frame.destroy()
+  expect(r.stale).toEqual([])
+  expect(r.made.every(b => b.destroyed)).toBe(true)
 })

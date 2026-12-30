@@ -23,7 +23,7 @@ export const compileScan = async (device: GPUDevice, size: Size, depth?: 8 | 10)
 export const compileAhead = async (device: GPUDevice) => {
   const unit16 = scale16Of(units16())
   const stages = [
-    () => cardPipes(device, true),
+    () => cardPipes(device, true, false),
     () => trackPipes(device, true),
     () => orderPipes(device, unit16),
     () => allOf({ engine: enginePipes(device, 'reference', REFERENCE), gate: gatePipes(device, 'reference', unit16, 'full') }),

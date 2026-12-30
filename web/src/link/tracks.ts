@@ -78,28 +78,38 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   const strict = async (jobs: StrictJob<number>[], required: number, kind: 'held' | 'share') => {
     if (required > jobs.length) throw new RangeError('more strict readings required than supplied')
     const out: number[] = []
+    const held = kind === 'held'
+    const words = 8100 * (held ? 1 : 2)
     while (out.length < required) {
       const group = jobs.slice(out.length, out.length + (strictPace.ready() ? 16 : 1))
       stats.strict += group.length
       if (kind === 'held') stats.holds += group.length
       const reads = group.map(({ q, region, m }, i): [GPUBuffer, number, number] => {
         const steps = [mul(translation(-0.25, -0.25), m), m, mul(translation(0.25, 0.25), m)]
-        const inputs = project(steps, { keep: 0.1 }, frames[q], frames[q + 1])
-        const buffer = parts[i] ??= storage(device, 8100 * 3 * 4)
+        const inputs = project(steps, { keep: 0.1, hold: Number(held) }, frames[q], frames[q + 1])
+        const buffer = parts[i] ??= storage(device, 8100 * 2 * 4)
         inputs[4] = card.bufferOf(region)
         inputs[5] = buffer
         run('strict', inputs, 60, 135)
-        return [buffer, 0, 8100 * 3 * 4]
+        return [buffer, 0, words * 4]
       })
       const data = await card.flush(reads)
       strictPace.seen(group.length, card.stats.lastGpu)
       stats.reads++
       settle()
       for (let i = 0; i < group.length; i++) {
-        const sums = new Float32Array(data, i * 8100 * 3 * 4, 8100 * 3)
-        let held = 0, off = 0, w = 0
-        for (let k = 0; k < 8100; k++) { held += sums[3 * k]!; off += sums[3 * k + 1]!; w += sums[3 * k + 2]! }
-        out.push(kind === 'held' ? f32(held) / 16 : f32(off) / Math.max(f32(w), 1e-9))
+        const sums = new Float32Array(data, i * words * 4, words)
+        let total = 0, weight = 0
+        if (held) {
+          for (const value of sums) total += value
+          out.push(f32(total) / 16)
+        } else {
+          for (let k = 0; k < words; k += 2) {
+            total += sums[k]!
+            weight += sums[k + 1]!
+          }
+          out.push(f32(total) / Math.max(f32(weight), 1e-9))
+        }
       }
     }
     return out

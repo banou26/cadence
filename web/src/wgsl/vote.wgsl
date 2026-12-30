@@ -5,6 +5,7 @@
 // bilinear read of b's 3 x 3 minimum, maximum, value and mean (CUDA's arithmetic: arithmetic.wgsl's bi and mix4).
 // _carry reads a region of cells as the reference's CPU does (it carries on the CPU).
 
+override COUNT_POINTS: bool = true;
 const PW: u32 = 960u;
 const PH: u32 = 540u;
 const CW: u32 = 240u;
@@ -339,10 +340,10 @@ fn compareVote(r0: Reading, rk: Reading, w: f32, li: u32, i: u32, j: u32, slot: 
     for (var p = 0u; p < 64u; p++) {
       let v = terms[p][li];
       sum = sum + v;
-      if (v > 0.0) { n++; }
+      if (COUNT_POINTS && v > 0.0) { n++; }
     }
     parts[part + li] = sum;
-    if (n > 0u) { atomicAdd(&counts[slot * 8u + li], n); }
+    if (COUNT_POINTS && n > 0u) { atomicAdd(&counts[slot * 8u + li], n); }
   }
 }
 

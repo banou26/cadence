@@ -77,7 +77,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-type Entries = Record<'heldCells' | 'alignCells' | 'alignPairs' | 'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge' | 'searchWide' | 'searchMask' | 'searchPartitions' | 'alignStale', (...a: unknown[]) => unknown>
+type Entries = Record<'strictFields' | 'heldCells' | 'alignCells' | 'alignPairs' | 'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge' | 'searchWide' | 'searchMask' | 'searchPartitions' | 'alignStale', (...a: unknown[]) => unknown>
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { tracks: Entries }).tracks[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
@@ -89,6 +89,11 @@ type Whole = {
 }
 
 onBoth('stationary cells', (power) => {
+  it.for([false, true])('reads only the needed strict weights after a dense grid, full luma %s', { timeout: 60_000 }, async (full) => {
+    const r = await call('strictFields', power, full)
+    expect(r).toEqual({ held: [1, 0, 0, 1], share: [0.2, 0, 0, 0.2], uncaptured: [] })
+  })
+
   it.for([false, true])('keeps point votes separate from the 12-point rule with full luma %s', { timeout: 60_000 }, async (full) => {
     const r = await call('heldCells', power, full)
     expect(r).toEqual({ values: [1, 0, 0.5, 0, 1, 0, 1, 1, 15 / 16], uncaptured: [] })

@@ -3,9 +3,9 @@ import type { Pair, Shift, State } from '../../src/analyse/cuts.ts'
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { aloneOf, blank, BLOCKS, goes, gridOf, judgeOf, offerOf, overlayOf, peeled, REF, round, setOrder, shareOf, start, step, WEIGHTS } from '../../src/analyse/cuts.ts'
+import { aloneOf, blank, BLOCKS, goes, gridOf, judgeOf, motionOf, offerOf, overlayOf, peeled, REF, round, setOrder, shareOf, start, step, WEIGHTS } from '../../src/analyse/cuts.ts'
 import { callsOf, f32File, framesOf, have, hexOf, maskOf, pairsOf, RANGES, rangeOf, replay, stepOf } from './cuts-golden.ts'
 
 // The cut finder's host rules (src/analyse/cuts.ts) against the reference at the golden cases' commit: its constants,
@@ -207,6 +207,52 @@ const strip = (p: Pair & { n?: number, offered?: Shift[], offset?: number, peaks
 }
 
 describe('packed cut evidence', () => {
+  it('expands only the two trail masks, keeping flat tops out of the peak vote and the first tied zoom', async () => {
+    const layer = (peak: Shift, hits: number[], flat: number[] = [], rest: number[] = []) => {
+      const tops: Shift[] = [[20, 20]]
+      const offered = offerOf([peak], tops)
+      const ok = new Uint32Array(offered.length * BLOCKS / 32)
+      for (const [row, blocks] of [[0, hits], [9, flat], [offered.length - 1, rest]] as const) {
+        for (const bit of blocks) ok[row * BLOCKS / 32 + (bit >> 5)]! |= 1 << (bit & 31)
+      }
+      return { offered, ok, peaks: [peak], tops }
+    }
+    const tells = new Uint8Array(BLOCKS + 2).fill(1).subarray(1, -1)
+    const first = { ...layer([2, 4], [0, 31], [], [31]), tells }
+    const zooms = [first, layer([5, -4], [32], [17, 64]), layer([8, 9], [63, 479, 17]), layer([8, 10], [32, 63]), layer([2, 4], [])]
+    const two = new Uint8Array(BLOCKS)
+    for (const bit of [0, 31, 32, 63, 64, 479]) two[bit] = 1
+    const before = zooms.map(z => z.ok.slice())
+    let expanded = 0
+    vi.stubGlobal('Uint8Array', new Proxy(Uint8Array, { construct(target, args) {
+      const array = Reflect.construct(target, args) as Uint8Array
+      if (array.length === BLOCKS) expanded++
+      return array
+    } }))
+    try {
+      const { pair, step } = judgeOf(first)
+      const motion = motionOf(tells, two, zooms)
+      const alone = aloneOf(tells, first.ok)
+      const shared = await shareOf(first, [0, 2, 4], async () => { throw new Error('shift was already measured') })
+      expect(expanded).toBe(2)
+      expect([pair.led, alone, shared]).toEqual([2 / BLOCKS, (BLOCKS - 2) / BLOCKS, 1 / (BLOCKS - 1)])
+      expect(step.moved?.[0]).toBe(1)
+      expect(step.moved?.[31]).toBe(0)
+      expect(motion).toEqual({ x: 3 / (BLOCKS - 1), motion: [REF.ZOOMS[1], 8, 9] })
+    } finally { vi.unstubAllGlobals() }
+    expect(zooms.map(z => z.ok)).toEqual(before)
+    expect(tells.every(v => v === 1)).toBe(true)
+  })
+
+  it('refuses a missing shift even when all candidate scores are zero', () => {
+    const peaks: Shift[] = [[4, -3]]
+    const offered = offerOf(peaks, [])
+    for (const lost of offered) {
+      const m = { peaks, tops: [], offered: offered.filter(x => x !== lost), tells: new Uint8Array(BLOCKS), ok: new Uint32Array(offered.length * BLOCKS / 32) }
+      expect(() => judgeOf(m)).toThrow('Missing cut measurement')
+    }
+  })
+
   it('keeps the first peak, the other peaks and extra shifts distinct across word boundaries', () => {
     const peaks: Shift[] = [[0, 0], [1, 1], [1, 2]]
     const tops: Shift[] = [[3, 4]]
@@ -256,6 +302,20 @@ describe('the steady overlay of a trail', () => {
     expect(overlayOf(row(23))).toEqual(new Uint8Array(BLOCKS).fill(1, 0, 24).fill(1, 30, 54))
     expect(overlayOf(row(22))).toBeNull()
     expect(overlayOf(Array.from({ length: 12 }, () => make(null, 0, BLOCKS)))).toBeNull()
+  })
+
+  it.for([0, 1, 2, 3])('keeps the last column separate from the next row on masks at byte offset %i', offset => {
+    const backing = new Uint8Array(BLOCKS + 6).fill(255)
+    const moved = backing.subarray(offset, offset + BLOCKS).fill(0)
+    for (let y = 0; y < 16; y++) moved[30 * y + 29] = 1
+    moved.fill(1, 60, 79)
+    const original = backing.slice()
+    const trail = Array.from({ length: REF.TRAIL }, () => ({ ...make([1, 4], 0, 0), moved }))
+    const expected = new Uint8Array(BLOCKS)
+    for (let y = 0; y < 16; y++) expected.fill(1, 30 * y + 28, 30 * y + 30)
+    for (let y = 1; y < 4; y++) expected.fill(1, 30 * y, 30 * y + 20)
+    expect(overlayOf(trail)).toEqual(expected)
+    expect(backing).toEqual(original)
   })
 })
 

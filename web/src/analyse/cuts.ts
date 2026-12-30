@@ -152,8 +152,8 @@ for (let i = 0; i < flags.length; i++) {
   for (let bit = 0; bit < 4; bit++) bytes[4 * i + bit] = (i >> bit) & 1
 }
 
-// Combine the card's packed rows before expanding the one mask the trail needs.
-const matches = (bits: Uint32Array, rows?: number[]) => {
+// Leave block flags in the GPU's packed order until the trail actually needs a byte mask.
+const combine = (bits: Uint32Array, rows?: number[]) => {
   const packed = new Uint32Array(WORDS)
   const count = rows?.length ?? bits.length / WORDS
   for (let s = 0; s < count; s++) {
@@ -161,6 +161,10 @@ const matches = (bits: Uint32Array, rows?: number[]) => {
     if (at < 0 || at + WORDS > bits.length) throw new Error('Missing cut measurement')
     for (let i = 0; i < WORDS; i++) packed[i]! |= bits[at + i]!
   }
+  return packed
+}
+
+const unpack = (packed: Uint32Array) => {
   const words = new Uint32Array(BLOCKS / 4)
   for (let i = 0; i < WORDS; i++) {
     let word = packed[i]!
@@ -169,27 +173,80 @@ const matches = (bits: Uint32Array, rows?: number[]) => {
   return new Uint8Array(words.buffer)
 }
 
-const atRest = ({ ok, offered }: Zoomed) => matches(ok, [indexOf(offered, [0, 0])])
-const around = ({ ok, offered }: Zoomed, p: Shift) => matches(ok, round(p).map((s) => indexOf(offered, s)))
+const atRest = ({ ok, offered }: Zoomed) => combine(ok, [indexOf(offered, [0, 0])])
+
+const nearRows = ({ ok, offered }: Zoomed, [row, col]: Shift) => {
+  const rows: number[] = []
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    const x = col + dx, y = row + dy
+    let i = 0
+    while (i < offered.length && (offered[i]![0] !== y || offered[i]![1] !== x)) i++
+    if (i === offered.length) throw new Error('Missing cut measurement')
+    rows.push(i)
+  }
+  return combine(ok, rows)
+}
+
+const compress = (mask: Mask) => {
+  const packed = new Uint32Array(WORDS)
+  for (let i = 0; i < WORDS; i++) {
+    let word = 0
+    for (let j = 0; j < 32; j++) word |= mask[32 * i + j]! << j
+    packed[i] = word
+  }
+  return packed
+}
+
+// Sum neighbouring bits into pairs, nibbles and then bytes. The high
+// byte of the product totals all four partial counts, at most 32.
+const bitsIn = (v: number) => {
+  v -= (v >>> 1) & 0x55555555
+  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333)
+  return Math.imul((v + (v >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24
+}
+
+const overlap = (a: Uint32Array, b = a) => {
+  let n = 0
+  for (let i = 0; i < WORDS; i++) n += bitsIn(a[i]! & b[i]!)
+  return n
+}
+
+const movingOf = (m: Zoomed, known: Uint32Array) => {
+  const out = atRest(m)
+  for (let i = 0; i < WORDS; i++) out[i] = known[i]! & ~out[i]!
+  return out
+}
 
 /** `_judge`: a pair's numbers and its step from its measurements. */
 export const judgeOf = (m: Measured, back = 1): { pair: Pair, step: Step } => {
   const { peaks, ok, tells } = m
-  const shifts = peaks.filter((p) => !same(p, [0, 0]))
-  const still = and(tells, not(atRest(m)))
-  // The identity cannot contribute to a move after removing the blocks it explains.
-  // Only the unexplained count also considers shifts around a peak's flat top.
-  const led = peaks.length ? around(m, peaks[0]!) : undefined
-  const moved = shifts.map((p) => and(still, p === peaks[0] ? led! : around(m, p)))
-  const missed = and(tells, not(matches(ok)))
-  const n = count(tells)
+  const known = compress(tells)
+  const active = movingOf(m, known)
+  const missing = combine(ok)
+  let n = 0, lost = 0
+  for (let i = 0; i < WORDS; i++) {
+    n += bitsIn(known[i]!)
+    missing[i] = known[i]! & ~missing[i]!
+    lost += bitsIn(missing[i]!)
+  }
   const share = mean(n, BLOCKS)
-  const unexplained = count(missed) / Math.max(n, 1)
-  const sizes = moved.map(count)
-  const k = sizes.length ? sizes.indexOf(Math.max(...sizes)) : -1
+  const unexplained = lost / Math.max(n, 1)
+  let led = 0, best = -1, shift: Shift | null = null, winner: Uint32Array | undefined
+  for (const p of peaks) {
+    const identity = p[0] === 0 && p[1] === 0
+    if (identity && p !== peaks[0]) continue
+    const hits = nearRows(m, p)
+    if (p === peaks[0]) led = overlap(known, hits) / Math.max(n, 1)
+    if (identity) continue
+    const support = overlap(active, hits)
+    if (support > best) { shift = p; winner = hits; best = support }
+  }
+  if (winner) for (let i = 0; i < WORDS; i++) winner[i]! &= active[i]!
+  const moved = winner ? unpack(winner) : null
+  const missed = unpack(missing)
   return {
-    pair: { ...blank(), tells: share, unexplained, cut: share >= REF.TELLS && unexplained >= REF.CUT, back, lead: peaks[0] ?? null, led: led ? count(and(tells, led)) / Math.max(n, 1) : 0 },
-    step: { shift: k < 0 ? null : shifts[k]!, moved: k < 0 ? null : moved[k]!, tells, missed },
+    pair: { ...blank(), tells: share, unexplained, cut: share >= REF.TELLS && unexplained >= REF.CUT, back, lead: peaks[0] ?? null, led },
+    step: { shift, moved, tells, missed },
   }
 }
 
@@ -199,7 +256,10 @@ export const blank = (): Pair => ({
 })
 
 /** `_alone`: of `own` (a's textured blocks, under the scene), the share no offered shift explains. */
-export const aloneOf = (own: Mask, ok: Uint32Array) => count(and(own, not(matches(ok)))) / Math.max(count(own), 1)
+export const aloneOf = (own: Mask, ok: Uint32Array) => {
+  const n = count(own)
+  return (n - overlap(compress(own), combine(ok))) / Math.max(n, 1)
+}
 
 /** One zoom of `_motion`: its peaks, offered shifts and their blocks that reach MATCH. */
 export type Zoomed = { peaks: Shift[], offered: Shift[], ok: Uint32Array }
@@ -211,35 +271,38 @@ export type Zoomed = { peaks: Shift[], offered: Shift[], ok: Uint32Array }
 export const motionOf = (tells: Mask, two: Mask, zooms: Zoomed[]): { x: number, motion: Motion | null } => {
   const scales = [0, ...REF.ZOOMS]
   const first = zooms[0]!
-  const moving = and(tells, not(atRest(first)))
-  const good = and(moving, two)
-  const wholes: Mask[] = [], counts: number[] = [], motions: Motion[] = []
-  zooms.forEach((z, j) => {
-    // (41e39a5) a zoom's whole takes every shift offered, the tops' included (x rises); the one motion, the peaks alone
-    wholes.push(and(tells, matches(z.ok)))
-    for (const p of z.peaks) {
-      counts.push(count(and(good, around(z, p))))
-      motions.push([scales[j]!, p[0], p[1]])
+  const moving = movingOf(first, compress(tells))
+  const good = compress(two)
+  for (let i = 0; i < WORDS; i++) good[i]! &= moving[i]!
+  // Every shift contributes to coverage, including flat tops. Only peaks can win a motion.
+  const explained = combine(first.ok)
+  let zoom = explained, bestZoom = -1, most = -1, motion: Motion | null = null
+  for (let j = 0; j < zooms.length; j++) {
+    const z = zooms[j]!
+    if (j) {
+      const found = combine(z.ok)
+      const moves = overlap(moving, found)
+      if (moves > bestZoom) { bestZoom = moves; zoom = found }
     }
-  })
-  const moves = wholes.slice(1).map((w) => count(and(w, moving)))
-  const zoom = wholes[1 + moves.indexOf(Math.max(...moves))]!
-  const explained = wholes[0]!
-  for (let i = 0; i < BLOCKS; i++) explained[i]! |= zoom[i]!
-  const x = count(and(explained, good)) / Math.max(count(moving), 1)
-  return { x, motion: counts.length ? motions[counts.indexOf(Math.max(...counts))]! : null }
+    for (const p of z.peaks) {
+      const votes = overlap(good, nearRows(z, p))
+      if (votes > most) { most = votes; motion = [scales[j]!, p[0], p[1]] }
+    }
+  }
+  for (let i = 0; i < WORDS; i++) explained[i]! |= zoom[i]!
+  return { x: overlap(explained, good) / Math.max(overlap(moving), 1), motion }
 }
 
 /** `_share`: of the moving blocks of c to d (textured in both, the identity under MATCH), the share the motion explains
  * (d zoomed by its scale, its shift's nine), or null under MOVES of them. */
 export const shareOf = async (pair: Measured, motion: Motion, measure: (shifts: Shift[]) => Promise<Uint32Array>) => {
-  const moving = and(pair.tells, not(atRest(pair)))
-  const n = count(moving)
+  const moving = movingOf(pair, compress(pair.tells))
+  const n = overlap(moving)
   if (n < REF.MOVES) return null
   const shifts = round([motion[1], motion[2]])
   const rows = motion[0] === 0 ? shifts.map((s) => indexOf(pair.offered, s)) : undefined
-  const found = rows && rows.every((r) => r >= 0) ? matches(pair.ok, rows) : matches(await measure(shifts))
-  return count(and(moving, found)) / n
+  const found = rows && rows.every((r) => r >= 0) ? combine(pair.ok, rows) : combine(await measure(shifts))
+  return overlap(moving, found) / n
 }
 
 /** `_layout` and the colour test of `_peeled`: a frame's cells of mean colour, 3 x 6 x 8 (channel, row, column). */
@@ -345,21 +408,33 @@ export const overlayOf = (trail: Step[]): Mask | null => {
   if (!best || most < REF.STEADY) return null
   // The reference's set iteration order decides only ties. Repeated shifts still vote.
   if (tied) best = setOrder(shifts).find((q) => score(q) === most)!
-  const hits = new Uint8Array(BLOCKS)
+  // Four flags per word. At most twelve votes reach a byte, so a sum cannot carry to its neighbour.
+  const votes = new Uint32Array(BLOCKS / 4)
   for (const s of trail) {
     if (!near(s.shift, best)) continue
-    for (let i = 0; i < BLOCKS; i++) hits[i]! += s.moved![i]!
+    const m = s.moved!
+    const row = m.byteOffset % 4 ? new Uint32Array(new Uint8Array(m).buffer) : new Uint32Array(m.buffer, m.byteOffset, votes.length)
+    for (let i = 0; i < votes.length; i++) votes[i]! += row[i]!
   }
+  const hits = new Uint8Array(votes.buffer)
   const mask = new Uint8Array(BLOCKS)
-  for (let i = 0; i < BLOCKS; i++) {
-    if (hits[i]! < REF.HITS) continue
-    const r = Math.floor(i / GW), c = i % GW
-    const left = Math.max(c - 1, 0), right = Math.min(c + 1, GW - 1)
-    for (let y = Math.max(r - 1, 0); y <= Math.min(r + 1, GH - 1); y++) {
-      for (let x = left; x <= right; x++) mask[y * GW + x] = 1
+  // Thirty columns fit in one word. Expand each row once, then combine it with its two neighbours.
+  let before = 0, here = 0, filled = 0
+  for (let y = 0; y <= GH; y++) {
+    let row = 0
+    if (y < GH) {
+      for (let x = 0; x < GW; x++) row |= Number(hits[y * GW + x]! >= REF.HITS) << x
+      row |= (row << 1) | (row >>> 1)
     }
+    if (y) {
+      const all = before | here | row
+      filled += bitsIn(all & ((1 << GW) - 1))
+      for (let x = 0; x < GW; x++) mask[(y - 1) * GW + x] = (all >>> x) & 1
+    }
+    before = here
+    here = row
   }
-  const share = mean(count(mask), BLOCKS)
+  const share = mean(filled, BLOCKS)
   return REF.COVER[0] <= share && share <= REF.COVER[1] ? mask : null
 }
 

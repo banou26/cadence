@@ -1759,9 +1759,19 @@ Find the three strongest peaks of the correlation surface in sixteen
 disjoint groups. Merge triples by height, then lower pixel index, before
 applying the original tie order, reach and top tests. Reuse the first
 96 words of the shift list for the partial triples until the merge.
-Combine the packed block flags for the requested shifts before expanding
-the result. Count every vote for steady motion and use the reference's
-set order only to resolve a tie. Keep the original rounded coverage test.
+Keep each set of 480 block flags as fifteen 32-bit words when combining
+shifts and counting votes. Count the leading peak on all textured
+blocks, including those explained by the identity. Only nonzero shifts
+can win the moving blocks. For a zoom, every offered shift contributes
+to coverage but only peaks can win the motion. Keep the first tied
+winner in each comparison. Expand only the missed blocks and the
+winning motion for the trail.
+
+Count every vote for steady motion and use the reference's set order
+only to resolve a tie. With at most twelve votes per byte, four
+adjacent counts can share one addition. Expand each row of thirty
+blocks by one column and include its neighbours above and below.
+Clip at all four edges before the original rounded coverage test.
 
 A camera continuation needs at least 12 of the 48 colour cells to
 agree. In live decisions test this before measuring the zooms. Skip

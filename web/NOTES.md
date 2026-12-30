@@ -17243,3 +17243,32 @@ the bits of 1564064 coordinates across 14628 synthetic systems,
 including 20487 NaNs. Optimized JavaScript sometimes varied the bit
 patterns of NaNs, also between two unchanged copies. Every JavaScript
 value matched under Object.is, including negative zeros.
+
+## Counting packed block votes, 30 December 2026
+
+Keep the block matches packed during the CPU part of the cut detector.
+One controlled case with one peak per scale, two tied zooms and flat tops
+went from 46 byte masks to two. Every other intermediate mask in that
+case fits in fifteen words. The steady overlay still uses its exact
+set tie order and the same coverage thresholds. The 30 columns of a
+row fit in a word for expanding the winning region.
+
+The control is the cut code at ebfd3152, whose pair and overlay
+functions are identical to published alpha.30 (35954273). On Ryzen
+AI 9 HX 370 in Node 26.14, a replay of 13993 pairs from seven
+recorded ranges took a median 235.78 ms for the original judgment
+and 56.32 ms with packed flags. All twelve comparisons were faster.
+In paired order the median reduction was 75.63%. A second experiment
+with another set of variants and heavier load gave 74.91% in 14 pairs,
+all faster. Two unchanged copies differed by 5.80% and 0.05%.
+Separate replays of 13951 twelve-step or shorter overlay histories
+took 42.20% and 39.52% less time respectively. Expanding the rows
+as soon as votes arrived instead of first adding four counts together
+slowed that work by 43.41% in the second experiment.
+
+These times cover CPU decisions with the measurements already available.
+They exclude decoder, GPU execution, waits and display. Exact replay
+kept all measured pairs and cuts. On another 5000 generated cases,
+peak votes, zoom choice, leading shifts, coverage, additional measurement
+requests and the input arrays matched. Tested unaligned masks, every
+single block position and refusal of each omitted neighbouring shift.

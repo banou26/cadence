@@ -177,8 +177,8 @@ const QUEUED = 8
 /** The time of the stream's first key unit fed once more ahead of itself (no frame has it). */
 const WARM = -1
 
-// Remove each listener as its operation settles. A race against a single pending promise keeps a whole film's waits.
-const untilAbort = (signal: AbortSignal) =>
+/** Interrupt a wait without retaining the other waits of a film. The caller owns any late result. */
+export const untilAbort = (signal: AbortSignal) =>
   <T>(work: Promise<T>) => new Promise<T>((resolve, reject) => {
     const abort = () => reject(signal.reason)
     if (signal.aborted) abort()

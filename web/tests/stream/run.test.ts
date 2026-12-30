@@ -1487,6 +1487,25 @@ it('closes a display source that opens after the session retired, before priming
   expect(frames()).toEqual([])
 })
 
+it.for(['hidden', 'epoch', 'ended'])('withdraws a drawing request before the queued render can close its reader (%s)', async action => {
+  const pending = Promise.withResolvers<void>()
+  mock.draw.mockReturnValueOnce(pending.promise)
+  const { handle, frames } = setup()
+  handle({ ...clock(1, 0), motionBlur: 'light' })
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledOnce())
+  const drawing: () => boolean = mock.paint.mock.calls[0]![6]
+  try {
+    expect(drawing()).toBe(true)
+    handle({ ...clock(action === 'hidden' ? 1 : 2, 0.1, action === 'epoch'), background: action === 'hidden', ended: action === 'ended' })
+    expect(mock.close).not.toHaveBeenCalled()
+    expect(drawing()).toBe(false)
+  } finally { pending.resolve() }
+  await nextTurn()
+  expect(frames().filter(f => f.epoch === 1)).toEqual([])
+  if (action === 'hidden') expect(mock.pause).toHaveBeenCalledWith()
+})
+
 it('retires a worker even during a blocked scan, transferring the original packets only once', async () => {
   const sent: Output[] = []
   let detached = false

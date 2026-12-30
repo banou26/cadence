@@ -47,7 +47,7 @@ const ownSides = (words: Uint32Array[]) => words.filter((w) => (w[8 + 11]! & 15)
 
 /** A display, 1080p unless told otherwise, of a made-up shot of 24 drawings: how it was drawn is counted, not looked at. */
 const open = async (more: Partial<NonNullable<PlaybackShot['moved']>> = {},
-  { width = 1920, fast = false, ...span }: { width?: number, fast?: boolean } & Partial<Pick<PlaybackShot, 'frames' | 'first' | 'outputs' | 'sourceHolds' | 'step' | 'continues' | 'continuation' | 'previousStep' | 'nextStep' | 'pendingTail'>> = {}) => {
+  { width = 1920, fast = false, drawing, ...span }: { width?: number, fast?: boolean, drawing?: () => boolean } & Partial<Pick<PlaybackShot, 'frames' | 'first' | 'outputs' | 'sourceHolds' | 'step' | 'continues' | 'continuation' | 'previousStep' | 'nextStep' | 'pendingTail'>> = {}) => {
   const events: string[] = []
   const { g, device, calls, made } = recordingDisplay(events)
   const config = { codec: 'avc1', codedWidth: width, codedHeight: 1080 }
@@ -62,7 +62,7 @@ const open = async (more: Partial<NonNullable<PlaybackShot['moved']>> = {},
       return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
     },
   })
-  const painter = await paintOn(g, { width, height: 1080 }, undefined, false, fast)
+  const painter = await paintOn(g, { width, height: 1080 }, undefined, false, fast, undefined, drawing)
   const pan = (await painter.begin(s, {
     frames: [0, 23], first: 0, outputs: 60, sourceHolds: new Set(more.held?.map((h) => h.k)), ...span, verdict: 'moved',
     moved: { tau: 0.01, lead: 0, tracks: [{ model: 'identity', size: [1080, 1920], support: 1, frames: 24 }], ...more },
@@ -456,6 +456,42 @@ describe('the frames for a checked output', () => {
     expect(made.every((x) => x.destroyed)).toBe(true)
   })
 
+  it.for(['canvas', 'history', 'abort'])('settles a failed display immediately even if a sibling is still compiling (%s)', async stage => {
+    const { g, made, calls } = recordingDisplay()
+    const owner = new AbortController(), resume = Promise.withResolvers<void>()
+    const failure = new Error('failed display program'), rejected = vi.fn()
+    const render = g.device.createRenderPipelineAsync.bind(g.device)
+    const compute = g.device.createComputePipelineAsync.bind(g.device)
+    using canvas = vi.spyOn(g.device, 'createRenderPipelineAsync').mockImplementationOnce(async d => {
+      if (stage === 'canvas') throw failure
+      await resume.promise
+      return render(d)
+    })
+    using history = vi.spyOn(g.device, 'createComputePipelineAsync').mockImplementationOnce(async d => {
+      if (stage === 'history') throw failure
+      await resume.promise
+      return compute(d)
+    })
+    const work = paintOn(g, undefined, undefined, false, true, owner.signal).then(p => p.destroy(), rejected)
+    let at = 0
+    try {
+      await nextTurn()
+      expect(canvas).toHaveBeenCalled()
+      expect(history).toHaveBeenCalled()
+      if (stage === 'abort') owner.abort()
+      await nextTurn()
+      expect(rejected).toHaveBeenCalledExactlyOnceWith(stage === 'abort' ? owner.signal.reason : failure)
+      expect(made.filter(b => !b.destroyed)).toEqual([])
+      at = calls.length
+    } finally {
+      resume.resolve()
+      await work
+    }
+    await nextTurn()
+    expect(calls.slice(at).filter(c => /^(createBuffer|createTexture|writeBuffer|submit) /.test(c))).toEqual([])
+    expect(made.filter(b => !b.destroyed)).toEqual([])
+  })
+
   it.for(['canvas', 'history'])('abandons a fast display during %s compilation without allocating late resources', async stage => {
     const { g, made, calls } = recordingDisplay()
     const owner = new AbortController(), resume = Promise.withResolvers<void>()
@@ -774,21 +810,23 @@ describe('the frames for a checked output', () => {
     }
   })
 
-  it.for([{ width: 1920, end: 'display' }, { width: 2048, end: 'shot' }] as const)(
+  it.for([{ width: 1920, end: 'display' }, { width: 2048, end: 'shot' }, { width: 1920, end: 'request' }] as const)(
     'leaves nothing behind when the $end ends during blur compilation', async ({ width, end }) => {
-      const { g, events, made, painter, pan: shown } = await open({ tracks: [{ model: 'translation', size: [1080, 1920], matrices: moving(24, 4), support: 1, frames: 24 }] }, { width })
+      let active = true
+      const { g, events, made, painter, pan: shown } = await open({ tracks: [{ model: 'translation', size: [1080, 1920], matrices: moving(24, 4), support: 1, frames: 24 }] }, { width, drawing: () => active })
       const making = Promise.withResolvers<GPURenderPipeline>()
       vi.spyOn(g.device, 'createRenderPipelineAsync').mockReturnValue(making.promise)
       const drawing = shown.draw(4, 'bt709', 'light')
       await nextTurn()
       const before = made.length
       if (end === 'shot') shown.close()
+      else if (end === 'request') active = false
       else painter.destroy()
       making.resolve({ getBindGroupLayout: vi.fn() } as unknown as GPURenderPipeline)
       expect(await drawing).toBeUndefined()
       expect(events.filter((e) => e === 'draw')).toHaveLength(0)
       expect(made).toHaveLength(before)
-      if (end === 'shot') painter.destroy()
+      if (end !== 'display') painter.destroy()
       expect(made.every((x) => x.destroyed)).toBe(true)
     })
 

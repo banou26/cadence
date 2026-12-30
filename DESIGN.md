@@ -1290,8 +1290,11 @@ No other stage of live playback draws from cells. Exercise the first draw of
 a display during preparation, without transferring it to the page.
 If the session closes during compilation, skip the canvas and history
 allocations and release any sibling views that already finished.
+Report a failed or cancelled display setup without waiting for
+unrelated compilation. Release any late result separately.
 After compiling blur, acquire the temporary picture only if the same
-shot is still on display.
+shot is still on display and the foreground clock still wants a draw.
+Test the live clock even while a later render task is waiting its turn.
 Prefer a fractional instant on that same drawing. A whole instant can skip
 the motion and border passes that the first visible picture needs.
 The actual output still requires a current clock, interval and display colour.

@@ -489,6 +489,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   }
   const upcoming = (base: number, lead: number) => plans.find((p) => p.selected && p.sent !== clock.epoch &&
     p.first >= base && p.end > clock.time && p.start < clock.time + lead)
+  const drawing = () => !closed && clock.playing && !clock.background && !clock.ended && clock.mode !== 'original' && current?.epoch === clock.epoch
   const render = task(async (s) => {
     const { time, epoch, rate, mode, revision } = clock
     const base = firstReadable(s)
@@ -578,7 +579,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (closed) return
         const size = displaySize(s.track.config)
         void compileCells(display.device, sourceSize(s.track.config), size, s.track.depth).catch(() => { /* The reader tries again on demand. */ })
-        painter = await paintOn(display, size, displayDecoder, !s.planes && !!decoderUrl, fast, shutdown.signal)
+        painter = await paintOn(display, size, displayDecoder, !s.planes && !!decoderUrl, fast, shutdown.signal, drawing)
         fastPainter = fast
         if (closed) { painter.destroy(); return }
       }
@@ -607,7 +608,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         current.colourBy ??= time + 0.8 * Math.min(1, rate)
         if (clock.time < current.colourBy) return
       }
-      while (current.k < until && !closed && clock.epoch === epoch) {
+      while (current.k < until && drawing()) {
         const k = current.k
         const slot = intervalOf(s, k, shot.step)
         const queue = queueTime(clock, plan), target = clock.time + queue
@@ -678,7 +679,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           current.offeredUntil = picture.until
           current.retryLead = picture.until <= clock.time ? Math.min(clock.time - began, queueTime(clock, plan)) : 0
         }
-        if (closed || clock.epoch !== epoch || picture.until <= clock.time) {
+        if (!drawing() || picture.until <= clock.time) {
           picture.image.close()
           continue
         }
@@ -704,7 +705,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         } else post(output, [picture.image])
       }
       // The page already has the tail of this shot. Use the same lookahead to prepare the next one.
-      if (current.k >= until && !current.prepared?.length && plan.tail !== 'wait' && clock.epoch === epoch) {
+      if (current.k >= until && !current.prepared?.length && plan.tail !== 'wait' && drawing()) {
         plan.sent = epoch
         render()
       }

@@ -12,6 +12,7 @@ import { largePicture, REFERENCE, type Size } from '../source/size.ts'
 import { nearest, onDrawing, STEP, timeOf } from '../record/timeline.ts'
 import { BLUR_MODES, FAR, keptOf, planOf, shotOf, smearOf, sourcePlan } from '../render/host.ts'
 import { compileSmear, directDrawer, displayEngine } from '../render/index.ts'
+import { untilAbort } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
 import { displayReader } from './ahead.ts'
 import { UnverifiedPictures } from './unverified.ts'
@@ -35,24 +36,26 @@ export const firstReusable = (store: Int32Array, through: number) => {
 
 /** Draw checked poses and unmodified source drawings without touching the video's clock or audio. `fast` is for 120 pictures a
  * second: a card shared with other work can take longer to answer than a picture lasts, so the five of a drawing go to it at once. */
-export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Worker, simd = false, fast = false, signal?: AbortSignal) => {
+export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Worker, simd = false, fast = false,
+  signal?: AbortSignal, drawing: () => boolean = () => true) => {
   signal?.throwIfAborted()
+  const shutdown = new AbortController()
   const large = largePicture(size)
   const surfaces = Array.from({ length: fast ? 5 : large ? 2 : 1 }, () => new OffscreenCanvas(size.width, size.height))
-  const check = () => signal?.throwIfAborted()
+  const check = () => { signal?.throwIfAborted(); shutdown.signal.throwIfAborted() }
   const views = surfaces.map(surface => directDrawer(g, surface, size, check))
   const history = displayEngine(g, size, check)
-  const [drawers, e] = await Promise.all([Promise.all(views), history]).catch(async (error: unknown) => {
-    for (const part of await Promise.allSettled([...views, history])) {
-      if (part.status === 'fulfilled') part.value.destroy()
-    }
+  const opening = Promise.all([Promise.all(views), history])
+  const [drawers, e] = await (signal ? untilAbort(signal)(opening) : opening).catch((error: unknown) => {
+    // Release display priority immediately, even if one of the other compilers stalls.
+    shutdown.abort()
+    for (const part of [...views, history]) void part.then(value => value.destroy(), () => {})
     throw error
   })
   // No other stage of live playback draws from cells, so the first draw is also the first run of these pipelines.
   let cold = true
   let blurPass: Smear['by'] | undefined
   let src: FrameSource | undefined
-  const shutdown = new AbortController()
   const close = () => {
     src?.close()
     src = undefined
@@ -172,6 +175,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       return false
     }
     // A copy has a smear too where the way is known, or the sharpness would flicker.
+    const current = () => read === src && drawing()
     const smearAt = async (k: number, blur: MotionBlur): Promise<Smear | undefined> => {
       const { open } = BLUR_MODES[blur]
       if (!open || (onDrawing(k, shot.step) && held.has(k - shot.first))) return
@@ -179,7 +183,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       const way = sure ? smearOf(m, t, blur) : undefined
       if (way && !blurPass) {
         const make = await compileSmear(g)
-        if (read !== src) return
+        if (!current()) return
         blurPass ??= make(size, e.prepared)
       }
       return way && blurPass && { ...way, by: blurPass }
@@ -207,10 +211,10 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
         // that same queue only if the next drawing needs no wait for decoding.
         if (input.first !== input.last || !read.buffered?.(origin + shift - base + input.first)) return false
         await supply(n, true)
-        if (read !== src) return false
+        if (!current()) return false
       }
       const smear = blur === 'off' ? undefined : await smearAt(k, blur)
-      if (read !== src) return false
+      if (!current()) return false
       pending.push({ k, colour, copy: next.sourceOnly, blurred: !!smear, ready: issue(k, n, next.sourceOnly, colour, smear) })
       return true
     }
@@ -228,13 +232,13 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
     }
     // A picture drawn ahead keeps the motion blur mode that it was drawn with.
     const draw = async (k: number, colour: DisplayColour = 'bt709', blur: MotionBlur = 'off') => {
-      if (read !== src || k <= previous || k < shot.first || k >= shot.first + shot.outputs) return
+      if (!current() || k <= previous || k < shot.first || k >= shot.first + shot.outputs) return
       previous = k
       const interval = displayInterval(s, k, shot.first, shot.outputs, held, sourceHolds, shot)
       const n = nearest(at(k), m.count)
       if (!interval || interval.frame !== n + origin + shift) return
       await supply(n, true)
-      if (read !== src) return
+      if (!current()) return
       // A late output can be left out. What follows it stays of use.
       while (pending[0] && pending[0].k < k) pending.shift()
       if (pending[0]?.k !== k || pending[0].colour !== colour) pending = []
@@ -242,14 +246,14 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       const cached = offered && offered.copy === interval.sourceOnly &&
         !(offered.blurred && blur === 'off' && onDrawing(k, shot.step)) ? offered : undefined
       const smear = cached || blur === 'off' ? undefined : await smearAt(k, blur)
-      if (read !== src) return
+      if (!current()) return
       const ready = cached?.ready ?? issue(k, n, interval.sourceOnly, colour, smear)
       // Use the other canvases while the first completes. Only a matching draw can transfer them.
       const ahead = fast || (large && !pieces) ? Math.min(shot.first + shot.outputs, k + surfaces.length) : 0
       for (let next = k + 1 + pending.length; next < ahead && await prepareNext(next, colour, blur);) next++
       const result = await ready
       if ('error' in result) throw result.error
-      if (read !== src) return
+      if (!current()) return
       return { ...interval, unmoved: result.unmoved, blurred: result.blurred, image: surfaces[slotOf(k)]!.transferToImageBitmap() }
     }
     return { prime, draw, resume, follow, close: () => { if (read === src) close() } }

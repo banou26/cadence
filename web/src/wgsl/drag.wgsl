@@ -133,10 +133,14 @@ fn tileTransform(li: u32, v: mat4x4f, inverse: bool) -> mat4x4f {
 // The second line holds the rows y0 + 1 and y1 + 1.
 fn rowsOf(map0: u32, s0: u32, y0: u32, map1: u32, s1: u32, y1: u32, j: u32, li: u32) {
   let z = batch.zero;
+  let sameRows = drag.skipEmpty != 0u && map0 == map1 && y0 == y1;
   var v: mat4x4f;
   for (var k = 0u; k < 4u; k++) {
     let x = li + k * LANES;
-    v[k] = vec4f(windowed(map0, y0, j, x), windowed(map1, y1, j, x), windowed(map0, y0 + 1u, j, x), windowed(map1, y1 + 1u, j, x));
+    let a = windowed(map0, y0, j, x);
+    let b = windowed(map0, y0 + 1u, j, x);
+    if (sameRows) { v[k] = vec4f(a, a, b, b); }
+    else { v[k] = vec4f(a, windowed(map1, y1, j, x), b, windowed(map1, y1 + 1u, j, x)); }
   }
   // Forward rows also need the conjugate bins from other lanes.
   let values = tileTransform(li, v, false);

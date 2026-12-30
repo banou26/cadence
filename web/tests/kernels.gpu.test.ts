@@ -48,6 +48,7 @@ import { call, onBoth, openHarness, writeResult } from './rig.ts'
 
 type Plant = { file: string, from: string, to: string }
 const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
+  'fft-repeated-row': { kernel: 'fft', file: 'drag.wgsl', from: 'map0 == map1 && y0 == y1', to: 'map0 == map1' },
   'fft-direction-map': { kernel: 'fft', file: 'drag.wgsl', from: 'let ob = drag.mapB + tileAt(drag.t0 + j);', to: 'let ob = tileAt(drag.t0 + j);' },
   'fft-direction-record': { kernel: 'fft', file: 'drag.wgsl', from: 'rec[drag.rec + (drag.t0 + j) * RECW + 21u + r]', to: 'rec[(drag.t0 + j) * RECW + 21u + r]' },
   'fft-direction': { kernel: 'fft', file: 'drag.wgsl', from: 'touched += detailCounts(d, before);', to: 'touched += detailCounts(before, d);' },
@@ -283,6 +284,8 @@ onBoth('the pinned kernels\' words', (power) => {
         expect(r.stages[`rowsForward ${w}`]).toMatchObject({ words: 3 * (w + 4), apart: 0 })
         expect(r.stages[`rowsInverse ${w}`]).toMatchObject({ words: 3 * w, apart: 0 })
       }
+      expect(r.stages['detail row reads']).toMatchObject({ words: 12, apart: 0 })
+      expect(r.stages['packed reversal rows']).toMatchObject({ words: 14 * 256 * 65 * 4, apart: 0 })
       expect(r.stages['inverse groups']).toMatchObject({ words: 3, apart: 0 })
       expect(r.stages['reset bounds']).toMatchObject({ words: 4, apart: 0 })
       expect(r.stages['second inverse']).toMatchObject({ words: 6, apart: 0 })

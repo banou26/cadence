@@ -4,7 +4,7 @@ import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/dev
 import { f16bits, f32, H, POINTS, positions, W } from '../src/host.ts'
 import { WEIGHTS } from '../src/analyse/cuts.ts'
 import { BLOCK_DEPTH, BLOCK_DONE, BOXED, DONE, MOST, RESULT_WORDS } from '../src/gate/card.ts'
-import { CALL_WORDS, DETAIL_ROWS, GROUP, R, RECORD, STRIDE, TEXTURED, TEXTURED_PIXELS, TILE, TILES } from '../src/gate/drag.ts'
+import { CALL_WORDS, DETAIL_ROWS, GROUP, R, RECORD, SPECTRUM_BYTES, STRIDE, TEXTURED, TEXTURED_PIXELS, TILE, TILES } from '../src/gate/drag.ts'
 import { holdsShader } from '../src/gate/evidence.ts'
 import { identityRecord } from '../src/gate/holds.ts'
 import { moveOf } from '../src/render/host.ts'
@@ -232,6 +232,7 @@ const fftWords = async (g: Gpu, plant?: Plant) => {
     await scaleColumnWords(device, out, code)
     await scalePeakWords(device, out, code)
     await reversalWords(device, out, code, plant)
+    await repeatedRows(device, out, code, plant)
     await acrossWords(device, out, code, plant)
     await sparsePeakWords(device, out, code, plant)
     await directionalWords(device, out, code, plant)
@@ -301,6 +302,49 @@ fn checkTile(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) 
   } finally {
     for (const b of [u, tw, span]) b.destroy()
   }
+}
+
+// A and B can name the same detail rows. C always packs two different rows of one map.
+const repeatedRows = async (device: GPUDevice, out: Tally, fft: string, plant?: Plant) => {
+  const code = counting(fft + '\n' + text('drag.wgsl', plant), ['detail'])
+  const make = (entry: string) => pipeline(device, `kernel words ${entry}`, code, { N: TILE, GROUP: 1 }, entry)
+  const ab = await make('dragRowsAB'), c = await make('dragRowsC')
+  const next = generator(158), slot = W * TILE
+  const detail = Float32Array.from({ length: 3 * slot }, () => drawn(next, -10, -2))
+  detail.copyWithin(slot, 0, slot)
+  const poison = new Uint32Array(2 * SPECTRUM_BYTES / 4).fill(0x7fc01234)
+  const b: GPUBuffer[] = []
+  b[0] = uniform(device, batchData(TILE, TILE, W, false))
+  b[3] = storage(device, twiddles(TILE))
+  b[6] = storage(device, hann(TILE))
+  b[7] = storage(device, hann(TILE))
+  b[12] = uniform(device, new Uint32Array(16))
+  b[13] = storage(device, detail)
+  b[14] = storage(device, poison.byteLength)
+  b[17] = storage(device, RECORD * 4)
+  b[18] = storage(device, CALL_WORDS * 4)
+  b[19] = storage(device, 4)
+  const collect = async (mode: number, other?: number) => {
+    const last = other === undefined
+    const params = new Uint32Array(16)
+    params.set([0, 1, slot, other ?? slot, slot])
+    params[10] = mode
+    device.queue.writeBuffer(b[12]!, 0, params)
+    device.queue.writeBuffer(b[14]!, 0, poison)
+    device.queue.writeBuffer(b[19]!, 0, new Uint32Array(1))
+    run(device, [[last ? c : ab, b, last ? TILE / 4 : TILE / 2]])
+    const reads = TILE * TILE * (last || (mode !== 0 && other === slot) ? 1 : 2)
+    compare(out, 'detail row reads', await readAll(device, b[19]!, 4), Uint32Array.of(reads))
+    const result = new Uint32Array(await readAll(device, b[14]!, (last ? 1 : 2) * SPECTRUM_BYTES))
+    if (result.includes(poison[0]!)) throw new Error('Unwritten reversal row')
+    return result
+  }
+  try {
+    for (const other of [slot, 0, 2 * slot, undefined]) {
+      const full = await collect(0, other)
+      for (const mode of [1, 2]) compare(out, 'packed reversal rows', (await collect(mode, other)).buffer, full)
+    }
+  } finally { b.forEach(v => v.destroy()) }
 }
 
 // Check the live second inverse against the full surface in raster order.

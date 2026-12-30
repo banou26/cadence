@@ -1684,6 +1684,12 @@ of every stage. Only forward rows need their neighbours' final values.
 For columns and inverse rows the last two stages can return the four
 results directly to the lane that read those positions.
 
+In either live reversal mode, read each pair of windowed samples once
+when both inputs name the same detail slot and row. Keep both copies
+in the packed transform. Equal values in different slots still require
+both reads. The third picture pairs rows 128 apart in one slot, so
+read both rows there too. Diagnostics always read both inputs.
+
 Each workgroup owns two neighbouring columns. Store two such pairs
 side by side down each tile and the pair containing Nyquist separately.
 Keep the middle picture's spectrum for both correlations. Combine the

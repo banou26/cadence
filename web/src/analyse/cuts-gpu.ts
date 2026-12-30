@@ -317,6 +317,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes', hold?: ()
   /** Frame n's measurements submitted now: its input written (the caller's bytes are its own again when this returns),
    * its small frame, luma, textured blocks, layout cells, transform and the pair it makes with frame n - 1. */
   const sendFrame = (n: number, input: Input) => {
+    if (closed) throw new Error('Closed')
     if (source && input.kind !== source) throw new Error('Expected a native cut writer.')
     const s = free.at(-1)
     if (s === undefined) throw new Error('the cut finder holds too many frames')
@@ -502,11 +503,14 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes', hold?: ()
     pending = undefined
   }
   const destroy = () => {
+    if (closed) return
     closed = true
     sent.clear()
     groups.clear()
     for (const b of Object.values(buf)) for (const x of Array.isArray(b) ? b : [b]) x?.destroy()
     for (const b of [...params.values(), ...items.values(), forwardBatch, inverseBatch]) b.destroy()
+    // A timed standalone scan can close with a query still mapped. The pool waits for it.
+    void clock?.destroy()
   }
   return { ops, give, send: sendFrame, forget, destroy, stats, last, peek, largest }
 }

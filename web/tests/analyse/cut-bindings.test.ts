@@ -151,6 +151,42 @@ it('maps just the cut verdict in live playback, preserving scout and standalone 
   timed.destroy()
 })
 
+it('retires the timestamp pool once after the last pending scan measurement', async () => {
+  const { g, made, calls } = recorder({ timestamps: true, rate: () => 100 })
+  const create = g.device.createBuffer.bind(g.device)
+  const resume = Promise.withResolvers<void>()
+  const wasMapped = vi.fn()
+  using _create = vi.spyOn(g.device, 'createBuffer').mockImplementation(info => {
+    const buffer = create(info)
+    if ((info.usage & GPUBufferUsage.MAP_READ) && info.size === 16) {
+      const map = buffer.mapAsync.bind(buffer)
+      buffer.mapAsync = async (...args) => {
+        wasMapped()
+        await resume.promise
+        await map(...args)
+      }
+    }
+    return buffer
+  })
+  const scan = await cutsOn(g)
+  const query = calls.find(c => c.startsWith('createQuerySet '))!.split(' ')[1]
+  const destroyed = () => calls.filter(c => c === `destroy ${query}`)
+  scan.send(0, { kind: 'luma', data: new Float32Array(135 * 240) })
+  const pending = scan.ops.frame(0)
+  scan.destroy()
+  try {
+    scan.destroy()
+    expect(wasMapped).toHaveBeenCalledOnce()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(destroyed()).toHaveLength(0)
+  } finally { resume.resolve() }
+  expect(await pending).toHaveLength(480)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(destroyed()).toHaveLength(1)
+  expect(made.filter(b => !b.destroyed)).toHaveLength(0)
+  expect(() => scan.send(1, { kind: 'luma', data: new Float32Array(0) })).toThrow('Closed')
+})
+
 it('starts afresh at every restart, and judges no frame while it is asked to wait', async () => {
   const { g } = recorder()
   const wait = vi.fn((): Promise<void> | undefined => undefined)

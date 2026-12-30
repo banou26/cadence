@@ -129,7 +129,7 @@ it.for(POWERS)('the stationary RGB test counts each changed pixel once on %s', a
 
 it.for(POWERS)('exact cell medians, signed zeros, counts and stale pixel rejection on %s', async (power) => {
   const r = await page.evaluate((p) => (window.order.cellMedians as typeof cellMedians)(p), power)
-  expect(r).toEqual({ errors: [], rounds: 8, uncaptured: [] })
+  expect(r).toEqual({ errors: [], rounds: 16, uncaptured: [] })
 })
 
 it.for(POWERS)('reads whole shifts and shares a fractional lead across three fronts on %s', async (power) => {

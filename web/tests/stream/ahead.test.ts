@@ -479,3 +479,26 @@ it.for([-1, 1.5, NaN, Infinity, 2 ** 31])('rejects an invalid position before pa
   const packet = { n, key: true, data: Uint8Array.of(1) }
   expect(() => packetJob({ first: 0, last: 0, base: 0 }, [packet])).toThrow(/packet position/)
 })
+
+it.for([false, true])('sizes an open group by its own pictures and keeps outstanding loans, recycled %s', async (recycled) => {
+  const { ahead, at, jobs, returned, workers } = setup()
+  const frames = planeWindow(1, 36)
+  try {
+    if (recycled) {
+      ahead.advance(0, frames)
+      expect(returned).toHaveBeenCalledTimes(8)
+      const { r, a, b } = at(0)
+      // Returning all six slots leaves four on loan to this worker.
+      await r.range(a, b, async () => {})
+      r.close()
+    }
+    const before = returned.mock.calls.length
+    ahead.advance(recycled ? 6 : 12, frames)
+    const open = jobs.at(-1)!
+    expect(open).toMatchObject({ first: 12, last: 15, base: 6 })
+    expect(open.index).toHaveLength(2 * 10 + 1)
+    // The open group needs just four pictures, plus no slots for its six dependencies.
+    expect(returned.mock.calls.length - before).toBe(recycled ? 0 : 2)
+    expect(workers).toHaveLength(recycled ? 2 : 1)
+  } finally { ahead.close() }
+})

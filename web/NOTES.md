@@ -17513,3 +17513,114 @@ prototype had won 81 of 96 pairs on the desktop. These timings do not
 establish a consistent startup speedup. No pipeline can be used until
 the module and its entry have both passed. Four compiles at a time
 remain the limit even after a diagnostic failure.
+
+## Learning to schedule motion checks on more titles, 31 December 2026
+
+The enlarged study has 1340 excerpts from 306 video files. Keep each
+show in a single partition. There are 572 training clips, 392 for
+validation and 376 for testing. The 53-leaf scheduler used 191775
+eligible training steps. On the 315 added test clips it predicted
+114107 of 135312 next steps correctly, compared with 111189 for
+alpha.31 and 113723 for the earlier 58-leaf tree. It proposed 13097
+fewer checks than alpha.31 but missed 752 more useful continuations.
+The camera selector, retrained on 13449 moves, landed within a
+quarter pixel on 5014 of 9020 moves, against 4669 for alpha.31 and
+5040 for the earlier selector. It would exclude 18 accepted moves.
+
+Time a fresh worker through the settled decisions, with the packets
+buffered, the clock paused and the clip and arm order reversed in the
+second pass. Across 630 pairs on M6 Chromium 159, alpha.32 (fa43f029)
+processed 5902.2323 seconds in 1855.4861 seconds, 3.1810x realtime.
+With the learned schedule this took 1858.3148 seconds, 3.1761x. The
+throughput change was -0.15%, with a 95% interval from -1.14% to
++0.61% resampling the seven shows. Both workers matched the reference
+initial and settled decisions. Among the 315 clips, 222 had no final
+plan. The median time to a first decision on alpha.32 was 0.896 seconds
+over all trials, but 3.769 seconds over the 102 where the first shot
+was approved at both stages. Keep both models outside playback.
+
+## Scheduling and reading the same pictures, 31 December 2026
+
+Two separate instrumented comparisons in M6 Chromium 159 each used
+24 pairs on twelve buffered 1080p AVC clips, matching all 8952 output
+readings. Compared with c536e211, sharing the displacement ranks in
+835803c2 cut queue writes in the output checks from 36061 to 29847.
+Worker speed was 1.828x against 1.803x realtime. Compared with 835803c2,
+sharing the cut result mapping in 310c58f0 reduced scan mappings from
+3586 to 614 with the same 3586 submissions. The worker measured 1.798x
+against 1.808x. Fewer mappings alone show no clear elapsed gain.
+
+On a Ryzen AI 9 HX 370, reusing the same alignment prices in 2a414ada
+instead of 310c58f0 reduced price lookups from 292269 to 110631 across
+48 scheduling scenarios. The 30709 submissions and 27101 waits agreed.
+On 48 recorded shots, using candidate flags in 5155b4e2 instead of the
+same string keys as 2a414ada cut CPU instructions in four concurrent
+searches by a paired median 6.12%. Including command preparation gave
+2.39%. A repeated build differed by 0.12% in the latter measurement.
+A separate comparison over twelve Radeon 890M pairs on three clips
+showed no reliable change in elapsed linking time.
+
+## Restoring full precision luma from the scan, 31 December 2026
+
+An extended scan buffer carries the usual half values and a 16-bit
+correction per pixel. For dark values below half code 256, store the
+clipped RGB codes needed to repeat the original sum. On the Radeon
+890M, omitting the sign of the correction changed 3135857 words
+across the boundary and full-picture fixtures. The complete shader
+matched the original conversion in both power modes. The display and
+its claimed pictures share the CPU window. In a 240-slot window with
+228 pictures in use, stop extending at the thirteenth new picture.
+
+Compare 71fd2d96 with 2a414ada in Chrome 158 on the shared Radeon.
+Across sixteen complete pairs on four 1080p AVC clips, 5392 output
+readings agreed. Scan time rose from 12.90 to 13.66 seconds. The second
+read fell from 5.46 to 1.24 seconds, faster in all sixteen pairs.
+The scan, second read and colour evidence together took 15.87% less
+time. Bytes in all queue writes fell 43.58%. The full worker ran at
+0.486x against 0.474x realtime. It won nine pairs and the difference
+reversed with clip order.
+
+Two incomplete comparisons of the same rejected shot, one involving
+an earlier prototype, showed a change of two pixels at one output
+and fifteen at another in the count of pixels unlike both drawings.
+Neither timing is included. Repeating that shot in isolation 32 times
+gave identical readings. The full-frame and 13-row replays of the
+two outputs matched 33177600 mask words. The original discrepancy
+remains unexplained. These counts do not change the rejection based
+on 132 held outputs of 224 between drawings.
+
+## Holding one cycle after a confirmed entry, 31 December 2026
+
+On the generated AVC pan at 17.017 to 19.52 seconds in WebKit 26.5,
+two of four immediate starts on alpha.32 delivered 146 of 150 images.
+The overlay disappeared for 132 ms in one and ended early in the
+other. In a repeat, four starts each on alpha.31 and alpha.32 passed.
+
+Delay just one draw by 280 ms while clock updates continue. Use the
+portable decoder, 250 ms queue, 1x playback and no initial pause.
+Against 8af777ca, try 985591ed with a complete display claim. In two
+orders in WebKit the earlier version sent 147 or 148 pictures, between
+one and three late. Both mid-pan waits interrupted smoothing. Both
+late waits lost the tail. With the extra cycle inside the worker all
+four trials delivered 150 on time and remained visible with 12.7 to
+39.3 ms left at the lowest point. All intervals matched. The change
+cannot help if the worker itself cannot handle clock messages. This
+test does not establish the cause of the two original pauses.
+
+## Reversal row reads, 31 December 2026
+
+An unchanged drawing can supply the same detail slot on both sides
+of a packed transform. In both live modes read that slot's two rows
+once each. The third picture uses the same slot for two different
+rows. Dropping the row check changed 119084 of the 931840 packed
+words on the Radeon. The old code matched those words but failed two
+of twelve read counts. Both power modes passed with the shortcut.
+
+Against 2a414ada in Chrome 158 on the shared Radeon 890M, the isolated
+row change reduced GPU time for reversal checks from 11.09 to 10.44
+seconds over twelve pairs on three clips, faster in eleven. All 4272
+output readings agreed. The worker measured 0.587x against 0.573x
+realtime. An alternative also comparing transformed columns saved
+only 1.33% in that pass. A separate stationary lighting experiment
+using shared memory for a second tile reduced logical reads but took
+21.68% more GPU time for that pass. Leave both alternatives out.

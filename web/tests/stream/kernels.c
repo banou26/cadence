@@ -756,6 +756,207 @@ int paired(int bits, int seed) {
     return 2048;
 }
 
+static void square_scalar(uint8_t *p, const uint8_t *u, const uint8_t *v, int c, int side, int ds,
+                          int flag, int weighted, int den) {
+    const int i = side == 64 ? 9 : side == 32 ? 7 : 5;
+    if (flag == PF_BI) {
+        (c ? plain.put_hevc_epel : plain.put_hevc_qpel)[i][0][0](other, u, ds, side, 0, 0, side);
+        if (weighted)
+            (c ? plain.put_hevc_epel_bi_w : plain.put_hevc_qpel_bi_w)[i][0][0](
+                p, ds, v, ds, other, side, den, 1 << den, 1 << den, 0, 0, 0, side);
+        else
+            (c ? plain.put_hevc_epel_bi : plain.put_hevc_qpel_bi)[i][0][0](p, ds, v, ds, other, side, 0, 0, side);
+    } else if (weighted)
+        (c ? plain.put_hevc_epel_uni_w : plain.put_hevc_qpel_uni_w)[i][0][0](
+            p, ds, flag == PF_L1 ? v : u, ds, side, den, 1 << den, 0, 0, 0, side);
+    else
+        (c ? plain.put_hevc_epel_uni : plain.put_hevc_qpel_uni)[i][0][0](
+            p, ds, flag == PF_L1 ? v : u, ds, side, 0, 0, side);
+}
+
+/* Exercise L0, L1 and both at each depth, comparing all three
+ * planes with FFmpeg's scalar predictors, including unused bytes. */
+EXPORT("hevc_squares")
+int hevc_squares(int bits, int seed) {
+    enum { W = 84, H = 76, N = 3 * W * H + 64 };
+    static HEVCContext s;
+    static HEVCSPS sps;
+    static HEVCPPS pps;
+    AVFrame f[3] = {0};
+    RefPicList lists[2] = { { .nb_refs = 15 }, { .nb_refs = 15 } };
+    HEVCFrame r[3] = { { .f = f }, { .f = f + 1 }, { .f = f + 2, .refPicList = lists } };
+    const int z = SIZE(bits), bytes = W * H * z;
+    _Alignas(16) uint8_t want[N], saved[2][N];
+    state = seed * 2654435761u + 1;
+    ff_hevc_dsp_init(&plain, bits);
+    s.cur_frame = r + 2;
+    sps.width = W, sps.height = H, sps.chroma_format_idc = 1;
+    sps.pixel_shift = bits == 10, sps.bit_depth = sps.bit_depth_chroma = bits;
+    for (int j = 1; j < 3; j++) sps.hshift[j] = sps.vshift[j] = 1;
+    for (int j = 0; j < 3; j++) {
+        f[j].buf[0] = av_buffer_alloc(N);
+        if (!f[j].buf[0]) return -1;
+        f[j].data[0] = f[j].buf[0]->data;
+        f[j].data[1] = f[j].data[0] + bytes;
+        f[j].data[2] = f[j].data[1] + bytes / 4;
+        f[j].width = W, f[j].height = H;
+        f[j].format = bits == 10 ? AV_PIX_FMT_YUV420P10LE : AV_PIX_FMT_YUV420P;
+        f[j].linesize[0] = W * z;
+        f[j].linesize[1] = f[j].linesize[2] = W * z / 2;
+    }
+    int count = 0;
+    for (int t = 0; t < 1024; t++) {
+        const int n = t & 1 ? 32 : 64, flag = PF_L0 + t / 2 % 3, weighted = t / 6 % 2;
+        const int x = t & 16 ? W - n : 2 * between(0, (W - n) / 2);
+        const int y = t & 32 ? H - n : 2 * between(0, (H - n) / 2);
+        const int l = between(0, 14), h = between(0, 14);
+        MvField mv = { .pred_flag = flag, .ref_idx = {flag & PF_L0 ? l : -1, flag & PF_L1 ? h : -1} };
+        s.sh = (SliceHeader){ .slice_type = flag == PF_L0 && (t & 16) ? HEVC_SLICE_P : HEVC_SLICE_B,
+                              .nb_refs = {15, 15}, .luma_log2_weight_denom = between(0, 7),
+                              .chroma_log2_weight_denom = between(0, 7) };
+        pps.weighted_pred_flag = s.sh.slice_type == HEVC_SLICE_P && weighted;
+        pps.weighted_bipred_flag = s.sh.slice_type == HEVC_SLICE_B && weighted;
+        int px[2], py[2];
+        for (int k = 0; k < 2; k++) {
+            px[k] = t & 64 ? (k ? W - n : 0) : 2 * between(0, (W - n) / 2);
+            py[k] = t & 128 ? (k ? 0 : H - n) : 2 * between(0, (H - n) / 2);
+            mv.mv[k] = (Mv){ 4 * (px[k] - x), 4 * (py[k] - y) };
+            for (int i = 0; i < N / z; i++)
+                sample(f[k].data[0], i, (t & 8) && (i % 7 == 0)
+                    ? (1 << (bits - 2)) - !k : random32() & ((1 << bits) - 1), bits);
+            memcpy(saved[k], f[k].data[0], N);
+        }
+        r[1].f = t % 13 ? f + 1 : f;
+        uint8_t *dst[3];
+        memset(f[2].data[0], 0x5a, N);
+        memset(want, 0x5a, N);
+        for (int c = 0; c < 3; c++) {
+            const int div = c ? 2 : 1, side = n / div, ds = z * W / div;
+            const int den = c ? s.sh.chroma_log2_weight_denom : s.sh.luma_log2_weight_denom;
+            const int offset = flag == PF_BI ? between(-127, 127) : 0;
+            if (weighted) {
+                if (!c) {
+                    s.sh.luma_weight_l0[l] = s.sh.luma_weight_l1[h] = 1 << den;
+                    s.sh.luma_offset_l0[l] = offset, s.sh.luma_offset_l1[h] = -offset;
+                } else {
+                    s.sh.chroma_weight_l0[l][c - 1] = s.sh.chroma_weight_l1[h][c - 1] = 1 << den;
+                    s.sh.chroma_offset_l0[l][c - 1] = offset, s.sh.chroma_offset_l1[h][c - 1] = -offset;
+                }
+            }
+            dst[c] = f[2].data[c] + (y * ds + x * z) / div;
+            uint8_t *p = want + (dst[c] - f[2].data[0]);
+            const uint8_t *u = f[0].data[c] + (py[0] * ds + px[0] * z) / div;
+            const uint8_t *v = r[1].f->data[c] + (py[1] * ds + px[1] * z) / div;
+            square_scalar(p, u, v, c, side, ds, flag, weighted, den);
+        }
+        const HEVCFrame *r0 = flag & PF_L0 ? r : NULL, *r1 = flag & PF_L1 ? r + 1 : NULL;
+        if (!whole_prediction(&s, &pps, &sps, &mv, r0, r1, x, y, n, dst[0], dst[1], dst[2]) ||
+            !same(want, f[2].data[0], N) || !same(saved[0], f[0].data[0], N) || !same(saved[1], f[1].data[0], N))
+            return failed(80, t, flag, weighted, n, x, y, bits);
+        count++;
+        if (bits == 10) {
+            const int k = flag == PF_BI ? (t >> 4) & 1 : flag == PF_L1;
+            const int c = t / 5 % 3, div = c ? 2 : 1;
+            uint8_t *p = r[k].f->data[c] + ((py[k] + n - div) / div) * f[k].linesize[c];
+            sample(p, (px[k] + n - div) / div, t & 2 ? 1024 : 4096, bits);
+            memcpy(saved[r[k].f - f], r[k].f->data[0], N);
+            memset(f[2].data[0], 0x5a, N);
+            if (whole_prediction(&s, &pps, &sps, &mv, r0, r1, x, y, n, dst[0], dst[1], dst[2]) ||
+                !same(saved[0], f[0].data[0], N) || !same(saved[1], f[1].data[0], N))
+                return failed(81, t, k, c, n, x, y, bits);
+            /* Compare ordinary prediction over the tentative stores with
+             * prediction from the saved references into clean storage. */
+            memset(want, 0x5a, N);
+            for (int j = 0; j < 3; j++) {
+                const int scale = j ? 2 : 1, ds = W * z / scale;
+                const int den = j ? s.sh.chroma_log2_weight_denom : s.sh.luma_log2_weight_denom;
+                const int u = f[0].data[j] - f[0].data[0] + (py[0] * ds + px[0] * z) / scale;
+                const int v = f[1].data[j] - f[1].data[0] + (py[1] * ds + px[1] * z) / scale;
+                square_scalar(want + (dst[j] - f[2].data[0]), saved[0] + u, saved[r[1].f - f] + v,
+                              j, n / scale, ds, flag, weighted, den);
+                square_scalar(dst[j], f[0].data[0] + u, r[1].f->data[0] + v, j, n / scale, ds, flag, weighted, den);
+            }
+            if (!same(want, f[2].data[0], N)) return failed(83, t, k, c, n, x, y, bits);
+            count++;
+        }
+    }
+    /* Each invalid prediction must fall back before a store. A
+     * ten-bit sample discovered in a vector above is the exception. */
+    memset(f[0].data[0], 0, N);
+    memset(f[1].data[0], 1, N);
+    for (int t = 0; t < 53; t++) {
+        AVFrame ref = f[1], dst = f[2];
+        AVBufferRef buf = *ref.buf[0];
+        ref.buf[0] = &buf;
+        r[1].f = &ref, r[2].f = &dst;
+        MvField mv = { .pred_flag = t < 35 ? PF_BI : t >= 41 && t < 47 ? PF_L1 : PF_L0 };
+        s.sh = (SliceHeader){ .slice_type = t >= 35 && t < 41 ? HEVC_SLICE_P : HEVC_SLICE_B, .nb_refs = {1,1},
+                              .luma_weight_l0 = {1}, .luma_weight_l1 = {1},
+                              .chroma_weight_l0 = {{1,1}}, .chroma_weight_l1 = {{1,1}} };
+        pps.weighted_pred_flag = s.sh.slice_type == HEVC_SLICE_P;
+        pps.weighted_bipred_flag = s.sh.slice_type == HEVC_SLICE_B;
+        lists[1].nb_refs = 1;
+        int x = 0, y = 0;
+        if (t < 8) {
+            x = y = 8;
+            const int k = (t / 2) % 2, v = t < 4 ? 4 : 1;
+            if (t & 1) mv.mv[k].x = -v;
+            else mv.mv[k].y = v;
+        } else if (t < 12) {
+            const int v = t < 10 ? -8 : (t & 1 ? W : H) * 4;
+            if (t & 1) mv.mv[1].x = v;
+            else mv.mv[1].y = v;
+        } else if (t < 15) ref.linesize[t - 12]++;
+        else if (t < 18) dst.linesize[t - 15]++;
+        else if (t == 18) ref = dst;
+        else if (t == 19) {
+            ref = dst;
+            buf.data = ref.data[0], ref.buf[0] = &buf;
+        } else if (t == 20) buf.size = bytes + bytes / 2 - 1;
+        else if (t == 21) ref.data[2] += z;
+        else if (t == 22) ref.buf[1] = &buf;
+        else if (t == 23) ref.format = AV_PIX_FMT_YUV444P;
+        else if (t == 24) ref.width--;
+        else if (t == 25) x = 1;
+        else if (t == 26) y = H - 30;
+        else if (t == 27) mv.ref_idx[1] = -1;
+        else if (t == 28) s.sh.nb_refs[1] = 0;
+        else if (t == 29) lists[1].nb_refs = 0;
+        else if (t == 30) s.sh.chroma_offset_l1[0][1]++;
+        else if (t == 31) s.sh.chroma_weight_l0[0][0]++;
+        else if (t == 32) s.sh.luma_weight_l1[0]++;
+        else if (t == 33) s.sh.slice_type = HEVC_SLICE_P;
+        else if (t == 34) s.sh.chroma_log2_weight_denom = -1;
+        else {
+            int16_t *terms[] = { &s.sh.luma_weight_l0[0], &s.sh.luma_offset_l0[0], &s.sh.chroma_weight_l0[0][0],
+                &s.sh.chroma_offset_l0[0][0], &s.sh.chroma_weight_l0[0][1], &s.sh.chroma_offset_l0[0][1],
+                &s.sh.luma_weight_l1[0], &s.sh.luma_offset_l1[0], &s.sh.chroma_weight_l1[0][0],
+                &s.sh.chroma_offset_l1[0][0], &s.sh.chroma_weight_l1[0][1], &s.sh.chroma_offset_l1[0][1] };
+            (*terms[(t - 35) % 12])++;
+        }
+        memset(dst.data[0], 0x5a, N);
+        memset(want, 0x5a, N);
+        const HEVCFrame *r0 = mv.pred_flag & PF_L0 ? r : NULL, *r1 = mv.pred_flag & PF_L1 ? r + 1 : NULL;
+        const int yp = t < 8 ? z * (8 * W + 8) : 0, uv = t < 8 ? z * (2 * W + 4) : 0;
+        if (whole_prediction(&s, &pps, &sps, &mv, r0, r1, x, y, 32, dst.data[0] + yp,
+                             dst.data[1] + uv, dst.data[2] + uv) || !same(want, dst.data[0], N))
+            return failed(82, t, bits, seed, 0, 0, 0, 0);
+        if ((t >= 30 && t <= 32) || t >= 35) {
+            /* Only the other slice type enables its weights. */
+            pps.weighted_pred_flag ^= 1;
+            pps.weighted_bipred_flag ^= 1;
+            for (int c = 0; c < 3; c++)
+                square_scalar(want + (dst.data[c] - dst.data[0]), f[0].data[c], ref.data[c], c, c ? 16 : 32,
+                              dst.linesize[c], mv.pred_flag, 0, 0);
+            if (!whole_prediction(&s, &pps, &sps, &mv, r0, r1, x, y, 32, dst.data[0], dst.data[1], dst.data[2]) ||
+                !same(want, dst.data[0], N)) return failed(84, t, bits, seed, 0, 0, 0, 0);
+            count++;
+        }
+    }
+    for (int i = 0; i < 3; i++) av_buffer_unref(&f[i].buf[0]);
+    return count;
+}
+
 #include "../../decoder/whole.h"
 
 /* Whole progressive macroblocks, including the last sample of each plane.

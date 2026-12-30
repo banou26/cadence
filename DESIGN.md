@@ -1374,6 +1374,14 @@ filter only when each weight equals its divisor and the combined offset is zero.
 For a single whole-sample reference, copy the visible block directly only when
 the two memory ranges are disjoint. Otherwise keep the original column order.
 
+On a 32 by 32 or 64 by 64 HEVC block, after the motion field and
+reference waits, all three planes can be predicted together. Require
+packed 4:2:0 pictures at the coded dimensions, separate storage from
+the output, and motion in whole chroma samples. Every source and
+destination block must fit. Check the weights on all three planes
+before copying or averaging. If any ten-bit input sample is out of
+range, repeat all three predictions with the original calls.
+
 After extending the reference edges, a whole-sample HEVC prediction
 from two pictures can use their rounded-up average directly. Both
 motions must land on whole samples in this plane. If weighting is

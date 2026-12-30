@@ -57,5 +57,7 @@ for name in packets hevc residual avc avc-bin boundaries; do compile "$here/$nam
 link "$dest" packets.o hevc.o residual.o avc.o avc-bin.o boundaries.o
 if [[ -n "$kernels" ]]; then
   compile "$here/../tests/stream/kernels.c" kernels.o
-  link "$kernels" kernels.o
+  sed -n '/^static void loop_filter(/,/^}/p' libavcodec/h264_slice.c > filter-row.inc
+  compile "$here/../tests/stream/avc-rows.c" avc-rows.o
+  link "$kernels" kernels.o avc-rows.o
 fi

@@ -17169,3 +17169,29 @@ The 442368 pixels and the guard words at each depth matched on
 Radeon 890M Chrome 158 and M6 Chromium, Firefox and WebKit. The
 production display prepares thirteen compute pipelines. A diagnostic
 engine still has all eighteen.
+
+## Predicting HEVC squares in all three planes, 30 December 2026
+
+Use the existing reference waits and the published motion field.
+Only whole 32 by 32 and 64 by 64 blocks in packed 4:2:0 can qualify.
+All three planes must have neutral weighting, fit their reference
+and be disjoint from the output. A malformed ten-bit sample sends
+every plane through the original prediction. Compare those results
+as well as the untouched references. The H.264 control now runs a
+complete filter row, including the following block and saved border.
+
+In M6 Chromium 159, reading and copying 51 synthetic HEVC inputs was
+1.12% faster than 2fef2554 and 2.51% faster than alpha.30. WebKit
+26.5 gained 1.06% and 1.96%. Over six 4K inputs the new decoder
+reached 4.99x and 5.08x realtime respectively. Each of the two clip orders
+ran all six decoder permutations twice per input. The eight high
+resolution AVC controls differed by less than 0.08% from 2fef2554.
+All three modules matched native FFmpeg on 1795 pictures per browser
+run. Network, motion, frame checks and presentation are excluded.
+
+On Ryzen AI 9 HX 370, Node 26.14, HEVC throughput over the 51 inputs
+rose from 5.588x to 5.728x realtime against 2fef2554. In the broader
+decoder checks, 2307 pictures from 82 inputs matched FFmpeg, as did
+1824 pictures after 360 range requests. Across 480 damaged inputs both
+portable versions agreed on 315 errors and 2467 returned pictures.
+A fresh build from the pinned FFmpeg 9.1 source reproduced the binary.

@@ -52,7 +52,9 @@ The script builds the H.264 and HEVC decoders from [FFmpeg 9.1](https://ffmpeg.o
 It verifies the source archive's SHA-256. Set `FFMPEG_TAR` to use a local copy of that same archive.
 The first test uses native `ffmpeg` with libx264 and libx265 to make synthetic videos with B frames, then compares their decoded
 planes byte for byte across reads, seeks and reuse. The second one compares each vector function and the reader of coefficients
-with FFmpeg's C functions.
+with FFmpeg's C functions. It also compares complete H.264 filter rows, including the saved
+borders and slice state after consecutive skips. Only the optional test module
+uses [kernels.c](../tests/stream/kernels.c) and [avc-rows.c](../tests/stream/avc-rows.c).
 
 Native `ffmpeg` before 9.1 is itself wrong for streams with coding tree blocks of 16 by 16 and sample offsets: some chroma
 samples are off by 1 or 2. The test makes no such stream. Compare one with 9.1 or later only.
@@ -77,8 +79,8 @@ The default npm pack contains no FFmpeg binary.
 | [hevc.c](./hevc.c) | Vector code for HEVC with 8 and 10 bits: motion compensation with the unweighted filters for default weights and zero offset, inverse transforms, deblocking of luma, sample offsets. |
 | [residual.c](./residual.c) | The reading of HEVC coefficients. |
 | [boundaries.c](./boundaries.c) | HEVC deblocking strengths for intra blocks and unsplit inter predictions. |
-| [paired.h](./paired.h) | HEVC whole-sample averaging for two references with neutral weights. |
-| [predict.awk](./predict.awk) | Insert the two guarded calls into a temporary copy of FFmpeg's HEVC decoder. |
+| [paired.h](./paired.h) | Copy or average whole HEVC predictions on three planes and average eligible pairs per plane. |
+| [predict.awk](./predict.awk) | Insert the three guarded calls into a temporary copy of FFmpeg's HEVC decoder. |
 
 The build marks each modified FFmpeg file with the change and its date.
 Ship the matching headers and awk scripts with the build instructions.
@@ -94,10 +96,12 @@ before looking in the archive.
 In the temporary build directory, save the original `hevc/hevcdec.c`
 with an extra `.in` suffix and use awk to generate the file compiled
 under its original name. This keeps FFmpeg's per-file flags and object
-order. Both reference blocks are available after edge extension and
-before the first prediction is written to scratch. Require exactly one
-include and one call site for each of the luma and chroma pairs. The
-original two passes remain the fallback.
+order. After both reference waits, try all three planes together
+on 32 by 32 and 64 by 64 squares. Otherwise leave edge extension
+to FFmpeg. Each plane can still use both reference blocks before
+the first prediction is written to scratch. Require exactly one
+include and one site each for the square, luma pair and chroma pair.
+The original motion compensation remains the fallback.
 
 Use the same build procedure for `h264_mc_template.c`. Require
 one include site and one prediction site. Only the simple eight-bit

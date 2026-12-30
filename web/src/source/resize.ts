@@ -61,11 +61,12 @@ export const resizePipe = (device: GPUDevice, source: Size, target: Size, depth:
 
 /** Filter a complete packed source into 10-bit planes for analysis or the given display.
  * The caller owns both buffers and must queue their use before the next frame. */
-export const resizeOn = async (device: GPUDevice, source: Size, target: Size, depth: 8 | 10, raw: GPUBuffer, dest: GPUBuffer) => {
+export const resizeOn = (device: GPUDevice, source: Size, target: Size, kernel: GPUComputePipeline, raw: GPUBuffer, dest: GPUBuffer) => {
   const output = i420Layout(target, 10)
-  const kernel = await resizePipe(device, source, target, depth)
   const taps = storage(device, resizeTable(source, target))
-  const group = bind(device, kernel, [raw, taps, dest])
+  let group: GPUBindGroup
+  try { group = bind(device, kernel, [raw, taps, dest]) }
+  catch (error) { taps.destroy(); throw error }
   const filter = (pass: GPUComputePassEncoder, bindings: GPUBindGroup) => {
     pass.setPipeline(kernel)
     pass.setBindGroup(0, bindings)

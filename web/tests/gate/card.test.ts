@@ -6,7 +6,7 @@ import type { Plan } from '../../src/render/host.ts'
 
 import { bandsSize, batchOf, BLOCK_DEPTH, BLOCK_DONE, BOXED, callWordsAt, cardBytes, COUNT, countsOf, DETAIL, DONE, estOf, gateOn, HOLD_WORDS, holdWordsAt, keyOf, learn, MASK, MOST, MOST_HOLDS, LONE_OUTPUTS, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, PIECES, pricedAt, RECENT, RESULT_WORDS, RESULTS, resultsSize, SEAM_REACH, spanOf, TAGGED, UNLAYERED, unitsOf } from '../../src/gate/card.ts'
 import { windowMost } from '../../harness/windows.ts'
-import { carryAt, frameAt, FRAME_RECORD, frameWords, outputAt, OUTPUT_RECORD, outputWords, wordsOf } from '../../src/gate/follows.ts'
+import { carryAt, frameAt, FRAME_RECORD, frameWords, IDENT, identityWords, outputAt, OUTPUT_RECORD, outputWords, wordsOf } from '../../src/gate/follows.ts'
 import { pairAt, REACH_WORDS } from '../../src/gate/seam.ts'
 import { meanOf } from '../../src/gate/order.ts'
 import { AUTO_CARRY, carryWords, CELLS, jobAt, jobWords, leadReading } from '../../src/gate/holds.ts'
@@ -1250,15 +1250,71 @@ describe('the card on a made-up device', () => {
     await expect(c.batch([move(5.4)])).rejects.toThrow('heldRows')
   })
 
+  it.for(['allocation', 'upload'] as const)('rebuilds the drawing and proof after interrupted motion buffer growth during %s', async fault => {
+    const { c, e, g, words, made, stale } = await card(2, undefined, measured(), false, false, true)
+    const original = pan([9, 1])(5.4)
+    const larger = pan([9, 1, 0.25])(5.4)
+    const submit = (input: typeof original) => {
+      report(words, 0, true, true, true)
+      fillHold(words, 0)
+      return c.batch([input])
+    }
+    try {
+      await submit(original)
+      expect(c.plane?.n).toBe(5)
+      expect(c.stats.proofs).toBe(1)
+      const before = made.length
+      const failure = new Error('interrupted growth')
+      using allocate = vi.spyOn(g.device, 'createBuffer')
+      using write = vi.spyOn(g.device.queue, 'writeBuffer')
+      if (fault === 'allocation') allocate.mockImplementationOnce(d => {
+        expect(d.size).toBe(4 * wordsOf(3))
+        throw failure
+      })
+      else write.mockImplementationOnce((b, at) => {
+        expect(b.size).toBe(4 * wordsOf(3))
+        expect(at).toBe(4 * IDENT)
+        throw failure
+      })
+      await expect(submit(larger)).rejects.toBe(failure)
+      expect(c.plane).toBeUndefined()
+      expect(c.follow).toBeUndefined()
+      expect(made.slice(before)).toHaveLength(fault === 'upload' ? 1 : 0)
+      expect(made.slice(before).every(b => b.destroyed)).toBe(true)
+      write.mockClear()
+      await submit(original)
+      expect(c.stats.proofs).toBe(2)
+      expect(c.follow!.size).toBe(4 * wordsOf(2))
+      expect(write.mock.calls.find(([b, at]) => b === c.follow && at === 4 * IDENT)?.[2]).toEqual(identityWords())
+      expect(write.mock.calls.filter(([b, at]) => b === c.follow && at === 4 * frameAt(0, 2))).toHaveLength(1)
+      await submit(larger)
+      expect(c.follow!.size).toBe(4 * wordsOf(3))
+      expect(c.stats.proofs).toBe(3)
+      expect(stale).toEqual([])
+    } finally { c.destroy(); e.destroy() }
+    expect(made.filter(b => !b.destroyed)).toEqual([])
+  })
+
   it('keeps neighbour records across a rest and protects the retained slot in the next batch', async () => {
     const costs = { ...fast(), ['follows 1+0 selected']: { rows: H, ms: 0 }, ['stuck 1+0 selected']: { rows: H, ms: 0 } }
     const { c, e, g, words } = await card(32, undefined, costs, false, false, true)
-    const move = pan([6])
+    const base = SHOT.tracks[0]!
+    const track = { ...base, matrices: base.matrices!.map((v, i) => {
+      const n = Math.floor(i / 9)
+      return i % 9 === 2 ? 6 * n + n * n / 32 : v
+    }) }
+    const shot = { ...SHOT, tracks: [track] }
+    const moved = { ...shot, lead: 0, tau: 0.01, curves: [curveOf(track)] }
+    const move = (t: number) => ({ shot, tau: moved.tau, plan: planOf(moved, t) })
     const writes: number[] = [], used: number[] = []
+    const snapshots: Uint32Array[] = []
     const upload = g.device.queue.writeBuffer.bind(g.device.queue)
     using calls = vi.spyOn(g.device.queue, 'writeBuffer').mockImplementation((...args) => {
       const [b, at, data, , size] = args
-      if (b === c.follow && at >= frameAt(0, 1) * 4 && at < outputAt(0, 1) * 4) writes.push(at / 4)
+      if (b === c.follow && at >= frameAt(0, 1) * 4 && at < outputAt(0, 1) * 4 && data instanceof Uint32Array) {
+        writes.push(at / 4)
+        snapshots.push(data.slice())
+      }
       if (!at && b.size === 2 * PIECES * 256 && data instanceof Uint32Array) {
         for (let i = 0; i < size!; i += 64) {
           const p = data[i + 6]!
@@ -1283,6 +1339,8 @@ describe('the card on a made-up device', () => {
       await invoke([6.4, 6.6])
       expect(writes).toEqual([frameAt(0, 1), frameAt(1, 1), frameAt(0, 1)])
       expect(used.slice(-2)).toEqual([frameAt(1, 1), frameAt(0, 1)])
+      expect(snapshots[1]).toEqual(frameWords(shot, [0], 6, frameAt(1, 1)).words)
+      expect(snapshots[2]).toEqual(frameWords(shot, [0], 7, frameAt(0, 1)).words)
       await invoke([6.6], true)
       expect(writes).toHaveLength(3)
       await invoke([6.6])
@@ -1437,6 +1495,41 @@ describe('the card on a made-up device', () => {
       expect(c.stats.encoded.follows).toBeGreaterThan(0)
       expect(c.stats.encoded.stuck).toBeGreaterThan(0)
     } finally { c.destroy(); e.destroy() }
+  })
+
+  it.for(['plan', 'cells', 'grid', 'growth'] as const)('drops unfinished proof buffers and retries after failure at %s', async fault => {
+    const { c, e, g, words, made, stale } = await card(2, undefined, measured(), false, false, true)
+    const two = pan([9, 1]), three = pan([9, 1, 0.25])
+    const submit = (input: ReturnType<typeof two>) => {
+      report(words, 0, true, true, true)
+      fillHold(words, 0)
+      return c.batch([input])
+    }
+    try {
+      report(words, 0, false, false, false)
+      await c.batch([three(5)])
+      if (fault === 'growth') await submit(two(5.4))
+      const before = made.length, saved = c.proofBytes
+      const reason = new Error('proof interrupted')
+      const create = g.device.createBuffer.bind(g.device)
+      using allocate = vi.spyOn(g.device, 'createBuffer')
+      using write = vi.spyOn(g.device.queue, 'writeBuffer')
+      if (fault === 'growth' || fault === 'plan') write.mockImplementationOnce(() => { throw reason })
+      else allocate.mockImplementation(d => {
+        if (made.length === before + (fault === 'cells' ? 1 : 2)) throw reason
+        return create(d)
+      })
+      await expect(submit(three(5.4))).rejects.toBe(reason)
+      expect(made.slice(before).length).toBeGreaterThan(0)
+      expect(made.slice(before).every(b => b.destroyed)).toBe(true)
+      expect(c.proofBytes).toEqual(saved)
+      expect(c.plane).toBeUndefined()
+      allocate.mockRestore()
+      await submit(three(5.4))
+      expect(c.plane?.n).toBe(5)
+      expect(stale).toEqual([])
+    } finally { c.destroy(); e.destroy() }
+    expect(made.filter(b => !b.destroyed)).toEqual([])
   })
 
   it.for([false, true])('reuses live bindings as slots wrap, growing only the proof buffer: %s', async (proofOnly) => {

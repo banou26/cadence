@@ -16,6 +16,35 @@ afterEach(() => vi.restoreAllMocks())
 
 const BULK = 4 * 1024 * 1024
 
+it.for(['storage', 'binding'])('releases every partial input after a resize %s failure and can reopen', async fault => {
+  const { g, made } = recorder()
+  const size = { width: 640, height: 360 }
+  const close = vi.fn()
+  const feed = {
+    config: { codec: 'avc1', codedWidth: size.width, codedHeight: size.height }, units: [{ n: 0, key: true }],
+    data: async () => Uint8Array.of(0), planes: () => ({ close, untilClosed: <T>(p: Promise<T>) => p, range: vi.fn() }),
+  }
+  const owner = new AbortController()
+  const open = () => frameSource(g, feed, { native: true, signal: owner.signal })
+  const error = new Error('resize setup interrupted')
+  const create = g.device.createBuffer.bind(g.device)
+  if (fault === 'storage') vi.spyOn(g.device, 'createBuffer').mockImplementation(d => {
+    if (d.size === i420Layout(REFERENCE, 10).bytes) throw error
+    return create(d)
+  })
+  else vi.spyOn(g.device, 'createBindGroup').mockImplementationOnce(() => { throw error })
+  await expect(open()).rejects.toBe(error)
+  expect(made.length).toBeGreaterThan(0)
+  expect(made.filter(b => !b.destroyed)).toEqual([])
+  expect(close).toHaveBeenCalledOnce()
+  vi.restoreAllMocks()
+  const src = await open()
+  src.close()
+  owner.abort()
+  expect(close).toHaveBeenCalledTimes(2)
+  expect(made.filter(b => !b.destroyed)).toEqual([])
+})
+
 it.for([true, false])('borrows only the verified scan window for bulk writes, fast=%s', async (fast) => {
   const { g, made, stale } = recorder()
   const { device } = g

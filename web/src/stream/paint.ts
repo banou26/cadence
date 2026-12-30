@@ -46,6 +46,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
   let cold = true
   let blurPass: Smear['by'] | undefined
   let src: FrameSource | undefined
+  const shutdown = new AbortController()
   const close = () => {
     src?.close()
     src = undefined
@@ -67,7 +68,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
     let held = new Set(shot.moved.held?.map((h) => h.k))
     let sourceHolds = shot.sourceHolds
     const read = await frameSource(g, data.feed, {
-      native: true, luma: false, simd,
+      native: true, luma: false, simd, signal: shutdown.signal,
       display: {
         ...size,
         put: (n, kind, write) => {
@@ -250,6 +251,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
   return {
     begin,
     destroy: () => {
+      shutdown.abort()
       close()
       for (const d of drawers) d.destroy()
       blurPass?.destroy()

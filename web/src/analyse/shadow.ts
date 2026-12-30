@@ -470,6 +470,7 @@ export const timingFor = (alignmentMs?: number) => ({
  * and, live (an `independentLimit` given), the check of stationary detail against the camera motion. */
 export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | undefined, options: {
   native?: boolean, local?: boolean, timing?: ReturnType<typeof timingFor>
+  signal?: AbortSignal
   /** Link through the native float32 pass and read colour only on request. */
   direct?: boolean
   playing?: () => boolean
@@ -505,7 +506,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     const me = {} as { src: FrameSource }
     me.src = await frameSource(g, feed, {
       gate: pace, playing: options.playing, native, luma: options.direct ? 'float32' : undefined, spareLuma32: options.spare?.luma,
-      keepInputBytes: options.keepInputBytes,
+      keepInputBytes: options.keepInputBytes, signal: options.signal,
       onCard: (n, rgba, kind) => { if (live === me) sink?.(n, rgba, kind) },
     })
     live = me

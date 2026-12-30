@@ -456,6 +456,35 @@ describe('the frames for a checked output', () => {
     expect(made.every((x) => x.destroyed)).toBe(true)
   })
 
+  it('retires a display reader during setup without allocating its resize buffers later', async () => {
+    const { g, made } = recordingDisplay()
+    const config = { codec: 'avc1', codedWidth: 720, codedHeight: 480 }
+    const s = windowOf({ id: 1, timescale: 90000, config, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
+    append(s, [{ time: 0, data: Uint8Array.of(0), key: true }], true)
+    const close = vi.fn(), range = vi.fn()
+    s.planes = () => ({ close, range, untilClosed: p => p })
+    const painter = await paintOn(g, { width: 720, height: 540 })
+    const compile = g.device.createComputePipelineAsync.bind(g.device)
+    const resume = Promise.withResolvers<void>()
+    using delayed = vi.spyOn(g.device, 'createComputePipelineAsync').mockImplementationOnce(async d => {
+      await resume.promise
+      return compile(d)
+    })
+    const result = Promise.allSettled([painter.begin(s, {
+      frames: [0, 0], first: 0, outputs: 1, verdict: 'moved',
+      moved: { tau: 0.01, lead: 0, tracks: [{ model: 'identity', size: [1080, 1920], support: 1, frames: 1 }] },
+    })])
+    try { await vi.waitFor(() => expect(delayed).toHaveBeenCalled()) }
+    finally { painter.destroy(); resume.resolve() }
+    const before = made.length
+    const [outcome] = await result
+    expect(made).toHaveLength(before)
+    expect(outcome).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } })
+    expect(close).toHaveBeenCalledOnce()
+    expect(range).not.toHaveBeenCalled()
+    expect(made.every(b => b.destroyed)).toBe(true)
+  })
+
   it.for([true, false])('makes only the canvas passes for playback and keeps all diagnostic outputs, display first %s', async (first) => {
     const { g, calls, made } = recordingDisplay()
     const labels = () => calls.filter((c) => c.startsWith('createComputePipelineAsync ')).map((c) => c.split(' ')[2])

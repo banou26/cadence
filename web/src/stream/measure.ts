@@ -72,14 +72,14 @@ const nativeReader = (simd?: boolean): NonNullable<Feed['planes']> =>
  * No decoder, borrowed frame or analysis buffer from the earlier scan can be used here. */
 export const recheck = async (
   g: Gpu, stream: Window, { span, linked, share, reason }: Deferred,
-  wanted: () => boolean, pace: Hooks['yield'], simd = false, playing?: () => boolean,
+  wanted: () => boolean, pace: Hooks['yield'], simd = false, playing?: () => boolean, signal?: AbortSignal,
 ): Promise<Checked | undefined> => {
   const [a, b] = span.frames
   const source = feedOf(stream, a, b)
   if (!source || !wanted()) return
   if (simd) source.feed.planes ??= nativeReader(true)
   const instants = instantsOf(a + frameOffset(stream), span.first, span.outputs, span.step)
-  const sh = await shadowOn(g, source.feed, pace, { native: true, local: true, direct: true, playing })
+  const sh = await shadowOn(g, source.feed, pace, { native: true, local: true, direct: true, playing, signal })
   try {
     if (!wanted()) return
     const gate = await sh.gated(a, b, -source.base, linked, {
@@ -257,7 +257,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     // A retry can leave another shot's half-precision luma on the device.
     const room = (LONGEST - count) * W * H * 4 - frames.length * W * H * 2
     const sh = await shadowOn(g, feed, hooks.yield, {
-      native: true, local: true, direct: true, timing, spare: part ? spare : undefined,
+      native: true, local: true, direct: true, timing, spare: part ? spare : undefined, signal: shutdown.signal,
       keepInputBytes: part || tapOn() ? 0 : Math.max(0, Math.min(256 * 1024 * 1024, room)),
       playing: () => hooks.head().playing,
       independentLimit: () => independentLimit(hooks.head().mode),
@@ -409,24 +409,16 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   let base = 0
   let pending: Promise<Verdict>[] = []
   let idle: FrameSource | undefined
-  let paused = false, disposed = false
-  const readersInUse = new Set<FrameSource>()
+  let paused = false
+  const shutdown = new AbortController()
   const claim = (src: FrameSource) => {
-    if (disposed) { src.close(); throw new Error('Closed') }
-    readersInUse.add(src)
+    if (shutdown.signal.aborted) { src.close(); throw new Error('Closed') }
     return src
-  }
-  const done = (src: FrameSource) => {
-    if (readersInUse.delete(src) && src !== idle) src.close()
   }
   // Backgrounding can resume the current range. Disposal must interrupt
   // even the decoder's second copy before the device is destroyed.
   const pause = (reason?: 'dispose') => {
-    if (reason) {
-      disposed = true
-      for (const src of readersInUse) src.close()
-      readersInUse.clear()
-    }
+    if (reason) shutdown.abort()
     paused = true
     clearSpare()
     idle?.close()
@@ -434,7 +426,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     saved.trim()
   }
   const open = (feed: Feed) => frameSource(g, feed, {
-    native: true, ordered: true, simd: hooks.simd, gate: hooks.yield,
+    native: true, ordered: true, simd: hooks.simd, gate: hooks.yield, signal: shutdown.signal,
     into: (n, bytes, _row, _kind, slot) => {
       if (tapOn()) planeHashes.set(n + base, tapSha(bytes))
       saved.put(n + base, bytes, slot)
@@ -544,7 +536,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       } else if (rolling && !paused && hooks.active()) idle = src
     } finally {
       clearSpare()
-      done(src)
+      if (src !== idle) src.close()
     }
   }
   /** What a picture and a long camera move take, once the shot being read can no longer be ready in time. */
@@ -569,7 +561,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const feed = revisit?.cached ? revisit.source(source.feed, source.base) : source.feed
       const capture = revisit?.cached ? undefined : revisit
       const src = claim(await frameSource(g, feed, {
-        native: true, ordered: true, simd: hooks.simd, gate: hooks.yield,
+        native: true, ordered: true, simd: hooks.simd, gate: hooks.yield, signal: shutdown.signal,
         into: capture || hashes ? (n, bytes, _row, _kind, slot) => {
           const index = n + source.base
           if (tapOn()) hashes?.set(index, tapSha(bytes))
@@ -583,7 +575,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
           if (got.verdict !== 'frames' || !ready(a, b, closer)) return
         }
       } finally {
-        done(src)
+        src.close()
       }
       const r = await examine(a, b, luma, free, undefined, { closer, revisit, hashes })
       tapDecision(r)

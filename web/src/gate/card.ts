@@ -730,22 +730,28 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   }
   // the follows word, the holds plane and the host's records (src/gate/follows.ts), sized by the moving tracks: made
   // again larger when a shot has more than it holds
-  let follow: GPUBuffer | undefined, holds = 0
-  let recordScratch: Uint32Array | undefined
+  let follow: { buffer: GPUBuffer, holds: number, recordScratch: Uint32Array } | undefined
   const room4 = (moving: number) => {
-    if (follow && moving <= holds) return follow
-    follow?.destroy()
+    if (follow && moving <= follow.holds) return follow
+    const old = follow
+    follow = undefined
+    prepared = undefined
+    plane = undefined
     stillBinds.clear()
     movedBinds.clear()
     holdBinds.clear()
-    holds = Math.max(1, moving)
+    old?.buffer.destroy()
+    const holds = Math.max(1, moving)
     // A frame has two neighbours. Its record space also fits any one output or carry table.
-    recordScratch = new Uint32Array(2 * holds * FRAME_RECORD)
-    follow = device.createBuffer({ size: wordsOf(holds) * 4, usage })
-    device.queue.writeBuffer(follow, IDENT * 4, identityWords())
-    // the follows word and the plane are gone with the old buffer
-    prepared = undefined
-    plane = undefined
+    const recordScratch = new Uint32Array(2 * holds * FRAME_RECORD)
+    const buffer = device.createBuffer({ size: wordsOf(holds) * 4, usage })
+    try {
+      device.queue.writeBuffer(buffer, IDENT * 4, identityWords())
+    } catch (error) {
+      buffer.destroy()
+      throw error
+    }
+    follow = { buffer, holds, recordScratch }
     return follow
   }
   const movingOfShot = new WeakMap<Shot, number[]>()
@@ -784,17 +790,28 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     const size = proofSizes(tab, others)
     const scratch = new Float32Array(jobWords(others))
     const keep = proof
-    const plan = device.createBuffer({ size: size.plan, usage })
-    device.queue.writeBuffer(plan, IDENTITY_AT * 4, identityRecord())
+    const fresh: GPUBuffer[] = []
+    const allocate = (size: number) => {
+      const buffer = device.createBuffer({ size, usage })
+      fresh.push(buffer)
+      return buffer
+    }
+    try {
+      const plan = allocate(size.plan)
+      device.queue.writeBuffer(plan, IDENTITY_AT * 4, identityRecord())
+      if (keep) proof = { ...keep, plan, others, scratch }
+      else {
+        const cells = allocate(size.cells), grid = allocate(size.grid)
+        const table = tab ? allocate(size.table) : undefined
+        if (table) device.queue.writeBuffer(table, 0, tabTable(opt.repair!))
+        proof = { cells, grid, plan, table, others, scratch }
+      }
+    } catch (error) {
+      for (const buffer of fresh) buffer.destroy()
+      throw error
+    }
     keep?.plan.destroy()
     holdBinds.clear()
-    proof = keep
-      ? { ...keep, plan, others, scratch }
-      : {
-          cells: device.createBuffer({ size: size.cells, usage }), grid: device.createBuffer({ size: size.grid, usage }),
-          plan, others, scratch,
-          ...(tab && { table: (() => { const t = tabTable(opt.repair!); const b = device.createBuffer({ size: t.byteLength, usage }); device.queue.writeBuffer(b, 0, t); return b })() }),
-        }
     return proof
   }
   let destroyed = false
@@ -826,7 +843,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     const moving = movingIn(shot)
     if (moving.length > MOST_MOVING) throw new Error(`gate: ${moving.length} moving tracks, over ${MOST_MOVING}`)
     const T = moving.length
-    const buffer = room4(T)
+    const { buffer, recordScratch } = room4(T)
     const was = prepared
     prepared = undefined
     let last = was?.shot === shot ? was.n : undefined
@@ -1511,7 +1528,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     if (destroyed) return
     destroyed = true
     for (const b of owned) b.destroy()
-    follow?.destroy()
+    follow?.buffer.destroy()
     if (proof) for (const b of [proof.cells, proof.grid, proof.plan, proof.table]) b?.destroy()
     if (dragBuffers) for (const b of Object.values(dragBuffers)) b.destroy()
     query?.destroy()
@@ -1522,7 +1539,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     /** The bytes of the card's buffers: the follows' grows with the moving tracks of the shots it has seen, the proof's
      * are made at its first proof (and its records grow with the other moving tracks). */
     get bytes() {
-      return owned.reduce((s, b) => s + b.size, 0) + (follow?.size ?? 0)
+      return owned.reduce((s, b) => s + b.size, 0) + (follow?.buffer.size ?? 0)
         + (proof ? [proof.cells, proof.grid, proof.plan, proof.table].reduce((s, b) => s + (b?.size ?? 0), 0) : 0)
         + (dragBuffers ? Object.values(dragBuffers).reduce((s, b) => s + b.size, 0) : 0)
     },
@@ -1547,7 +1564,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     /** For the tests: the last output mask, row sums with optional detail ring, follows of its source frame, and the
      * buffer whose holds plane (at HOLDS) holds the proof of `plane`'s frame. */
     mask, sums,
-    get follow() { return follow },
+    get follow() { return follow?.buffer },
     get plane() { return plane && { n: plane.n, tag: plane.tag } },
   }
 }

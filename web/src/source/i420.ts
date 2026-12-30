@@ -37,32 +37,39 @@ export const compileCells = async (device: GPUDevice, source: Size, target: Size
   await Promise.all([cellPipe(device, constants, halve), scaled && resizePipe(device, source, target, depth)])
 }
 
-const inputOn = async (device: GPUDevice, depth: 8 | 10, source: Size, targetSize: Size, output: 'cells' | 'scan' | 'cuts' | 'rgb' | 'link') => {
+const inputOn = async (device: GPUDevice, depth: 8 | 10, source: Size, targetSize: Size, output: 'cells' | 'scan' | 'cuts' | 'rgb' | 'link', signal?: AbortSignal) => {
   const { width, height } = targetSize
   const compact = output === 'cells'
   const { bytes } = i420Layout(source, depth)
   const { scaled, constants, halve } = rasterOf(source, targetSize, depth, compact)
   const link = () => pipeline(device, 'I420 to float32 luma', code, constants, 'linkLuma')
-  const [pipe, fused, linked] = await Promise.all([
+  const [pipe, fused, linked, scale] = await Promise.all([
     compact ? cellPipe(device, constants, halve)
       : output === 'cuts' ? cutInputPipe(device, source, depth)
       : pipeline(device, 'I420 to RGB', code, constants),
     output === 'scan' ? pipeline(device, 'I420 to RGB and luma', code, constants, 'scan') : undefined,
     output === 'link' ? link() : undefined,
+    scaled ? resizePipe(device, source, targetSize, depth) : undefined,
   ])
+  signal?.throwIfAborted()
   const analysis = output === 'scan' || output === 'cuts' || output === 'link'
-  const row = analysis ? uniform(device, lumaParams(BT709, true)) : undefined
   const { buffer, write, keep } = planeInput(device, bytes, analysis && !scaled)
-  const input = scaled ? storage(device, i420Layout(targetSize, 10).bytes) : buffer
+  let input = buffer, row: GPUBuffer | undefined, resize: ReturnType<typeof resizeOn> | undefined
   const release = () => {
-    if (scaled) input.destroy()
+    if (input !== buffer) input.destroy()
     buffer.destroy()
     row?.destroy()
   }
-  const resize = scaled ? await resizeOn(device, source, targetSize, depth, buffer, input).catch((error: unknown) => {
+  try {
+    if (analysis) row = uniform(device, lumaParams(BT709, true))
+    if (scale) {
+      input = storage(device, i420Layout(targetSize, 10).bytes)
+      resize = resizeOn(device, source, targetSize, scale, buffer, input)
+    }
+  } catch (error) {
     release()
     throw error
-  }) : undefined
+  }
   const rows = compact ? cellSize(targetSize).height : height
   const submit = (data: Uint8Array | undefined, kernel: GPUComputePipeline, bindings: GPUBindGroup, filter = resize?.encode, into?: GPUCommandEncoder) => {
     if (data) write(data)
@@ -83,8 +90,8 @@ export type CutWriter = (pass: GPUComputePassEncoder, small: GPUBuffer, slot: GP
 
 /** Upload verified planes and encode both the small picture and the scout's
  * luma in the cut detector's pass. Submit it before the next upload. */
-export const cutInput = async (g: Gpu, depth: 8 | 10 = 8, size: Size) => {
-  const { pipe, input, row, resize, write, destroy } = await inputOn(g.device, depth, size, REFERENCE, 'cuts')
+export const cutInput = async (g: Gpu, depth: 8 | 10 = 8, size: Size, signal?: AbortSignal) => {
+  const { pipe, input, row, resize, write, destroy } = await inputOn(g.device, depth, size, REFERENCE, 'cuts', signal)
   const prepare = (data: Uint8Array, luma: GPUBuffer, verified?: Uint8Array<ArrayBuffer>): CutWriter => {
     const picture = write(data, undefined, verified) ?? input
     return (pass, small, slot) => {
@@ -98,8 +105,8 @@ export const cutInput = async (g: Gpu, depth: 8 | 10 = 8, size: Size) => {
 }
 
 /** Pack the verified planes directly into one writable layer of the display history. */
-export const cellsOn = async (g: Gpu, depth: 8 | 10 = 8, source: Size, size: Size) => {
-  const { input, pipe, submit, destroy } = await inputOn(g.device, depth, source, size, 'cells')
+export const cellsOn = async (g: Gpu, depth: 8 | 10 = 8, source: Size, size: Size, signal?: AbortSignal) => {
+  const { input, pipe, submit, destroy } = await inputOn(g.device, depth, source, size, 'cells', signal)
   const groups = new WeakMap<GPUTextureView, GPUBindGroup>()
   const pack = (data: Uint8Array, target: GPUTextureView) => {
     let group = groups.get(target)
@@ -121,12 +128,12 @@ export const cellsOn = async (g: Gpu, depth: 8 | 10 = 8, source: Size, size: Siz
  * With an encoder, append the conversion to it. The caller must submit it before reusing the input.
  */
 export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan: boolean | 'float32' = false, source: Size = REFERENCE,
-  targetSize: Size = REFERENCE) => {
+  targetSize: Size = REFERENCE, signal?: AbortSignal) => {
   const { device } = g
   const { width, height } = targetSize
   if (scan && (width !== W || height !== H)) throw new Error('The scan needs the analysis grid.')
   const { pipe, fused, row, link: linkPipe, linked, input, bytes, resize, write, keep, submit, destroy } =
-    await inputOn(device, depth, source, targetSize, scan === 'float32' ? 'link' : scan ? 'scan' : 'rgb')
+    await inputOn(device, depth, source, targetSize, scan === 'float32' ? 'link' : scan ? 'scan' : 'rgb', signal)
   const pictureBytes = rgbaPitch(width) * height * 8
   let picture: GPUBuffer | undefined, group: GPUBindGroup | undefined
   const saved = scan === 'float32' && !resize ? new Map<Uint8Array, GPUBuffer>() : undefined

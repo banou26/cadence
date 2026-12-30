@@ -16,6 +16,8 @@ import { sourceSize, type Size } from './size.ts'
 export type { Check, Feed, Kind, Stages, Unit } from './decode.ts'
 
 export type Options = ReadOptions & {
+  /** Closing the owner interrupts both decoder reads and pending GPU setup. */
+  signal?: AbortSignal
   /** Playback can resume between reads of one native source. */
   playing?: () => boolean
   /** Hand a display frame to the texture ring. The caller must run the writer before returning. */
@@ -69,6 +71,8 @@ export type Got = {
  * (src/source/decode.ts), its luma made on the card. Ranges asked in order carry the decode on; any other is a seek. */
 export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0], options: Options = {}) => {
   const { device } = g
+  const { signal } = options
+  signal?.throwIfAborted()
   const makeLuma = options.luma !== false
   const display = options.display
   if (display && (makeLuma || !options.native)) throw new Error('Display reads cannot supply analysis buffers.')
@@ -79,17 +83,42 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   if (direct && (!fused || onCut)) throw new Error('Direct linking needs a native colour source.')
   if (onCut && (!fused || options.onCard)) throw new Error('A cut reader needs native luma alone.')
   const pipe = makeLuma && !fused ? await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl) : undefined
+  signal?.throwIfAborted()
   const web = options.native && feed.planes ? undefined : frameReader(feed, options, options.native ? 'i420' : 'rgba')
   const reader: FrameReader = web ?? feed.planes!(feed, options)
-  const closeOnError = (error: unknown): never => { reader.close(); throw error }
-  const cells = display ? await cellsOn(g, feed.depth, sourceSize(feed.config), display).catch(closeOnError) : undefined
-  const cuts = onCut ? await cutInput(g, feed.depth, sourceSize(feed.config)).catch(closeOnError) : undefined
-  const native = options.native && !cells && !cuts
-    ? await i420On(g, feed.depth, direct ? 'float32' : fused, sourceSize(feed.config)).catch(closeOnError)
-    : undefined
-  const unit = pipe && storage(device, UNIT)
-  const input = !native && (pipe || options.onCard) ? storage(device, FRAME_BYTES) : undefined
+  let stopped = false
+  const stop = () => {
+    if (stopped) return
+    stopped = true
+    signal?.removeEventListener('abort', stop)
+    reader.close()
+  }
+  signal?.addEventListener('abort', stop, { once: true })
+  let cells: Awaited<ReturnType<typeof cellsOn>> | undefined
+  let cuts: Awaited<ReturnType<typeof cutInput>> | undefined
+  let native: Awaited<ReturnType<typeof i420On>> | undefined
+  let unit: GPUBuffer | undefined, input: GPUBuffer | undefined
   const rows = new Map<string, GPUBuffer>()
+  const close = () => {
+    stop()
+    cells?.destroy()
+    cuts?.destroy()
+    native?.destroy()
+    for (const b of [unit, input, ...rows.values()]) b?.destroy()
+  }
+  try {
+    signal?.throwIfAborted()
+    const size = sourceSize(feed.config)
+    if (display) cells = await cellsOn(g, feed.depth, size, display, signal)
+    else if (onCut) cuts = await cutInput(g, feed.depth, size, signal)
+    else if (options.native) native = await i420On(g, feed.depth, direct ? 'float32' : fused, size, undefined, signal)
+    signal?.throwIfAborted()
+    if (pipe) unit = storage(device, UNIT)
+    if (!native && (pipe || options.onCard)) input = storage(device, FRAME_BYTES)
+  } catch (error) {
+    close()
+    throw error
+  }
   const rowBuffer = (row: Row) => {
     const key = row.join()
     if (!rows.has(key)) rows.set(key, uniform(device, lumaParams(row, !!native)))
@@ -150,6 +179,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
     let read
     try {
       read = await reader.range(first, last, async (n, bytes, row, kind, slot) => {
+        signal?.throwIfAborted()
         options.into?.(n, bytes, row, kind, slot)
         if (keep !== 'card' && !makeLuma) return
         const start = performance.now()
@@ -216,14 +246,6 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
     }
     const frames = luma.size ? Array.from({ length: last - first + 1 }, (_, k) => luma.get(first + k)!) : []
     return { first, last, verdict, luma: frames, rgba, rejected, failed, passes, flushed, ms: t }
-  }
-
-  const close = () => {
-    reader.close()
-    cells?.destroy()
-    cuts?.destroy()
-    native?.destroy()
-    for (const b of [unit, input, ...rows.values()]) b?.destroy()
   }
 
   // The order samples a few frames per track. Keep checked planes on the host and expand only one set of

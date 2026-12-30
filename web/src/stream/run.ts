@@ -229,6 +229,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let clock: Clock = { type: 'clock', epoch: 0, time: 0, playing: false, rate: 1, mode: 'auto', revision: 0 }
   let clockAt = 0
   let analyst: Awaited<ReturnType<typeof measureOn>> | undefined
+  const rechecks = new AbortController()
   let scanning: Gpu | undefined
   let display: Gpu | undefined
   let sampleAt = 0, samples = 0
@@ -389,6 +390,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     urgent?.resolve()
     ahead?.close()
     analyst?.pause('dispose')
+    rechecks.abort()
     current?.source.close()
     painter?.destroy()
     releaseOffer()
@@ -765,7 +767,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (!valid(p)) continue
         const current = () => valid(p) && p.end > clock.time && (!clock.playing || p.start > clock.time || p.end - clock.time >= 1)
         const checked = exact && current()
-          ? await recheck(g, s, p.deferred!, current, yieldToDisplay, !s.planes && !!decoderUrl, () => clock.playing)
+          ? await recheck(g, s, p.deferred!, current, yieldToDisplay, !s.planes && !!decoderUrl, () => clock.playing, rechecks.signal)
           : undefined
         if (!valid(p)) continue
         if (checked && current()) {

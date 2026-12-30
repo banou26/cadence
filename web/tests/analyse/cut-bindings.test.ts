@@ -2,10 +2,12 @@ import { expect, it, vi } from 'vite-plus/test'
 
 import { AHEAD, cutScan, cutsOn } from '../../src/analyse/cuts-gpu.ts'
 import { storage } from '../../src/device.ts'
-import { I420_BYTES } from '../../src/source/decode.ts'
+import * as scouting from '../../src/scout/index.ts'
+import { frameReader, I420_BYTES } from '../../src/source/decode.ts'
 import { repairOf, UNIT } from '../../src/source/host.ts'
 import { measureOn } from '../../src/stream/measure.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
+import * as planes from '../../src/stream/planes.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
 import { recorder } from '../render/recorder.ts'
 
@@ -112,17 +114,36 @@ it.for(['copy', 'finish', 'submit', 'map'] as const)('releases an unreturned cut
   expect(made.filter(b => !b.destroyed)).toEqual([])
 })
 
-it.for(['scan', 'retry', 'background'] as const)('closes a native reader during its second copy only on disposal (%s)', async action => {
+it.for(['scan', 'retry', 'link', 'background'] as const)('closes a native reader during its second copy only on disposal (%s)', async action => {
   const { g, made } = recorder()
   const stream = windowOf({
     id: 1, timescale: 90_000, config: { codec: 'avc1.640028' },
     defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4,
   }, 0)
-  append(stream, [{ time: 0, key: true, data: Uint8Array.of(0) }], true)
+  const link = action === 'link'
+  append(stream, Array.from({ length: link ? 5 : 1 }, (_, n) => ({ time: n / 24, key: n === 0, data: Uint8Array.of(n) })), true)
+  const makeWindow = planes.planeWindow, scout = scouting.scout
+  using cache = vi.spyOn(planes, 'planeWindow')
+  using search = vi.spyOn(scouting, 'scout')
+  if (link) {
+    // Keep just the last three pictures so linking needs a second decoder for the missing prefix.
+    Object.assign(g.device, { limits: { maxBufferSize: 1 << 26 } })
+    stream.planes = (feed, options) => frameReader(feed, options, 'i420')
+    cache.mockImplementationOnce(bytes => makeWindow(bytes, 3 * bytes))
+    search.mockImplementationOnce(async (...args) => ({
+      ...await scout(...args),
+      run: async () => ({
+        n: 4, verdict: 'goes on' as const, stride: 1, pairs: [], waits: 0, submits: 0, awaited: 0, longestSubmit: 0,
+        ms: { wall: 0, gpu: {} }, noise: { tau: 0.01, stepped: false, picks: [], moves: [], gains: [], rounds: [] },
+      }),
+    }))
+  }
+  let opened = 0
   const copying = vi.fn(), close = vi.fn()
   const resume = Promise.withResolvers<void>()
   vi.stubGlobal('EncodedVideoChunk', function (chunk: EncodedVideoChunkInit) { return chunk })
   vi.stubGlobal('VideoDecoder', function ({ output }: VideoDecoderInit) {
+    const delay = ++opened === (link ? 2 : 1)
     return {
       state: 'configured', configure() {}, close, addEventListener() {}, decodeQueueSize: 0, flush: async () => {},
       decode({ timestamp }: EncodedVideoChunk) {
@@ -131,7 +152,7 @@ it.for(['scan', 'retry', 'background'] as const)('closes a native reader during 
           timestamp, format: 'I420', visibleRect: { width: 1920, height: 1080 }, displayWidth: 1920, displayHeight: 1080,
           colorSpace: { matrix: 'bt709', fullRange: false }, close() {},
           async copyTo(_data: Uint8Array, { layout }: VideoFrameCopyToOptions) {
-            if (++reads === 2) { copying(); await resume.promise }
+            if (++reads === 2 && delay) { copying(); await resume.promise }
             return layout
           },
         } as unknown as VideoFrame)
@@ -143,7 +164,7 @@ it.for(['scan', 'retry', 'background'] as const)('closes a native reader during 
     simd: true, active: () => active, yield: () => undefined, decision: vi.fn(),
     head: () => ({ time: 0, playing: false, epoch: 1, mode: 'auto', rate: 1 }),
   })
-  const done = action === 'retry' ? scanner.again(0, 0) : scanner.scan(stream.groups[0]!)
+  const done = link ? scanner.again(0, 3, []) : action === 'retry' ? scanner.again(0, 0) : scanner.scan(stream.groups[0]!)
   const result = Promise.allSettled([done])
   try {
     await vi.waitFor(() => expect(copying).toHaveBeenCalledOnce())
@@ -162,15 +183,61 @@ it.for(['scan', 'retry', 'background'] as const)('closes a native reader during 
     } else {
       expect(write).not.toHaveBeenCalled()
       expect(submit).not.toHaveBeenCalled()
-      expect(closed).toBe(1)
+      expect(closed).toBe(link ? 2 : 1)
       expect(outcome).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } })
     }
-    expect(close).toHaveBeenCalledOnce()
+    expect(close).toHaveBeenCalledTimes(link ? 2 : 1)
   } finally {
     resume.resolve()
     await result
     await scanner.destroy()
     vi.unstubAllGlobals()
+  }
+  expect(made.filter(b => !b.destroyed)).toEqual([])
+})
+
+it.for(['retry', 'resize'])('allocates and uploads nothing when disposal interrupts %s compilation', async stage => {
+  const { g, made } = recorder()
+  const stream = windowOf({
+    id: 1, timescale: 90_000, config: { codec: 'avc1.640028', ...(stage === 'resize' && { codedWidth: 1280, codedHeight: 720 }) },
+    defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4,
+  }, 0)
+  const close = vi.fn(), range = vi.fn()
+  stream.planes = () => ({ close, range, untilClosed: p => p })
+  append(stream, [{ time: 0, key: true, data: Uint8Array.of(0) }], true)
+  const scanner = await measureOn(g, stream, {
+    active: () => true, yield: () => undefined, decision: vi.fn(),
+    head: () => ({ time: 0, playing: false, epoch: 1, mode: 'auto', rate: 1 }),
+  })
+  const resume = Promise.withResolvers<void>(), compiling = vi.fn()
+  const create = g.device.createComputePipelineAsync.bind(g.device)
+  using _create = vi.spyOn(g.device, 'createComputePipelineAsync').mockImplementation(async descriptor => {
+    if (descriptor.label === (stage === 'resize' ? 'scale I420' : 'I420 to RGB')) {
+      compiling()
+      await resume.promise
+    }
+    return create(descriptor)
+  })
+  const work = stage === 'resize' ? scanner.scan(stream.groups[0]!) : scanner.again(0, 0)
+  const result = Promise.allSettled([work])
+  try {
+    await vi.waitFor(() => expect(compiling).toHaveBeenCalledOnce())
+    const before = made.length
+    using write = vi.spyOn(g.device.queue, 'writeBuffer')
+    scanner.pause('dispose')
+    const closed = close.mock.calls.length
+    resume.resolve()
+    const [outcome] = await result
+    expect(closed).toBe(1)
+    expect(write).not.toHaveBeenCalled()
+    expect(made).toHaveLength(before)
+    expect(outcome.status).toBe('rejected')
+    expect(range).not.toHaveBeenCalled()
+    expect(close).toHaveBeenCalledOnce()
+  } finally {
+    resume.resolve()
+    await result
+    await scanner.destroy()
   }
   expect(made.filter(b => !b.destroyed)).toEqual([])
 })

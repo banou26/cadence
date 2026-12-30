@@ -1126,8 +1126,11 @@ continue with the same decoder. The group, configuration and timestamps
 of all submitted packets must still match. A reader can be claimed once.
 Release it on a different group, eviction, backgrounding, end or disposal.
 A background pause can finish a scan range already in progress.
-On disposal, close every current scan and retry reader before releasing
-the device. Close a reader that finishes opening later without using it.
+On disposal, close every scan, retry, linking, recheck and display
+reader before releasing its device, including a decoder that is
+reconstructing a missing prefix. Finish input and resize compilation
+before allocating their buffers. Check for closure at that boundary
+and close a reader that finishes opening later without using it.
 Stop waiting for a probe on those interruptions, including a pending
 browser support check. A late answer cannot publish a picture, open
 a device or trigger fallback. If playback ends during device or pipeline
@@ -3087,6 +3090,10 @@ number of moving tracks seen on that card. Zero the used records,
 including absent neighbours. The rank writer replaces its entire
 prefix. Upload each used prefix immediately, before another record
 can replace it.
+Invalidate the old drawing, proof and bindings before growing the
+record buffer. Publish new buffers only after successful setup.
+Release partial allocations on failure. A failed proof plan replacement
+leaves the previous plan available.
 
 For a translated axis clamp at most one included sample at each
 end. On the interior, halving the rounded sum of the normalized

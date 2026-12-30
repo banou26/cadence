@@ -3411,6 +3411,26 @@ it.for([undefined, '/decoder.wasm'])('checks buffered motion on a paused switch 
   expect(sent.filter((m) => m.type === 'shot' || m.type === 'ready').map((m) => m.type)).toEqual(['ready', 'shot'])
 })
 
+it('cancels a pending recheck before retiring its temporary GPU', async () => {
+  const { handle } = skippedMotion()
+  await vi.waitFor(() => expect(mock.destroyed).toHaveBeenCalledOnce())
+  const pending = Promise.withResolvers<void>()
+  mock.recheck.mockReturnValueOnce(pending.promise)
+  handle({ ...clock(2, 0.1, false), mode: 'keep' })
+  await vi.waitFor(() => expect(mock.recheck).toHaveBeenCalledOnce())
+  const stopped = vi.fn()
+  try {
+    const signal: AbortSignal = mock.recheck.mock.calls[0]![7]
+    signal.addEventListener('abort', stopped)
+    handle({ type: 'give-end', from: 0, to: 0 })
+    expect(stopped).toHaveBeenCalledOnce()
+    expect(mock.destroyed).toHaveBeenCalledTimes(2)
+    expect(stopped.mock.invocationCallOrder[0]).toBeLessThan(mock.destroyed.mock.invocationCallOrder[1]!)
+  } finally { pending.resolve() }
+  await nextTurn()
+  expect(mock.destroyed).toHaveBeenCalledTimes(2)
+})
+
 it('discards stale checks and tries a refused read at most once per uninterrupted clock', async () => {
   const { checked, handle, latest } = skippedMotion()
   await vi.waitFor(() => expect(mock.destroyed).toHaveBeenCalledOnce())

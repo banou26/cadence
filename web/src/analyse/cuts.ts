@@ -366,6 +366,8 @@ export const overlayOf = (trail: Step[]): Mask | null => {
 /** The measurements the state needs, of frames named by their index in the range; each answers as the reference's
  * function of the same name answers for those frames' lumas (and small frames, for `layout` and `cells`). */
 export type Ops = {
+  /** The live worker needs the verdict and leading shift. Diagnostics need all measurements. */
+  decisionsOnly?: boolean
   /** frame n read (its small frame, luma and textured blocks made): its textured blocks */
   frame: (n: number) => Promise<Mask>
   judge: (a: number, b: number, back: number) => Promise<{ pair: Pair, step: Step }>
@@ -398,6 +400,8 @@ export const start = (): State => ({ n: 0, prev: null, last: null, since: 0, hel
 /** `_goes`: a called cut judged against frame n - back is no cut where the camera's motion goes on across it. */
 export const goes = async (pair: Pair, n: number, held: Set<number>, ops: Ops): Promise<Pair> => {
   const a = n - pair.back
+  const layout = await ops.layout(a, n)
+  if (ops.decisionsOnly && layout < REF.LAID) return { ...pair, layout }
   const { x, motion } = await ops.motion(a, n)
   let before: number | null = null, at: number | null = null
   for (let j = 0; j < (motion !== null && x >= REF.GOES ? REF.REACH : 0); j++) {
@@ -407,7 +411,6 @@ export const goes = async (pair: Pair, n: number, held: Set<number>, ops: Ops): 
       break
     }
   }
-  const layout = await ops.layout(a, n)
   const mended = x >= REF.GOES && before !== null && before >= REF.BEFORE && layout >= REF.LAID
   return { ...pair, cut: !mended, x, motion, before, at, layout }
 }
@@ -419,7 +422,8 @@ export const peeled = async (pair: Pair, n: number, scene: Mask, stage: { n: num
   const told = count(and(tells, scene)), area = count(scene)
   const lost = told >= REF.TELLS * area ? count(and(missed, scene)) / told : Math.min(await ops.alone(a, n, scene), await ops.alone(n, a, scene))
   let kept: number | null = null
-  if (lost >= REF.CUT && calm >= REF.CALM) {
+  // Lost detail still sets the next calm count, even if this pair cannot change its verdict.
+  if (lost >= REF.CUT && calm >= REF.CALM && (!ops.decisionsOnly || (!pair.cut && pair.x === null))) {
     const ca = await ops.cells(a, scene), cb = await ops.cells(n, scene)
     kept = keptOf(ca.colours, ca.weights, cb.colours)
   }

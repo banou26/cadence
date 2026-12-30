@@ -58,25 +58,29 @@ const MEASURES = REF.ZOOMS.length
  * waits included), the longest of each. */
 export type Stats = { frames: number, submits: number, reads: number, gpu: Record<string, number>, wall: Record<string, number>, longestSubmit: number, longestGpu: number }
 
-/** Compile the cut kernels without allocating the scan window or submitting any work. */
+/** Compile the cut kernels without allocating the scan window or submitting work.
+ * A native scan requests the zoom, gradient and overlay kernels only if a decision needs them. */
 export const cutPipes = async (device: GPUDevice, source?: 'planes') => {
   const code = arithmetic + '\n' + smallWgsl
-  const rgbaEntries = ['smallFull', 'smallRgba'] as const
-  const names = [...(source ? [] : rgbaEntries), 'lumaHalf', 'highpass', 'textured', 'layoutCells', 'cells', 'partialPeaks', 'peaks', 'blockScores', 'two', 'zoomed'] as const
-  const small = Object.fromEntries(names.map((n) => [n, pipeline(device, `cuts ${n}`, code, {}, n)])) as Record<typeof names[number], Promise<GPUComputePipeline>>
+  const core = ['lumaHalf', 'highpass', 'textured', 'layoutCells', 'partialPeaks', 'peaks', 'blockScores'] as const
+  const other = ['smallFull', 'smallRgba', 'cells', 'two', 'zoomed'] as const
+  const names = [...core, ...(source ? [] : other)]
+  const make = (n: typeof names[number]) => pipeline(device, `cuts ${n}`, code, {}, n)
+  const small = Object.fromEntries(names.map((n) => [n, make(n)])) as Record<typeof core[number], Promise<GPUComputePipeline>>
   const fft = (entry: string, n: number) => fftPipe(device, entry, n, 'cuts ')
   const { pipes, ff } = await allOf({
     pipes: allOf(small),
     ff: allOf({ means: fft('windowMeans', 240), rows: fft('rowsForward', 240), cols: fft('cols', 135), cross: fft('crossCols', 135), inverse: fft('rowsInverse', 240) }),
   })
-  return { names, pipes, ff }
+  const ready: typeof pipes & Partial<Record<typeof other[number], GPUComputePipeline>> = pipes
+  return { names, pipes: ready, ff, make }
 }
 
 /** The measurements on one device. With `planes` the native writer supplies every small picture.
  * `debug` keeps the surfaces, scores and lumas for comparison. */
-export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
+export const cutsOn = async (g: Gpu, debug = false, source?: 'planes', hold?: () => Promise<void> | undefined) => {
   const { device } = g
-  const { names, pipes, ff } = await cutPipes(device, source)
+  const { names, pipes, ff, make } = await cutPipes(device, source)
 
   const buf = {
     small: storage(device, SLOTS * SMALL_WORDS * 4),
@@ -143,7 +147,15 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
     smallFull: [1, 4], smallRgba: [1, 4, 5], lumaHalf: [1, 6], highpass: [2, 6], textured: [2, 3],
     layoutCells: [1, 3, 6], cells: [1, 4, 12], partialPeaks: [7, 8], peaks: [7, 8], blockScores: [2, 8, 9, 10], two: [2, 12], zoomed: [2, 11],
   }
-  const entryOf = new Map<GPUComputePipeline, typeof names[number]>(names.map((n) => [pipes[n], n]))
+  const entryOf = new Map<GPUComputePipeline, typeof names[number]>(names.map((n) => [pipes[n]!, n]))
+  let closed = false
+  const extra = async (name: 'cells' | 'two' | 'zoomed') => {
+    if (closed) throw new Error('Closed')
+    const p = pipes[name] ?? await make(name)
+    pipes[name] = p
+    entryOf.set(p, name)
+    return p
+  }
   const resources = (pipe: GPUComputePipeline, p: GPUBuffer, places?: GPUBuffer, pixels?: GPUBuffer) => {
     const name = entryOf.get(pipe)!
     const used = new Set([0, ...USES[name]])
@@ -253,8 +265,13 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
    * its submit: a frame pushed meanwhile would write over them first (wire1: waiting for a timestamp slot there let
    * frames given ahead change the cells' scene and the share's shifts on the 5090). A slot still being read leaves the
    * submit untimed. */
-  const submit = (kind: string, encode: (pass: GPUComputePassEncoder, encoder: GPUCommandEncoder) => void, reads: [GPUBuffer, number, number][]) =>
-    send(kind, encode, reads)
+  const submit = async (kind: string, encode: (pass: GPUComputePassEncoder, encoder: GPUCommandEncoder) => void, reads: [GPUBuffer, number, number][]) => {
+    // Compilation or a preceding read can outlast the scan's turn on the card.
+    const wait = !closed && hold?.()
+    if (wait) await wait
+    if (closed) throw new Error('Closed')
+    return send(kind, encode, reads)
+  }
 
   // frames by index: their slots
   const slotOf = new Map<number, number>()
@@ -318,8 +335,8 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
     if (debug) reads.push([buf.lumas, s * LUMA * 4, LUMA * 4], [buf.surface, 0, LUMA * 4], [buf.scores, 0, MOST * BLOCKS * 4])
     const answer = send('frame', (pass) => {
       if (input.kind === 'planes') input.encode(pass, buf.small, p)
-      if (rgba) run(pass, pipes.smallRgba, p, 240 / 16, Math.ceil(270 / 16))
-      if (input.kind === 'rgba16') run(pass, pipes.smallFull, p, 240 / 16, Math.ceil(270 / 16), undefined, input.buffer)
+      if (rgba) run(pass, pipes.smallRgba!, p, 240 / 16, Math.ceil(270 / 16))
+      if (input.kind === 'rgba16') run(pass, pipes.smallFull!, p, 240 / 16, Math.ceil(270 / 16), undefined, input.buffer)
       if (input.kind !== 'luma') {
         run(pass, pipes.lumaHalf, p, LW / 16, Math.ceil(LH / 16))
         run(pass, pipes.highpass, p, LW / 16, Math.ceil(LH / 16))
@@ -393,12 +410,13 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
     },
     motion: async (a, b) => {
       const first = await pairOf(a, b, 'motion')
+      const [axes, zoomed] = await Promise.all([extra('two'), extra('zoomed')])
       const sa = slotOf.get(a)!, sb = slotOf.get(b)!
       const data = await submit('motion', (pass) => {
-        run(pass, pipes.two, paramsOf(sa, 0, 0), Math.ceil(BLOCKS / 64))
-        run(pass, pipes.two, paramsOf(sb, 0, 1), Math.ceil(BLOCKS / 64))
+        run(pass, axes, paramsOf(sa, 0, 0), Math.ceil(BLOCKS / 64))
+        run(pass, axes, paramsOf(sb, 0, 1), Math.ceil(BLOCKS / 64))
         REF.ZOOMS.forEach((_, j) => {
-          run(pass, pipes.zoomed, paramsOf(sb, 0, ZOOM0 + j), LW / 16, Math.ceil(LH / 16), buf.places[j])
+          run(pass, zoomed, paramsOf(sb, 0, ZOOM0 + j), LW / 16, Math.ceil(LH / 16), buf.places[j])
           forward(pass, ZOOM0 + j)
           measure(pass, sa, ZOOM0 + j, j)
         })
@@ -414,18 +432,22 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
     },
     share: async (c, d, motion: Motion) => shareOf(await pairOf(c, d, 'share'), motion, async (shifts) => {
       const sc = slotOf.get(c)!, sd = slotOf.get(d)!
-      write(0, shifts)
       const j = REF.ZOOMS.findIndex((z) => z === motion[0])
+      const zoomed = j < 0 ? undefined : await extra('zoomed')
       const data = await submit('share', (pass) => {
-        if (j >= 0) run(pass, pipes.zoomed, paramsOf(sd, 0, ZOOM0 + j), LW / 16, Math.ceil(LH / 16), buf.places[j])
+        write(0, shifts)
+        if (zoomed) run(pass, zoomed, paramsOf(sd, 0, ZOOM0 + j), LW / 16, Math.ceil(LH / 16), buf.places[j])
         measure(pass, sc, j < 0 ? sd : ZOOM0 + j, 0, true)
       }, [[buf.okBits, 0, shifts.length * 15 * 4]])
       return new Uint32Array(data)
     }),
     layout: async (a, b) => layoutOf(cellsOf.get(a)!, cellsOf.get(b)!),
     cells: async (a, scene) => {
-      device.queue.writeBuffer(buf.scene, 0, Uint32Array.from(scene))
-      const data = await submit('cells', (pass) => run(pass, pipes.cells, paramsOf(slotOf.get(a)!), 3), [[buf.out, 0, 192 * 4]])
+      const cells = await extra('cells')
+      const data = await submit('cells', (pass) => {
+        device.queue.writeBuffer(buf.scene, 0, Uint32Array.from(scene))
+        run(pass, cells, paramsOf(slotOf.get(a)!), 3)
+      }, [[buf.out, 0, 192 * 4]])
       const v = new Float32Array(data)
       return { colours: v.slice(0, 144), weights: Uint8Array.from(v.subarray(144, 192), (x) => (x >= 0.5 ? 1 : 0)) }
     },
@@ -452,13 +474,21 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
     thumb: async () => new Float32Array(await submit('peek', () => undefined, [[buf.thumb, LUMA * 4, 3 * 54 * 96 * 4]])),
     /** the peaks kernel alone on a surface given (LH x LW): its peaks, their tops and the shifts offered */
     offer: async (surface: Float32Array) => {
-      device.queue.writeBuffer(buf.surface, 0, surface)
-      return offeredOf(new Int32Array(await submit('peek', (pass) => peaksOn(pass, 0), [[buf.offered, 0, OFFER * 4]])), 0)
+      return offeredOf(new Int32Array(await submit('peek', (pass) => {
+        device.queue.writeBuffer(buf.surface, 0, surface)
+        peaksOn(pass, 0)
+      }, [[buf.offered, 0, OFFER * 4]])), 0)
     },
     small: async (n: number) => new Uint16Array(await submit('peek', () => undefined, [[buf.small, slotOf.get(n)! * SMALL_WORDS * 4, SMALL_WORDS * 4]])),
-    two: async (n: number) => new Float32Array(await submit('peek', (pass) => run(pass, pipes.two, paramsOf(slotOf.get(n)!, 0, 0), Math.ceil(BLOCKS / 64)), [[buf.out, 0, BLOCKS * 4]])),
-    zoomed: async (n: number, j: number) => new Float32Array(await submit('peek', (pass) =>
-      run(pass, pipes.zoomed, paramsOf(slotOf.get(n)!, 0, ZOOM0 + j), LW / 16, Math.ceil(LH / 16), buf.places[j]), [[buf.lumas, (ZOOM0 + j) * LUMA * 4, LUMA * 4]])),
+    two: async (n: number) => {
+      const two = await extra('two')
+      return new Float32Array(await submit('peek', (pass) => run(pass, two, paramsOf(slotOf.get(n)!, 0, 0), Math.ceil(BLOCKS / 64)), [[buf.out, 0, BLOCKS * 4]]))
+    },
+    zoomed: async (n: number, j: number) => {
+      const zoomed = await extra('zoomed')
+      return new Float32Array(await submit('peek', (pass) =>
+        run(pass, zoomed, paramsOf(slotOf.get(n)!, 0, ZOOM0 + j), LW / 16, Math.ceil(LH / 16), buf.places[j]), [[buf.lumas, (ZOOM0 + j) * LUMA * 4, LUMA * 4]]))
+    },
   }
   const give = (input: Input) => { pending = input }
   const forget = () => {
@@ -472,6 +502,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
     pending = undefined
   }
   const destroy = () => {
+    closed = true
     sent.clear()
     groups.clear()
     for (const b of Object.values(buf)) for (const x of Array.isArray(b) ? b : [b]) x?.destroy()
@@ -496,9 +527,11 @@ export const AHEAD = 6
  * up to AHEAD frames may be pushed before the first of them is answered (wire1: the scan's wall was its read-back, a
  * frame at a time). The verdicts come in order and none changes after. A shot's first frame is a cut found by the
  * reference's rule, but for the frame of a `restart` (a seek, a refused range, the file's first frame): the scan starts there as the reference starts a range, and that frame is a cut only by construction (unless
- * the caller knows it is one). `hold` is waited on before each frame is judged (the player's word). */
-export const cutScan = async (g: Gpu, debug = false, hold?: () => Promise<void> | undefined, source?: 'planes') => {
-  const on = await cutsOn(g, debug, source)
+ * the caller knows it is one). `hold` is waited on before each frame is judged (the player's word).
+ * `decisionsOnly` allows an unused camera or overlay measurement to stay null outside diagnostics. */
+export const cutScan = async (g: Gpu, debug = false, hold?: () => Promise<void> | undefined, source?: 'planes', decisionsOnly = false) => {
+  const on = await cutsOn(g, debug, source, hold)
+  on.ops.decisionsOnly = decisionsOnly && !debug
   let state: State = start()
   let first = 0, given = 0, waiting = 0
   let open: { at: number, whole: boolean } | undefined

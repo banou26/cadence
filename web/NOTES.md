@@ -17039,3 +17039,29 @@ scan. All 3868 output checks matched. The whole worker took 79.273
 and 78.908 seconds, faster in only five of twelve pairs. A longer
 trial reached its time limit and is excluded. The late fallback
 timing correction followed these measurements.
+
+## Camera tests after a suspected cut, 30 December 2026
+
+Replayed 13993 consecutive pairs from the seven reference ranges
+against 20e58562. Of 561 camera checks, 240 could never mend the
+cut because fewer than 12 of 48 layout cells agreed. Of 22 cases
+that checked colour under an overlay, 21 had already been decided.
+Skipping unused measurements preserved all cuts, leading shifts,
+lost-detail readings and future states in the replay. All 59 camera
+continuations survived. Diagnostics still request every measurement.
+
+On the Radeon 890M with Chrome 158, two short montages of eight
+buffered inputs each exercised seven actual cuts apiece. Against
+alpha.30 with the same tight writes, the layout checks alone
+reduced 73 submissions to 67 and 104 to 97 respectively. Scanning
+the predecoded inputs was 7.49% and 7.58% faster. Including the
+later requests for three pipelines gave 5.23% and 4.96%. These
+inputs have deliberately frequent cuts.
+
+On four synthetic still clips, 56 pairs of fresh workers, the
+three deferred programs reduced the initial count from 20 to 17.
+The paired median saving was 5.9 ms until ready and 5.85 ms until
+a decision. These measurements preceded the additional lifetime and
+display checks. Waiting for a late program now gives display priority
+again before writing shared inputs. A cut error in the verified
+prefix of a refused batch survives a final decoder flush.

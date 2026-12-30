@@ -1134,7 +1134,11 @@ Keep the ordinary double read during the probe. Apply the scan's display
 priority and optional SIMD comparison only after the format is accepted.
 
 While checking arithmetic, compile the cut, native input and identity
-programs for the first scan. Keep the per-device limit of four compiles.
+programs for the first scan. Defer the extra gradient and zoom
+programs until a cut needs a camera check, and the masked colour
+program until an overlay needs it. Check display priority and closure
+again after compilation, before writing temporary shifts or masks.
+Keep the per-device limit of four compiles.
 Allocate the scan window only after the arithmetic and programs are ready.
 While the player reports a visible pause with data ready for playback,
 the cut scan can start compiling the motion search. The current shot
@@ -1727,6 +1731,13 @@ Combine the packed block flags for the requested shifts before expanding
 the result. Count every vote for steady motion and use the reference's
 set order only to resolve a tie. Keep the original rounded coverage test.
 
+A camera continuation needs at least 12 of the 48 colour cells to
+agree. In live decisions test this before measuring the zooms. Skip
+the two masked colour reads under an overlay if the pair is already
+a cut or a camera continuation has been confirmed. Always measure
+lost detail for the next frame's calm count. Record every measurement
+when producing diagnostic stages.
+
 When testing a camera move across a possible cut, reuse that ordered
 pair's unscaled measurement. Keep every zoom in its original order.
 For a preceding pair, count the moving blocks before requesting more
@@ -1848,6 +1859,9 @@ Observe each submitted read and verdict immediately, including reads
 waiting behind an earlier frame. If a seek closes the device, the first
 failed verdict still rejects every following verdict in order. Waiting
 for the scanner to become idle only waits for those verdicts to settle.
+A refused final decode can still have verified a prefix. Propagate a
+failure of any pending cut decision after releasing that batch, even
+when the decoder needed a flush at the end of input.
 Observe each deferred timing result, including each pass of a combined
 submission, as soon as it is queued. A seek can close the device and
 interrupt the result read before the caller collects timings. Release

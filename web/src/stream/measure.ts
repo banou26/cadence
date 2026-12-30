@@ -111,7 +111,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   if (!checked.value.exact) throw new Error(checked.value.why ?? 'The motion arithmetic check failed.')
   if (programs.status === 'rejected') throw programs.reason
   // Live cut decisions need the data readback only. The scout times its adaptive passes for pacing.
-  const find = await cutScan({ ...g, timestamps: false }, false, hooks.yield, 'planes')
+  const find = await cutScan({ ...g, timestamps: false }, false, hooks.yield, 'planes', !tapOn())
   const sc = await scout(g, pacer(SUBMIT_MS, 'refine', 'zoom Q', 'zoom H'), hooks.yield, true).catch((error: unknown) => { find.destroy(); throw error })
   const readers = stream.planes ? 2 : 1
   const { bytes } = i420Layout(size, stream.track.depth)
@@ -476,12 +476,14 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
           // At the true end the source can verify the batch's first frame before it refuses a frame only a
           // flush gives. A cut there closes the shot before it, whose frames are all held: judge that shot.
           const head = settled[0]
-          if (end && head?.status === 'fulfilled' && head.value.n === first && head.value.finished) {
+          const failed = settled.find(v => v.status === 'rejected')
+          if (!failed && end && head?.status === 'fulfilled' && head.value.n === first && head.value.finished) {
             if (tapOn()) verdicts.set(head.value.n, head.value)
             await finish(head.value.finished)
           }
           release()
           next = -1
+          if (failed) throw failed.reason
           if (end) return
           throw new Error(`Cannot verify the decoded frames at ${first}..${last}.`)
         }

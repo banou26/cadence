@@ -63,7 +63,7 @@ const chains = (r: Slow, frame = storage(r.device, 16)) => cardOn(r.g, [frame, f
 
 const searching: Stage[] = [
   { name: 'cuts', count: 17, fails: ['cuts cells', 'cuts cols 135'], ready: async (r) => () => cutsOn(r.g) },
-  { name: 'native cuts', count: 15, fails: ['cuts two', 'cuts zoomed'], ready: async (r) => () => cutsOn(r.g, false, 'planes') },
+  { name: 'native cuts', count: 12, fails: ['cuts highpass', 'cuts peaks'], ready: async (r) => () => cutsOn(r.g, false, 'planes') },
   { name: 'scout', count: 6, fails: ['count', 'bound'], ready: async (r) => () => scout(r.g) },
   { name: 'seeds', count: 46, fails: ['cols 540', 'ranks'], ready: async (r) => () => seedsOn(r.g) },
 ]
@@ -111,6 +111,106 @@ describe.for(stages)('the pipelines of $name', ({ count, fails, ready }) => {
     } finally { process.off('unhandledRejection', unhandled) }
   })
 
+})
+
+it('creates extra native cut programs on demand and retries only a failed program', async () => {
+  const r = slowCard()
+  const scan = await done(r, cutsOn(r.g, false, 'planes'))
+  try {
+    for (const n of [0, 1]) {
+      scan.send(n, { kind: 'planes', encode: () => {} })
+      await scan.ops.frame(n)
+    }
+    const starts = () => r.calls.filter(c => c.startsWith('createComputePipelineAsync') && /cuts (two|zoomed|cells) /.test(c))
+    expect(starts()).toHaveLength(0)
+    r.failing.add('cuts two')
+    const motion = scan.ops.motion(0, 1)
+    const failure = expect(motion).rejects.toThrow('no cuts two')
+    expect(await r.rounds(motion)).toEqual([2])
+    await failure
+    r.failing.clear()
+    expect(await done(r, scan.peek.two(0))).toHaveLength(480)
+    expect(await done(r, scan.peek.zoomed(1, 0))).toHaveLength(135 * 240)
+    expect((await done(r, scan.ops.cells(0, new Uint8Array(480)))).colours).toHaveLength(144)
+    expect(starts()).toHaveLength(3)
+  } finally {
+    scan.destroy()
+  }
+  expect(r.made.filter(x => !x.destroyed)).toEqual([])
+})
+
+it.for(['show', 'cancel', 'close'])('waits for display after compiling a late cut program, %s', async (action) => {
+  const r = slowCard()
+  const resumed = Promise.withResolvers<void>()
+  const wait = vi.fn(() => resumed.promise)
+  const scan = await done(r, cutsOn(r.g, false, 'planes', wait))
+  try {
+    scan.send(0, { kind: 'planes', encode: () => {} })
+    await scan.ops.frame(0)
+    const before = r.calls.length
+    const work = scan.ops.cells(0, new Uint8Array(480))
+    const result = work.then(() => 'read', (e: Error) => e.message)
+    await turn()
+    expect(wait).not.toHaveBeenCalled()
+    if (action === 'close') scan.destroy()
+    // Let the pending compile finish without releasing the display hold.
+    await r.rounds(Promise.resolve())
+    await turn()
+    const wrote = () => r.calls.slice(before).some(c => c.startsWith('writeBuffer ') || c.startsWith('submit '))
+    expect(wrote()).toBe(false)
+    if (action === 'cancel') resumed.reject(new Error('Closed'))
+    else resumed.resolve()
+    expect(await result).toBe(action === 'show' ? 'read' : 'Closed')
+    expect(wrote()).toBe(action === 'show')
+  } finally {
+    resumed.resolve()
+    if (action !== 'close') scan.destroy()
+  }
+  expect(r.made.filter(x => !x.destroyed)).toEqual([])
+})
+
+it.for(['retirement', 'pending', 'cached'])('checks the display gate at the final cut submission (%s)', async (action) => {
+  const r = slowCard()
+  const resumed = Promise.withResolvers<void>()
+  let blocked = false
+  const scan = await done(r, cutsOn(r.g, false, 'planes', () => blocked ? resumed.promise : undefined))
+  let closed = false
+  try {
+    scan.send(0, { kind: 'planes', encode: () => {} })
+    await scan.ops.frame(0)
+    const cells = () => scan.ops.cells(0, new Uint8Array(480))
+    if (action === 'cached') await done(r, cells())
+    blocked = true
+    const at = r.calls.length
+    const work = cells().then(() => 'read', (e: Error) => e.message)
+    await r.rounds(Promise.resolve())
+    await turn()
+    const writes = (i: number) => r.calls.slice(i).filter(c => c.startsWith('writeBuffer ') || c.startsWith('submit '))
+    expect(writes(at)).toEqual([])
+    let retiredAt = -1
+    const retire = () => {
+      scan.destroy()
+      closed = true
+      retiredAt = r.calls.length
+    }
+    if (action === 'pending') retire()
+    blocked = false
+    resumed.resolve()
+    if (action === 'retirement') queueMicrotask(retire)
+    const result = await work
+    if (action === 'pending') expect(result).toBe('Closed')
+    if (action === 'cached') {
+      expect(result).toBe('read')
+      expect(writes(at)).toHaveLength(2)
+    } else {
+      expect(retiredAt).toBeGreaterThan(at)
+      expect(writes(retiredAt)).toEqual([])
+      expect(r.stale).toEqual([])
+    }
+  } finally {
+    resumed.resolve()
+    if (!closed) scan.destroy()
+  }
 })
 
 it.for(judging)('a live shot finds the pipelines of $name made ahead', async ({ ready }) => {
@@ -193,7 +293,7 @@ it.for([[1920, 1080, 8], [1920, 1080, 10], [854, 478, 8]] as const)(
     expect(early.some(c => c.includes('reading'))).toBe(true)
     expect(early.some(c => c.includes('I420 cuts and luma'))).toBe(true)
     expect(buffers).toBe(0)
-    expect(rounds).toEqual([4, 4, 4, 4, 2])
+    expect(rounds).toEqual([4, 4, 4, 3])
     const input = await done(r, cutInput(r.g, depth, { width, height }))
     input.destroy()
     expect(r.calls.filter(c => c.startsWith('createComputePipelineAsync ') && c.includes('I420 cuts and luma'))).toHaveLength(1)

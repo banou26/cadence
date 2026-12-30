@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { aloneOf, blank, BLOCKS, goes, gridOf, judgeOf, offerOf, overlayOf, REF, round, setOrder, shareOf, start, step, WEIGHTS } from '../../src/analyse/cuts.ts'
+import { aloneOf, blank, BLOCKS, goes, gridOf, judgeOf, offerOf, overlayOf, peeled, REF, round, setOrder, shareOf, start, step, WEIGHTS } from '../../src/analyse/cuts.ts'
 import { callsOf, f32File, framesOf, have, hexOf, maskOf, pairsOf, RANGES, rangeOf, replay, stepOf } from './cuts-golden.ts'
 
 // The cut finder's host rules (src/analyse/cuts.ts) against the reference at the golden cases' commit: its constants,
@@ -101,6 +101,24 @@ describe.for(RANGES)('the golden range %s', (range) => {
     expect(checked).toBe(pairs.length)
   })
 
+  it.skipIf(!have(range))('keeps every cut and leading shift when omitting unused measurements', async () => {
+    const { ops, frames } = replay(range)
+    const pairs = pairsOf(range)
+    const full = replay(range).ops
+    ops.decisionsOnly = true
+    let state = start(), original = start()
+    for (const { n } of frames) {
+      const result = await step(state, ops)
+      state = result.state
+      original = (await step(original, full)).state
+      expect([state.held, state.behind, state.last, state.stage?.n, state.calm]).toEqual([original.held, original.behind, original.last, original.stage?.n, original.calm])
+      if (!n) continue
+      const pair = pairs[n - 1]!
+      expect([result.cut, result.pair!.lead, result.pair!.led, result.pair!.lost], `pair ${n}`)
+        .toEqual([pair.cut, pair.lead, pair.led, pair.lost])
+    }
+  })
+
   it.skipIf(!have(range))('the state replayed: every pair, every cut, every call the reference made and no other', { timeout: 120_000 }, async () => {
     const { ops, used, book, calls } = replay(range)
     const pairs = pairsOf(range)
@@ -142,6 +160,38 @@ describe('_goes', () => {
     expect(asked).toEqual([])
     expect([p.cut, p.before, p.at]).toEqual([true, null, null])
   })
+  it('checks a camera continuation at exactly the layout threshold, and keeps detailed measurements below it', async () => {
+    const held = new Set([16, 17, 18, 19])
+    let layout = REF.LAID - 1 / 48, calls = 0
+    const measured = { ...ops, layout: async () => layout, motion: async () => {
+      calls++
+      return ops.motion(17, 20)
+    } }
+    const live = { ...measured, decisionsOnly: true }
+    expect((await goes(called, 20, held, live)).cut).toBe(true)
+    expect(calls).toBe(0)
+    expect((await goes(called, 20, held, measured)).motion).toEqual([0, 1, 1])
+    layout = REF.LAID
+    expect((await goes(called, 20, held, live)).cut).toBe(false)
+    expect(calls).toBe(2)
+  })
+
+  it('counts lost detail even when a colour check cannot change the verdict', async () => {
+    let calls = 0
+    const mask = new Uint8Array(BLOCKS).fill(1)
+    const step = { tells: mask, missed: mask, shift: null, moved: null }
+    const measurements = { ...ops, decisionsOnly: true, cells: async (n: number) => {
+      calls++
+      return { colours: new Float32Array(144).fill(n * 40), weights: mask.slice(0, 48) }
+    } }
+    const check = (pair: Pair) => peeled(pair, 20, mask, { n: 19 }, step, REF.CALM, measurements)
+    expect(await check(called)).toMatchObject({ cut: true, lost: 1 })
+    expect(await check({ ...called, cut: false, x: 0.2 })).toMatchObject({ cut: false, lost: 1 })
+    expect(calls).toBe(0)
+    expect(await check({ ...called, cut: false })).toMatchObject({ cut: true, lost: 1, kept: 0 })
+    expect(calls).toBe(2)
+  })
+
   it('asks the nearest pair before that is held, and mends', async () => {
     asked.length = 0
     const p = await goes(called, 20, new Set([16, 17, 18, 19]), ops)

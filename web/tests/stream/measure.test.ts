@@ -21,7 +21,8 @@ const state = vi.hoisted(() => ({
   inspect: undefined as ((feed: Feed) => Promise<void>) | undefined,
   buffers: vi.fn<(spare?: SectionBuffers, keepInputBytes?: number) => void>(),
   reader: vi.fn(),
-  exact: true, native: true, open: true, live: 0, fail: false, cuts: new Set<number>(),
+  cutMode: vi.fn(),
+  exact: true, native: true, open: true, live: 0, failAt: -1, fail: false, cuts: new Set<number>(),
   checked: [] as number[][], tracks: [] as { model: string }[], partial: false, end: 'judged', now: -1,
   stop: undefined as 'none' | 'under' | 'layers' | 'unreadable' | 'left' | undefined,
   epoch: 0, playing: true, paused: undefined as boolean | undefined, background: false, ended: false,
@@ -58,14 +59,15 @@ vi.mock('../../src/stages.ts', async (original) => ({
 vi.mock('../../src/analyse/compile.ts', () => ({ compileAhead: state.compile, compileScan: async () => {} }))
 vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
   AHEAD: 6,
-  cutScan: async () => {
+  cutScan: async (...args: unknown[]) => {
+    state.cutMode(args[4])
     let start = 0, at = 0, whole = false
     const end = (last: number) => ({ frames: [start, last], whole })
     return {
       restart: (n: number, full: boolean) => { start = at = n; whole = full },
       push: async () => {
         const n = at++
-        if (state.fail) throw new Error('cut failure')
+        if (state.fail || n === state.failAt) throw new Error('cut failure')
         if (!state.cuts.has(n)) return { n, pair: state.evidence?.(n) }
         const finished = end(n - 1)
         start = n
@@ -186,6 +188,7 @@ const setup = async (from = 0, receive?: (d: Decision) => void, rate = 1, simd =
 
 beforeEach(() => {
   state.active = true
+  state.failAt = -1
   state.pieces = false
   state.peak = 0
   state.heldDuringGate = []
@@ -200,6 +203,7 @@ beforeEach(() => {
   state.inspect = undefined
   state.replay = undefined
   state.reader.mockReset()
+  state.cutMode.mockReset()
   state.buffers.mockReset()
   state.compile.mockReset()
   state.closeScout.mockReset()
@@ -229,6 +233,15 @@ beforeEach(() => {
 })
 
 describe('a fresh analysis of the player’s stream', () => {
+  it.for([false, true])('keeps all cut measurements for diagnostic playback, recording=%s', async (recording) => {
+    if (recording) askTap({ type: 'diagnostic-stages', on: true }, () => {})
+    try {
+      const { reader } = await setup()
+      expect(state.cutMode).toHaveBeenCalledExactlyOnceWith(!recording)
+      await reader.destroy()
+    } finally { tapStop() }
+  })
+
   it('finishes the scout before freeing the open shot or lending the device', async () => {
     const { s, reader } = await setup()
     append(s, [...group(0, 24), ...group(24, 24)])
@@ -1526,6 +1539,20 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(state.checked.map(([a, b]) => [a, b])).toEqual(refused ? [[0, 17]] : [[0, 17], [18, 23]])
     expect(decisions[0]).toMatchObject({ first: 0, last: 17, reason: 'moved' })
     expect(decisions).toHaveLength(refused ? 1 : 2)
+  })
+
+  it.for([0, 1])('preserves a cut failure after %i verified pictures in a refused final batch', async (index) => {
+    const { s, reader, decisions } = await setup()
+    append(s, group(0, 24), true)
+    state.refuseFrom = 18
+    state.verifiedBeforeRefusal = 2
+    state.cuts.add(18)
+    state.failAt = 18 + index
+    try {
+      await expect(reader.scan(s.groups[0]!)).rejects.toThrow('cut failure')
+      expect(decisions).toEqual([])
+      expect(state.live).toBe(0)
+    } finally { await reader.destroy() }
   })
 
   it('does not judge a shot closed by a later frame of a refused final batch, whose earlier frames were dropped', async () => {

@@ -1129,8 +1129,28 @@ and the scan, reopen it before counting any retries of the suffix.
 On rejection, interruption or error, close the short reader and
 try a fresh one at normal readiness. Stop a pending
 attempt when that point arrives. Only the ordinary attempt may start
-fallback or report a failure. Keep the normal lookahead requirement
-for scanning the group itself.
+fallback or report a failure.
+
+On a visible pause at the start, the first closed AVC group through
+1080p can supply complete six-picture batches before its ordinary
+lookahead arrives. Require a real following IDR and at least 96
+packets from the highest requested decode slot, including that slot.
+At least 48 more must be available from the reader's current cursor.
+This leaves both decode limits unchanged, even after reordering.
+Use only verified pictures from the closed group. Another six arrivals
+can expose another batch. Leave the outer cursor at the group's key
+and keep cuts and active reading time across these advances. Stop
+at 360 pictures or when playback resumes. The scan of the remainder
+starts with the first unread picture. A refusal involving a flush
+must await normal readiness or a true end before applying the final
+batch rule. A fragment boundary alone never ends a shot.
+
+On playback end or eviction of the first group, interrupt its partial
+reader and release retained pictures once active work settles. On
+replay, recover the cut history from the retained packets. A shot that
+was already reported does not need another judgment. Continue with
+the first unreported shot. A hidden tab without an end can resume
+with its cut state and verified pictures intact.
 
 Through 1080p the first scan may take the verified probe picture and
 continue with the same decoder. The group, configuration and timestamps

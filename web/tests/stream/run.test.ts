@@ -86,7 +86,8 @@ beforeEach(() => {
   })
   mock.open.mockImplementation(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
     destroy: mock.release, pause: mock.pause, lead: mock.lead, trimSpare: mock.trimSpare,
-    scan: async (g: Group, _prepared: unknown, end: number) => {
+    scan: async (g: Group, _prepared: unknown, end: number, early?: boolean) => {
+      if (early) { await mock.scan(g.first, end, true); return }
       await mock.scan(g.first, end)
       const { first, last } = g
       const base = frameOffset(s)
@@ -1052,6 +1053,101 @@ it.for([12, 24, 31, 32, 49, 72, 95, 96, 120])('probes a closed AVC group of %i w
   expect(mock.scan.mock.calls).toEqual([[0, length - 1]])
   expect(mock.native).toHaveBeenCalledOnce()
   expect(mock.device).toHaveBeenCalledOnce()
+})
+
+it('can start a short probe on the first retained key after starting hidden', async () => {
+  mock.gop = 40
+  mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 80))
+  const { handle } = setup()
+  handle({ ...clock(1, 0, false), background: true })
+  handle(fragment(0, 81))
+  await nextTurn()
+  expect(mock.native).not.toHaveBeenCalled()
+  handle(clock(2, 1, false))
+  await nextTurn()
+  expect(mock.native).toHaveBeenCalledOnce()
+  expect(mock.native.mock.calls[0]![0].units).toHaveLength(41)
+  expect(mock.native.mock.calls[0]![3].prefix).toBe(true)
+  expect(mock.scan).not.toHaveBeenCalled()
+  handle({ type: 'give-end', from: 0, to: 0 })
+})
+
+it('releases an opening scan waiting for a display draw at playback end', async () => {
+  mock.gop = 140
+  const { handle } = setup()
+  const drawing = Promise.withResolvers<void>()
+  mock.prime.mockReturnValueOnce(drawing.promise)
+  try {
+    handle({ ...clock(1, 0, false), paused: true })
+    handle(fragment(0, 165))
+    await nextTurn()
+    const hooks = mock.open.mock.calls[0]![2]
+    hooks.decision({ first: 0, last: 47, reason: 'moved',
+      shot: { frames: [0, 47], verdict: 'moved', first: 0, outputs: 119, moved: {
+        tracks: [], lead: 0, tau: 0.02, held: [],
+      } },
+    })
+    handle(clock(2, 0.2))
+    await nextTurn()
+    expect(mock.prime).toHaveBeenCalledOnce()
+    const resumed = vi.fn()
+    void hooks.yield().then(resumed)
+    await nextTurn()
+    expect(resumed).not.toHaveBeenCalled()
+    handle({ ...clock(3, 8, false), ended: true })
+    await nextTurn()
+    expect(resumed).toHaveBeenCalledOnce()
+  } finally {
+    drawing.resolve()
+    await nextTurn()
+    handle({ type: 'give-end', from: 0, to: 0 })
+  }
+})
+
+it('limits additional opening scans to complete batches of incoming packets', async () => {
+  mock.gop = 140
+  const { handle, sent } = setup()
+  handle({ ...clock(1, 0, false), paused: true })
+  handle(fragment(0, 141))
+  await nextTurn()
+  expect(mock.scan.mock.calls).toEqual([[0, 139, true]])
+  for (let n = 141; n < 188; n++) {
+    handle(fragment(n, 1))
+    await nextTurn()
+    expect(mock.scan).toHaveBeenCalledTimes(n === 187 ? 9 : 1 + Math.floor((n - 140) / 6))
+  }
+  expect(mock.scan.mock.calls.slice(0, -1)).toEqual(Array.from({ length: 8 }, () => [0, 139, true]))
+  expect(mock.scan.mock.calls.at(-1)).toEqual([0, 139])
+  expect(sent.filter(m => m.type === 'shot')).toHaveLength(1)
+})
+
+it.for(['resume', 'playing', 'unpaused', 'large', 'seek', 'no lead', 'end', 'evicted', 'reject'])('only scans a covered initial AVC group during a visible pause (%s)', async what => {
+  mock.gop = what === 'no lead' ? 72 : 140
+  if (what === 'large') mock.size = { codedWidth: 3840, codedHeight: 2160 }
+  if (what === 'evicted') mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 180))
+  if (what === 'reject') mock.native.mockResolvedValueOnce(undefined)
+  const { handle, sent } = setup(what === 'seek' ? 0 : -10)
+  handle({ ...clock(1, 0, what === 'playing'), paused: what !== 'unpaused' && what !== 'playing' })
+  handle(fragment(0, mock.gop + 25))
+  await nextTurn()
+  const early = ['resume', 'end', 'evicted'].includes(what)
+  expect(mock.scan.mock.calls).toEqual(early ? [[0, 139, true]] : [])
+  expect(sent.some(m => m.type === 'shot')).toBe(false)
+  handle(fragment(mock.gop + 25, 2))
+  await nextTurn()
+  expect(mock.scan).toHaveBeenCalledTimes(Number(early))
+  if (what === 'end') handle({ type: 'end' })
+  else handle(fragment(mock.gop + 27, 21))
+  await nextTurn()
+  if (what === 'reject' || what === 'evicted') {
+    expect(mock.scan).toHaveBeenCalledTimes(Number(early))
+    expect(sent.some(m => m.type === 'shot')).toBe(false)
+  } else {
+    expect(mock.scan.mock.calls[Number(early)]).toEqual([0, mock.gop - 1])
+    expect(sent.filter(m => m.type === 'shot')).toHaveLength(1)
+  }
+  handle({ type: 'give-end', from: 0, to: 0 })
+  if (what === 'end') expect(mock.destroyed).toHaveBeenCalledExactlyOnceWith(1)
 })
 
 it.for(['declined', 'error', 'portable', 'unavailable', '96 packets'])('retries a short AVC probe once with normal input (%s)', async (why) => {

@@ -31,7 +31,7 @@ const state = vi.hoisted(() => ({
   mode: 'auto' as CadenceMode, limits: [] as (number | undefined)[], extra: false,
   readers: [] as boolean[], timing: [] as unknown[],
   instants: [] as number[][],
-  batchSizes: [] as number[][],
+  batchSizes: [] as number[][], covered: 0,
   later: vi.fn(), dispose: vi.fn(), recheckClock: vi.fn(), defer: false, refuseFrom: -1, verifiedBeforeRefusal: 1,
   pieces: false, peak: 0, heldDuringGate: [] as number[], luma: [] as number[][],
   active: true,
@@ -88,6 +88,7 @@ vi.mock('../../src/source/index.ts', () => ({
     const cached = !o.onCut && input.holds ? input.planes?.(input, {}) : undefined
     state.sources++
     return {
+      covered: (_first: number, last: number) => last < state.covered,
       slide: (_feed: Feed, shift: number) => { state.shifts.push(shift) },
       range: async (a: number, b: number) => {
         state.read?.(a)
@@ -229,6 +230,7 @@ beforeEach(() => {
   state.dispose.mockClear()
   state.instants = []
   state.batchSizes = []
+  state.covered = 0
   Object.assign(state, { exact: true, native: true, partial: false, now: -1, open: true, end: 'judged', fail: false, live: 0, checked: [], cuts: new Set(), refuseFrom: -1, verifiedBeforeRefusal: 1 })
 })
 
@@ -1515,6 +1517,106 @@ describe('a fresh analysis of the player’s stream', () => {
     await reader.scan(s.groups[0]!)
     expect(decisions).toEqual([{ first: 0, last: 11, reason: 'unsupported transform' }])
     await reader.destroy()
+  })
+
+  it.for(['kept', 'paused', 'cut again', 'no room'])('resumes an opening scan without repeating a batch or inventing a cut (%s)', async action => {
+    state.playing = false
+    state.paused = true
+    state.covered = action === 'no room' ? 5 : 67
+    state.cuts = new Set([48, 90])
+    const starts: number[] = []
+    state.read = n => { starts.push(n) }
+    const { s, reader, decisions } = await setup()
+    append(s, [...group(0, 140), ...group(140, 25)])
+    const first = s.groups[0]!
+    await reader.scan(first, undefined, first.last, true)
+    const taken = action === 'no room' ? 0 : 66
+    expect(starts).toEqual(Array.from({ length: taken / 6 }, (_, i) => 6 * i))
+    expect(decisions.map(d => d.last)).toEqual(taken ? [47] : [])
+    expect(state.live).toBe(taken ? 18 : 0)
+    if (action === 'paused') reader.pause()
+    if (action === 'cut again') state.cuts.add(66)
+    append(s, group(165, 23).map(p => ({ ...p, key: false })))
+    await reader.scan(first)
+    expect(starts).toEqual(Array.from({ length: 24 }, (_, i) => 6 * i))
+    expect(decisions.map(d => d.last)).toEqual(action === 'cut again' ? [47, 65, 89] : [47, 89])
+    expect(state.luma.flat()).toEqual(Array.from({ length: 90 }, (_, i) => i))
+    expect(state.shifts).toEqual(action === 'paused' ? [] : [0])
+    await reader.destroy()
+    expect(state.closed).toBe(state.sources)
+    expect(state.live).toBe(0)
+  })
+
+  it('propagates cancellation even when the picture check wraps a reader failure', async () => {
+    state.playing = false
+    state.paused = true
+    state.covered = 66
+    state.cuts.add(48)
+    const { s, reader, decisions } = await setup()
+    state.gate = () => {
+      reader.pause('dispose')
+      state.end = 'failed'
+    }
+    append(s, [...group(0, 140), ...group(140, 25)])
+    const first = s.groups[0]!
+    try {
+      await expect(reader.scan(first, undefined, first.last, true)).rejects.toMatchObject({ name: 'AbortError' })
+      expect(state.checked).toHaveLength(1)
+      expect(decisions).toEqual([])
+    } finally { await reader.destroy() }
+    expect(state.live).toBe(0)
+  })
+
+  it('keeps the same reader and cut state on successive advances before ordinary readiness', async () => {
+    state.playing = false
+    state.paused = true
+    state.cuts = new Set([48, 90])
+    const { s, reader, decisions } = await setup()
+    append(s, [...group(0, 140), ...group(140, 1)])
+    const first = s.groups[0]!
+    for (const more of [0, 24, 18]) {
+      append(s, group(140 + s.pending.length, more).map(p => ({ ...p, key: false })))
+      state.covered = 45 + s.pending.length
+      await reader.scan(first, undefined, first.last, true)
+      expect(decisions.map(d => d.last)).toEqual(more ? [47] : [])
+    }
+    append(s, group(183, 5).map(p => ({ ...p, key: false })))
+    await reader.scan(first)
+    expect(decisions.map(d => d.last)).toEqual([47, 89])
+    expect(state.luma.flat()).toEqual(Array.from({ length: 90 }, (_, i) => i))
+    expect(state.shifts).toEqual([0, 0, 0])
+    expect(state.sources).toBe(1)
+    await reader.destroy()
+    expect(state.live).toBe(0)
+  })
+
+  it.for(['end', 'enough packets', 'close'])('keeps a flush-only refusal until the ordinary opening scan (%s)', async action => {
+    state.playing = false
+    state.paused = true
+    state.covered = 66
+    state.cuts = new Set([18])
+    state.refuseFrom = 18
+    const { s, reader, decisions } = await setup()
+    append(s, [...group(0, 140), ...group(140, 25)])
+    const first = s.groups[0]!
+    await reader.scan(first, undefined, first.last, true)
+    expect(decisions).toEqual([])
+    expect(state.live).toBe(18)
+    await reader.scan(first, undefined, first.last, true)
+    expect(decisions).toEqual([])
+    expect(state.sources).toBe(1)
+    if (action === 'end') {
+      append(s, [], true)
+      await reader.scan(first)
+      expect(decisions.map(d => d.last)).toEqual([17])
+    } else if (action === 'enough packets') {
+      append(s, group(165, 23).map(p => ({ ...p, key: false })))
+      await expect(reader.scan(first)).rejects.toThrow('Cannot verify the decoded frames at 18..23.')
+      expect(decisions).toEqual([])
+    }
+    await reader.destroy()
+    expect(state.closed).toBe(state.sources)
+    expect(state.live).toBe(0)
   })
 
   it('does not turn an unverified final decode into a complete shot', async () => {

@@ -93,6 +93,8 @@ export const recheck = async (
 }
 type Hooks = {
   simd?: boolean,
+  /** Replay must recover the cut history but need not judge an earlier decision again. */
+  reported?: number,
   probe?: (group: Group, feed: Feed) => FrameReader | undefined,
   active: () => boolean,
   head: () => Pick<Clock, 'time' | 'playing' | 'paused' | 'background' | 'ended' | 'epoch' | 'mode' | 'rate' | 'pieces'>,
@@ -274,6 +276,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const j = await sh.judge(a, b, -source.base, s, wanted, 'float32', {
         span, instants, submitMs: SUBMIT_MS, inTime: beginGate, due: wanted, room: () => () => {},
       })
+      // The gate packages a cancelled read as a failed attempt.
+      shutdown.signal.throwIfAborted()
       const done = performance.now()
       // A shot whose pictures must all be decoded again, as after a pause, does not show what the next one takes.
       if (feed.holds) {
@@ -336,6 +340,11 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     }
   }
   const finishRange = async (range: NonNullable<Verdict['finished']>, part?: Piece) => {
+    if (!part && range.frames[0] < (hooks.reported ?? 0)) {
+      release()
+      saved.advance(range.frames[1] + 1)
+      return
+    }
     tapShot(range.frames, range.whole, part)
     let again: number | undefined
     try {
@@ -412,13 +421,13 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   let paused = false
   const shutdown = new AbortController()
   const claim = (src: FrameSource) => {
-    if (shutdown.signal.aborted) { src.close(); throw new Error('Closed') }
+    if (shutdown.signal.aborted) { src.close(); shutdown.signal.throwIfAborted() }
     return src
   }
   // Backgrounding can resume the current range. Disposal must interrupt
   // even the decoder's second copy before the device is destroyed.
   const pause = (reason?: 'dispose') => {
-    if (reason) shutdown.abort()
+    if (reason) shutdown.abort(new DOMException('Closed', 'AbortError'))
     paused = true
     clearSpare()
     idle?.close()
@@ -444,15 +453,33 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     },
   })
 
-  const scan = async (group: Group, prepared?: Feed['planes'], end = group.last) => {
+  type Refusal = { first: number, last: number, cut?: Verdict }
+  const refused = async ({ first, last, cut }: Refusal, end: boolean) => {
+    if (end && cut?.finished) {
+      if (tapOn()) verdicts.set(cut.n, cut)
+      await finish(cut.finished)
+    }
+    release()
+    next = -1
+    if (!end) throw new Error(`Cannot verify the decoded frames at ${first}..${last}.`)
+  }
+
+  // Only the first group can be split. Save active reading time across
+  // the input gap, leaving the outer cursor at its original key.
+  let prefix: { epoch: number, reading: number, refusal?: Refusal } | undefined
+  const scan = async (group: Group, prepared?: Feed['planes'], end = group.last, early = false) => {
     shutdown.signal.throwIfAborted()
     const rolling = !stream.planes && !prepared
-    const source = feedOf(stream, group.first, end, rolling)
+    const resume = group.first === 0 ? prefix : undefined
+    if (early && resume?.refusal) return
+    prefix = undefined
+    if (resume?.refusal) return refused(resume.refusal, stream.complete)
+    const source = feedOf(stream, group.first, end, early ? 'prefix' : rolling)
     if (!source) return pause()
     if (prepared) source.feed.planes = prepared
-    if (idle && (!rolling || next !== group.first)) pause()
+    if (idle && (!rolling || !resume && next !== group.first)) pause()
     paused = false
-    if (next !== group.first) {
+    if (!resume && next !== group.first) {
       release()
       saved.clear()
       next = group.first
@@ -464,8 +491,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     const reader = rolling && !idle && hooks.probe?.(group, source.feed)
     if (reader) source.feed.planes = () => reader
     const src = claim(idle ?? await open(source.feed))
-    const { epoch } = hooks.head(), from = next
-    let reading = 0
+    const epoch = resume?.epoch ?? hooks.head().epoch
+    let reading = resume?.reading ?? 0
     try {
       if (idle) {
         idle = undefined
@@ -475,26 +502,25 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       while (next <= end && hooks.active()) {
         const first = next
         const last = Math.min(end, first + AHEAD - 1)
+        if (early && (!visiblePause() || last >= LONGEST || last - first + 1 !== AHEAD || !src.covered?.(first - base, last - base))) break
         pending = []
         const began = performance.now()
         const got = await src.range(first - base, last - base)
         if (got.verdict !== 'frames') {
           const settled = await Promise.allSettled(pending)
           await find.idle()
-          const end = stream.complete && !!got.flushed?.length
-          // At the true end the source can verify the batch's first frame before it refuses a frame only a
-          // flush gives. A cut there closes the shot before it, whose frames are all held: judge that shot.
-          const head = settled[0]
           const failed = settled.find(v => v.status === 'rejected')
-          if (!failed && end && head?.status === 'fulfilled' && head.value.n === first && head.value.finished) {
-            if (tapOn()) verdicts.set(head.value.n, head.value)
-            await finish(head.value.finished)
+          if (failed) { release(); next = -1; throw failed.reason }
+          // Only at the true end may the first verified picture of a
+          // refused batch close a preceding shot. Wait for that distinction.
+          const head = settled[0]
+          const cut = head?.status === 'fulfilled' && head.value.n === first ? head.value : undefined
+          const refusal = { first, last, cut }
+          if (early && got.flushed?.length) {
+            prefix = { epoch, reading, refusal }
+            return
           }
-          release()
-          next = -1
-          if (failed) throw failed.reason
-          if (end) return
-          throw new Error(`Cannot verify the decoded frames at ${first}..${last}.`)
+          return await refused(refusal, stream.complete && !!got.flushed?.length)
         }
         let taken = 0
         try {
@@ -529,8 +555,13 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
           for (const f of got.luma.slice(taken)) f.destroy()
         }
       }
-      // A hidden tab can hold the reads up. The clock then changes its epoch.
-      if (hooks.head().epoch === epoch) price.took('read', reading, next - from)
+      if (early) {
+        prefix = { epoch, reading }
+        if (!paused && hooks.active()) idle = src
+        return
+      }
+      // Ignore a read spanning a clock change, including a hidden tab.
+      if (hooks.head().epoch === epoch) price.took('read', reading, next - group.first)
       if (stream.complete && next === stream.next && hooks.active()) {
         const final = find.end(next - 1)
         if (final) await finish(final)

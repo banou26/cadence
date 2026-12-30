@@ -17357,3 +17357,27 @@ groups of 72. With 35 ms the reductions were 18 and 22 ms. With
 all input at once results were mixed, 10 ms less and 16 ms more.
 These measurements include verifying and accepting a complete
 shot. The video clock, playback and network are outside the trial.
+
+## Reading the verified beginning of a closed AVC group, 31 December 2026
+
+Generate a 960 by 544 horizontal pan advancing four pixels per
+drawing at 24000/1001 fps. A hard cut to a different pattern at
+frame 48 ends a two-second shot. With keyframes 140 pictures apart,
+the first closed group already covers this cut. The next fragment
+from libav-wasm 3fd742f contains the new IDR and 24 following
+packets. The decoder can verify the first 66 pictures of the
+closed group even with the worst-case lead. Keep both decoder
+bounds in packet order. Neither a key flag nor a time span alone
+guarantees them.
+
+The first decision on M6 in Chromium 159 took 1.25 s on average
+instead of 1.79 s on alpha.31 (ebfd3152) with a 500 ms gap before
+more input. It won all eight pairs. At a 120 ms gap the means
+were 1.23 and 1.31 s. With 96 pictures between keys the first
+batch could not reach the cut, and the paired median difference
+was below 3 ms. When the pan continued to frame 140 and more input
+arrived after 220 ms, the decision took 2.48 s instead of 2.61 s.
+All 56 pairs matched in whether to smooth, number of pictures and
+held positions. Each started a fresh worker on a visible pause.
+These gaps are controlled delays after supplying the earlier
+fragments. They do not measure a particular connection or player.

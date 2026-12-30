@@ -583,7 +583,15 @@ const makeReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i42
     if (decoder.state !== 'closed') decoder.close()
   }
 
-  return { range, close, untilClosed, slide, probe }
+  // A carried reader can already be past the batch's own packets.
+  // Its last picture still needs the full lead for its successor.
+  const covered = (first: number, last: number) => {
+    const capacity = feed.units.length - LEAD
+    if (next > capacity || first < 0 || last < first || last >= index.unitOf.length) return false
+    for (let n = first; n <= last; n++) if (index.unitOf[n]! + LEAD > capacity) return false
+    return true
+  }
+  return { range, close, untilClosed, slide, probe, covered }
 }
 
 /** The decoding half of the frame source, for one stream: `range` decodes frames first .. last in order from the key
@@ -592,10 +600,12 @@ const makeReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i42
  * other is a seek, made on a new decoder. Every VideoFrame is closed on every path, and a decoder replaced is closed.
  * `close` ends the reader for good, interrupting pending reads with AbortError even if the file or decoder stalls. */
 export const frameReader = (...args: Parameters<typeof makeReader>) => {
-  const { range, close, untilClosed, slide } = makeReader(...args)
-  return { range, close, untilClosed, slide }
+  const { range, close, untilClosed, slide, covered } = makeReader(...args)
+  return { range, close, untilClosed, slide, covered }
 }
-export type FrameReader = Omit<ReturnType<typeof frameReader>, 'slide'> & {
+export type FrameReader = Omit<ReturnType<typeof frameReader>, 'slide' | 'covered'> & {
+  /** Both decode-order limits fit in the current packet window. */
+  covered?: (first: number, last: number) => boolean
   slide?: ReturnType<typeof frameReader>['slide']
   /** The next ordered read can use this picture without waiting for its decoder. */
   buffered?: (n: number) => boolean

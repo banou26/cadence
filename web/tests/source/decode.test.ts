@@ -1314,6 +1314,32 @@ describe('a persistent reader over a growing window', () => {
     }
   })
 
+  it('reserves the second lead beyond the highest requested decode slot, including a carried reader', async () => {
+    world = fresh({ live: true, planes: { width: 6, height: 4 } })
+    const units = Array.from({ length: 114 }, (_, n) => ({ n, key: !n }))
+    const tail = { config: { ...track.config, codedWidth: 6, codedHeight: 4 }, data: feed.data }
+    const first = frameReader({ ...tail, units }, {}, 'i420')
+    try {
+      expect(first.covered(0, 18)).toBe(true)
+      expect(first.covered(0, 19)).toBe(false)
+      expect(first.covered(15, 15)).toBe(true)
+      expect(first.covered(-1, 8)).toBe(false)
+      expect(first.covered(3, 2)).toBe(false)
+      expect(first.covered(8, units.length)).toBe(false)
+      // Leave the reader too far into the packet window to promise the second lead.
+      const read = await first.range(0, 70, async () => {})
+      expect(read.verdict).toBe('frames')
+      expect(first.covered(0, 5)).toBe(false)
+    } finally { first.close() }
+    const reordered = units.slice()
+    ;[reordered[17], reordered[19]] = [units[19]!, units[17]!]
+    const other = frameReader({ ...tail, units: reordered }, {}, 'i420')
+    try {
+      expect(other.covered(12, 16)).toBe(true)
+      expect(other.covered(12, 18)).toBe(false)
+    } finally { other.close() }
+  })
+
   it.for([false, true])('reindexes the short native reader before delivering reordered pictures, late decoder failure %s', async failed => {
     world = fresh({ live: true, planes: { width: 6, height: 4 } })
     const s = windowOf({ ...track, config: { ...track.config, codedWidth: 6, codedHeight: 4, hardwareAcceleration: 'prefer-software' } }, 0)

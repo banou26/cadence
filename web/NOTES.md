@@ -17451,3 +17451,65 @@ time. Total worker time fell 0.91%, with 31 pairs faster. On the
 Radeon 890M in Chrome 158, eight pairs on four clips matched 2732
 outputs. Colour order GPU time fell 1.38%, and elapsed evidence
 time rose 1.50% under load.
+
+## A prediction and the work it avoids, 31 December 2026
+
+On 225 short video-only samples from 50 titles, split by title before
+fitting, 119 clips were assigned to training, 45 to validation and
+61 to testing. The fit used 42648 steps after limiting the number
+from one title. The 58-leaf decision tree predicts a hold, redraw or
+move only for scheduling. A wrong guess cannot approve a move. The labels
+come from decisions made by the existing analysis.
+
+On the 44 test clips with labeled steps, the tree predicted 18563 of
+21879 steps correctly, the earlier tree 18417 and the alpha.31 rule
+17985. Equal weight per contributing title gave 85.58%, 84.44% and
+81.73% respectively. Compared with the rule, the new tree proposed
+2615 fewer immediate branches for 17570 continuations. It also
+missed 168 more continuations, which need another round of checks.
+
+Use the same private worker built on f3e47829 (with replay confirmation,
+control SHA-256 prefix f521660b) in both arms. Only the trial used the
+measured stationary support and learned weights in its forecast. On
+M6 Chromium 159 in a visible pause, two timed passes on the 61 clips
+totaled 1187.274 seconds of fully buffered input. Each clip used a new
+worker. Include startup and decoding until the final decisions. The
+alpha.31 scheduling rule took 375.726 seconds (3.160x realtime). The
+tree took 377.624 (3.144x). Throughput changed by +0.81% in forward
+order and -1.80% after reversing clip and worker order. The central
+95% interval resampling whole titles was -1.55% to +0.57%. Keep the
+existing scheduler. Removing the two lossless HEVC test copies gave
+3.282x and 3.269x realtime, in the same order.
+
+## Verifying final decisions, 31 December 2026
+
+Rebuild alpha.31 (ebfd3152), verify the unmodified worker against
+the package, then add the diagnostic confirmation after the analysis
+and render tasks drain. Two shots that started out unchanged were
+approved only after a closer search. The initial and settled reports
+on all 225 clips matched b7321bd4 in Chromium 159 on M6. The final
+list covered 1109 shots, including 107 approvals with 21232 output
+positions and 1048 holds. Six inputs were lossless HEVC test copies
+verified against the original decoded planes. The others used original
+video packets. Rendered pixels need a separate comparison.
+
+An 89 MB test clip closed the browser connection when passed in one
+evaluation. Transferring up to 8 MiB at a time passed for the four
+largest inputs, through 157 MB, and the full corpus. A separate
+reversal fixture checks the first wide submissions against the full
+record of each tile. With the old fixed spacing the 28-tile pass
+produced 327 differences on M6 Chromium. Correct spacing passed in
+Chromium, WebKit and Firefox, including 42 tiles at once.
+
+## Shader diagnostics and preparation, 31 December 2026
+
+Compare f4c7455f with 9d264ce5 on six 1080p AVC clips. Measure from
+creating a new worker until ready, with both input orders and 96 pairs
+per machine. On the shared RTX 5090 with Chrome 158 the mean was 391 ms
+instead of 405 ms, but only 47 pairs were faster. On the Radeon 890M
+with Chrome 158 the mean was 478 ms instead of 468 ms. M6 Chromium
+159 was essentially flat at 70.7 ms instead of 70.4 ms. An earlier
+prototype had won 81 of 96 pairs on the desktop. These timings do not
+establish a consistent startup speedup. No pipeline can be used until
+the module and its entry have both passed. Four compiles at a time
+remain the limit even after a diagnostic failure.

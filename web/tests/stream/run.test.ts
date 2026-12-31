@@ -1406,6 +1406,112 @@ it.for(['hidden', 'ended', 'complete', 'evicted', 'stopped', 'large', 'queue'])(
   expect(sent.filter((m) => m.type === 'original')).toEqual(stopped ? [{ type: 'original', reason: 'stop' }] : [])
 })
 
+const startupGpu = async () => {
+  const destroy = vi.fn()
+  const device = { lost: Promise.withResolvers<void>().promise, addEventListener: vi.fn(), destroy }
+  const requestDevice = vi.fn().mockResolvedValue(device)
+  const adapter = { features: new Set(['timestamp-query']), limits: {}, info: {}, requestDevice }
+  const requestAdapter = vi.fn().mockResolvedValue(adapter)
+  vi.stubGlobal('navigator', { gpu: { requestAdapter } })
+  mock.device.mockImplementation((await vi.importActual<typeof import('../../src/device.ts')>('../../src/device.ts')).open)
+  return { adapter, device, requestAdapter, requestDevice, destroy }
+}
+
+it.for(['ready', 'absent', 'failed', 'unsupported', 'portable', 'both failed'])('discovers an adapter during a configured probe and preserves the first failure (%s)', async what => {
+  const { requestAdapter, requestDevice, destroy } = await startupGpu()
+  const probe = Promise.withResolvers<boolean>()
+  const reader = { close: vi.fn(), slide: vi.fn() }
+  if (what === 'absent') requestAdapter.mockResolvedValueOnce(null)
+  if (['failed', 'unsupported', 'both failed'].includes(what)) requestAdapter.mockRejectedValueOnce(new Error('graphics'))
+  mock.native.mockImplementationOnce(async (_feed, _first, _signal, options) => {
+    options.configured?.()
+    if (!await probe.promise) return false
+    options.keep(reader)
+    return true
+  })
+  const { handle, sent } = setup(-10, what === 'portable' || what === 'both failed' ? '/decoder.wasm' : undefined)
+  try {
+    handle(fragment(0, 73))
+    await nextTurn()
+    expect(requestAdapter).toHaveBeenCalledExactlyOnceWith({})
+    expect(requestDevice).not.toHaveBeenCalled()
+    expect(sent.some(m => m.type === 'ready' || m.type === 'original')).toBe(false)
+    probe.resolve(!['unsupported', 'portable', 'both failed'].includes(what))
+    await nextTurn()
+    const works = !['failed', 'unsupported', 'both failed'].includes(what)
+    expect(requestAdapter).toHaveBeenCalledTimes(what === 'absent' ? 2 : 1)
+    expect(requestDevice).toHaveBeenCalledTimes(Number(works))
+    if (works) expect(sent).toContainEqual({ type: 'ready', decoder: what === 'portable' ? 'wasm' : 'webcodecs' })
+    else expect(sent.filter(m => m.type === 'original').map(m => m.reason)).toEqual([what !== 'unsupported' ? 'graphics' :
+      'The original colour planes are unavailable. This video needs the optional decoder.'])
+    handle({ type: 'give-end', from: 0, to: 0 })
+    expect(destroy).toHaveBeenCalledTimes(Number(works))
+  } finally { probe.resolve(false) }
+})
+
+it.for(['hide', 'end', 'close', 'evict'])('releases the verified probe when a pending adapter outlives the group (%s)', async what => {
+  if (what === 'evict') mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 96))
+  const { requestAdapter, requestDevice, adapter } = await startupGpu()
+  const pending = Promise.withResolvers<typeof adapter>()
+  requestAdapter.mockReturnValueOnce(pending.promise)
+  const reader = { close: vi.fn(), slide: vi.fn() }
+  mock.native.mockImplementationOnce(async (_feed, _first, _signal, options) => {
+    options.configured?.()
+    options.keep(reader)
+    return true
+  })
+  const { handle, sent } = setup()
+  handle(fragment(0, 73))
+  await nextTurn()
+  expect(requestAdapter).toHaveBeenCalledOnce()
+  if (what === 'close') handle({ type: 'give-end', from: 0, to: 0 })
+  else if (what === 'evict') handle(fragment(73, 48))
+  else handle({ ...clock(2, 0, false), background: what === 'hide', ended: what === 'end' })
+  expect(reader.close).toHaveBeenCalledOnce()
+  await nextTurn()
+  expect(requestDevice).toHaveBeenCalledTimes(Number(what === 'evict'))
+  if (what === 'hide' || what === 'end') {
+    handle(clock(3, 0, false))
+    await nextTurn()
+  }
+  const reopened = Number(what !== 'close')
+  expect(requestDevice).toHaveBeenCalledTimes(reopened)
+  expect(sent.filter(m => m.type === 'ready')).toHaveLength(reopened)
+  pending.resolve(adapter)
+  await nextTurn()
+  expect(requestDevice).toHaveBeenCalledTimes(reopened)
+  expect(sent.filter(m => m.type === 'ready')).toHaveLength(reopened)
+  expect(reader.close).toHaveBeenCalledOnce()
+  expect(sent.some(m => m.type === 'original')).toBe(false)
+  handle({ type: 'give-end', from: 0, to: 0 })
+})
+
+it.for(['retry', 'device', 'lost'])('drops a late graphics response while hidden after verification (%s)', async phase => {
+  const { requestAdapter, requestDevice, adapter, device, destroy } = await startupGpu()
+  const pending = Promise.withResolvers<unknown>()
+  if (phase === 'retry') requestAdapter.mockResolvedValueOnce(null).mockReturnValueOnce(pending.promise)
+  else requestDevice.mockReturnValueOnce(pending.promise)
+  mock.native.mockImplementationOnce(async (_feed, _first, _signal, options) => {
+    options.configured?.()
+    options.keep({ close: vi.fn(), slide: vi.fn() })
+    return true
+  })
+  const { handle, sent } = setup()
+  handle(fragment(0, 73))
+  await nextTurn()
+  expect(requestAdapter).toHaveBeenCalledTimes(phase === 'retry' ? 2 : 1)
+  expect(requestDevice).toHaveBeenCalledTimes(Number(phase !== 'retry'))
+  handle({ ...clock(1, 0, false), background: true })
+  if (phase === 'retry') pending.resolve(adapter)
+  else pending.resolve(phase === 'device' ? device : { ...device, lost: Promise.resolve({ reason: 'destroyed' }) })
+  await nextTurn()
+  expect(requestDevice).toHaveBeenCalledTimes(Number(phase !== 'retry'))
+  expect(destroy).toHaveBeenCalledTimes(Number(phase !== 'retry'))
+  expect(mock.completion).not.toHaveBeenCalled()
+  expect(sent.some(m => m.type === 'ready' || m.type === 'original')).toBe(false)
+  handle({ type: 'give-end', from: 0, to: 0 })
+})
+
 it.for(['device', 'completion', 'analysis', 'initial group', 'portable'])('can replay when the film ends before the first scan starts (%s)', async (phase) => {
   const opening = Promise.withResolvers<void>()
   const enter = phase === 'device' ? mock.device : phase === 'completion' ? mock.completion : mock.open

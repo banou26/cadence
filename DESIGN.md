@@ -1153,6 +1153,17 @@ try a fresh one at normal readiness. Stop a pending
 attempt when that point arrives. Only the ordinary attempt may start
 fallback or report a failure.
 
+On a visible, ordinary AVC probe through 1080p, a closed group starting
+on its own key may request the adapter after decoder support and
+configuration succeed. Overlap discovery only with the format check.
+Wait for two agreeing reads or a successful portable fallback before
+requesting a device or acting on an adapter failure. Either decoder
+uses the same discovery result. A short probe, diagnostics
+and later reported shots keep the original sequence.
+Eviction, hiding, playback end and disposal interrupt the wait for
+either adapter request. Drop a device that arrives after the probe
+expires before registering its error handlers or using it for a scan.
+
 On a visible pause at the start, the first closed AVC group through
 1080p can supply complete six-picture batches before its ordinary
 lookahead arrives. Require a real following IDR and at least 96

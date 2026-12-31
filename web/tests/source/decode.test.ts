@@ -350,7 +350,8 @@ describe('the native planes of an 8 bit frame', () => {
     vi.stubGlobal('VideoDecoder', Object.assign(FakeDecoder, { isConfigSupported: () => support.promise }))
     try {
       const seen = vi.fn()
-      const opening = nativeFeed(stream, 0, controller.signal, { keep }).then(seen, seen)
+      const configured = vi.fn()
+      const opening = nativeFeed(stream, 0, controller.signal, { keep, configured }).then(seen, seen)
       if (stage === 'decoder') {
         support.resolve({ supported: true })
         await waiting.promise
@@ -359,6 +360,7 @@ describe('the native planes of an 8 bit frame', () => {
       await settleAll()
       expect(seen).toHaveBeenCalledWith(controller.signal.reason)
       expect(world.closed).toBe(Number(stage === 'decoder'))
+      expect(configured).toHaveBeenCalledTimes(Number(stage === 'decoder'))
       expect(keep).not.toHaveBeenCalled()
       support.reject(new Error('late failure'))
       await opening

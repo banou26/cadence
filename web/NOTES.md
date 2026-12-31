@@ -17665,3 +17665,52 @@ time fell 20.58% for the solve but rose 2.29% across the full replay.
 Two unchanged copies differed by 2.01% on the latter measure.
 These observations support a reduction in CPU work on translation
 paths. They do not establish a playback speed improvement.
+
+## Graphics adapter discovery during native input checks, 31 December 2026
+
+Against 39d0a788, overlap the adapter request with a configured
+WebCodecs reader checking a closed AVC group. Keep device creation and
+the decision to use the adapter after the input check. A portable
+fallback uses the first request too. If discovery outlives the probe,
+let the next foreground run open afresh. A late answer belongs to
+the expired probe.
+
+With Chrome 158 on six buffered 1080p clips in both orders, 96 pairs
+per machine, mean time from worker creation to readiness fell from
+268.28 to 249.80 ms on RTX 5090 and from 410.20 to 370.36 ms on
+Radeon 890M. Paired medians saved 17.45 and 39.95 ms, with 90 and
+80 wins. The exact comparison used the original worker and only
+the adapter change. Short early probes still wait to establish the
+decoder choice before looking for a device.
+
+A separate RTX 5090 comparison ran through the scene decision. All
+48 pairs agreed on decoder, intervals and holds. Readiness won 43
+pairs, saving 16.4 ms at the median. Total time to decision fell
+from 104.007 to 103.349 seconds, 27 wins in 48. The two clip orders
+gave -0.26% and +1.50% throughput. Only the earlier readiness was
+consistent.
+
+## Other device trials after 39d0a788, 31 December 2026
+
+The following trials used a shared Radeon 890M in Chrome 158 and the
+same instrumented control. Keep the original code in each case.
+
+- Reading point indices and counts through read-only bindings lets
+  empty alignment blocks clear their sums before the reduction.
+  On 19 synthetic inputs this saved 2.46% in the sums pass, with
+  17059840 checked words across all variants and controls. In 12
+  real pairs, measurement took 1.13% longer, with 4318 matching
+  outputs. Overall time rose from 93.64 to 94.67 seconds.
+- In the single-track tear check only, a noncandidate neighbour
+  could skip the motion residual where the stationary one failed.
+  All 4252 checks matched. That pass took 1.86% longer over ten pairs.
+- Grouping up to six restorations of cached brightness data reduced
+  linking submissions from 1656 to 915 over twelve pairs with 4144
+  checked outputs. That read took 0.849 seconds against 0.907, but
+  its relative gain changed sign with the order. Total worker time
+  rose from 145.49 to 146.34 seconds.
+- Counting the missing pixels in a lighting tile and subtracting
+  from 256 took 0.87% longer in the translation pass across sixteen
+  pairs, with 5336 matching outputs. In a separate eight pairs also
+  removing redundant workgroup clears, the whole quality stage saved
+  0.18%, with the two orders disagreeing.

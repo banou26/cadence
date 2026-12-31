@@ -9,14 +9,14 @@ import type { Checked, PlaybackShot } from './selection.ts'
 import type { Decision, Deferred, Links } from './measure.ts'
 
 import { AHEAD } from '../analyse/cuts-gpu.ts'
-import { NoAdapter, open } from '../device.ts'
+import { adapterFor, NoAdapter, open } from '../device.ts'
 import { checkCompletion } from '../completion.ts'
 import { stepsBack } from '../gate/policy.ts'
 import { exactOf } from '../link/exact.ts'
 import { onDrawing, STEP, stepAt, timeOf, type Fraction, type PictureRate } from '../record/timeline.ts'
 import { curveOf } from '../record/track.ts'
 import { tapOn, tapPower, tapStage } from '../stages.ts'
-import { LEAD, nativeFeed } from '../source/decode.ts'
+import { LEAD, nativeFeed, untilAbort } from '../source/decode.ts'
 import { compileCells } from '../source/i420.ts'
 import { displaySize, largePicture, sourceSize } from '../source/size.ts'
 import { decodeAhead } from './ahead.ts'
@@ -31,6 +31,7 @@ import { UnverifiedPictures } from './unverified.ts'
 import { append, appendEnd, bufferedEnd, connectDisplay, displayLead, feedOf, frameOffset, intervalOf, prefixReady, probeReady, rateNow, ready, scanEnd, timeAt, windowOf } from './window.ts'
 
 type Painter = Awaited<ReturnType<typeof paintOn>>
+type Discovery = { signal: AbortSignal, request: Promise<GPUAdapter | null> }
 type Plan = {
   first: number, start: number, end: number, standard?: Shot, checked?: Checked,
   piece?: Decision['piece'], core?: Shot, tail?: 'wait' | 'draw' | 'cut', disputedHead?: boolean,
@@ -247,6 +248,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let probed: { group: Group, reader: FrameReader } | undefined
   const dropProbe = () => {
     opening?.controller.abort()
+    opening = undefined
     probed?.reader.close()
     probed = undefined
   }
@@ -415,12 +417,21 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     const reason = String(error instanceof Error ? error.message : error).split('\n')[0]!.slice(0, 240)
     post({ type: 'original', reason, ...(final && { final }) })
   }
-  const device = async () => {
+  const device = async (discovery?: Discovery) => {
     releaseOffer()
     finishRetirement()
-    const g = await open(tapPower())
+    let adapter: GPUAdapter | null | undefined
+    if (discovery) {
+      const { signal, request } = discovery
+      const wait = untilAbort(signal)
+      adapter = await wait(request)
+      // Keep the single retry under the same cancellation as the first request.
+      if (adapter === null && !signal.aborted) adapter = await wait(adapterFor(tapPower()))
+      signal.throwIfAborted()
+    }
+    const g = await (adapter === undefined ? open(tapPower()) : open(tapPower(), [], adapter))
     if (tapOn()) tapStage('adapter', { asked: tapPower(), info: g.info, features: g.features, timestamps: g.timestamps, limits: g.limits })
-    if (closed) { g.device.destroy(); throw new Error('Closed') }
+    if (closed || discovery?.signal.aborted) { g.device.destroy(); throw new Error('Closed') }
     devices.add(g)
     void g.device.lost.then(() => { if (devices.has(g)) fail('The graphics device was lost.') })
     g.device.addEventListener('uncapturederror', ({ error }) => { if (devices.has(g)) fail(`The graphics device reported an error: ${error.message}`) })
@@ -917,6 +928,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     // just the analysis device on replay and retain the decoder choice.
     const waiting = () => plans.some((p) => p.missed && p.first >= firstReadable(s))
     if (!analyst && scanned && !waiting()) return checkBuffered(s)
+    let discovery: Discovery | undefined
     if (!analyst && !scanned && !decoder) {
       const initial = s.groups.find((g, i) => g.first >= next && (i > 0 || g.samples[0]!.n === g.first))
       if (!initial && s.complete) throw new Error('No complete video group was available.')
@@ -946,6 +958,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         try {
           const checked = await nativeFeed(feed, initial.first - base, signal, large ? undefined : {
             prefix, simd: !!decoderUrl, gate: yieldToDisplay,
+            configured: () => {
+              if (prefix || reported || initial.samples[0]!.open || signal.aborted || hidden || closed || clock.ended ||
+                tapOn() || !navigator.gpu) return
+              // Even a failed discovery belongs to the scan, after the decoder choice.
+              discovery = { signal, request: adapterFor(tapPower()) }
+              void discovery.request.catch(() => {})
+            },
             keep: (reader) => {
               if (signal.aborted || closed || hidden || clock.ended || !s.groups.includes(initial)) reader.close()
               else probed = { group: initial, reader }
@@ -954,7 +973,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           if (!signal.aborted && (checked || !prefix)) return !!checked
         } catch (error) {
           if (!signal.aborted && !prefix) throw error
-        } finally { opening = undefined }
+        } finally { if (!discovery) opening = undefined }
       }
       let portable: Portable | undefined
       // Large H.264 reads through WebCodecs can slow the video's audio clock
@@ -993,28 +1012,32 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       }
     }
     if (!analyst) {
+      const signal = discovery?.signal
+      if (signal?.aborted) return
       const d = decoder
       if (d && spawn && !scanned) {
         ahead = decodeAhead(s, () => spawn(d), navigator.hardwareConcurrency >= 6 ? 2 : 1)
         ahead.advance(next)
       }
       try {
-        scanning = await device()
+        scanning = await device(discovery)
       } catch (error) {
         // Starting the original video can briefly leave the browser without
         // an adapter. Only the initial scan has no GPU state to invalidate.
-        if (!(error instanceof NoAdapter)) throw error
+        if (closed) return
+        if (signal?.aborted) return finishScan()
+        if (discovery || !(error instanceof NoAdapter)) throw error
         await foreground()
         if (closed) return
         if (clock.ended) return finishScan()
         scanning = await device()
       }
       if (closed) return
-      if (clock.ended) return finishScan()
+      if (clock.ended || signal?.aborted) return finishScan()
       // Only the scout sizes its submission queue by the completion probe.
       await checkCompletion(scanning.device)
       if (closed) return
-      if (clock.ended) return finishScan()
+      if (clock.ended || signal?.aborted) return finishScan()
       analyst = await measureOn(scanning, s, {
         // Hosts that supply no WASM decoder can keep a JavaScript-only worker policy.
         simd: !s.planes && !!decoderUrl,
@@ -1092,6 +1115,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           render()
         },
       })
+      opening = undefined
+      if (!closed && signal?.aborted) return finishScan()
       if (!closed && !clock.ended && !scanned) post({ type: 'ready', decoder: s.planes ? 'wasm' : 'webcodecs' })
     }
     while (!closed && !hidden && !clock.ended && !interrupting) {

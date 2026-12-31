@@ -31,13 +31,18 @@ export const infoOf = (adapter: GPUAdapter): Info => own(adapter.info) as Info
 /** The adapter request completed without a device candidate. */
 export class NoAdapter extends Error {}
 
+/** Discover a graphics adapter without creating a device. Null permits a later retry by the scanner. */
+export const adapterFor = async (power: Power) =>
+  navigator.gpu.requestAdapter(power === 'default' ? {} : { powerPreference: power })
+
 /**
  * Opens the adapter a power preference gives ('default' asks nothing, which is the discrete card here) and a device
  * with `timestamp-query` when the adapter has it. Limits stay at WebGPU's defaults unless one is named in `limits`.
+ * A supplied discovery result is consumed once, including a missing adapter.
  * Throws on no adapter and on a fallback adapter: a number measured on one would describe the wrong machine.
  */
-export const open = async (power: Power, limits: string[] = []): Promise<Gpu> => {
-  const adapter = await navigator.gpu.requestAdapter(power === 'default' ? {} : { powerPreference: power })
+export const open = async (power: Power, limits: string[] = [], discovered?: GPUAdapter | null): Promise<Gpu> => {
+  const adapter = discovered === undefined ? await adapterFor(power) : discovered
   if (!adapter) throw new NoAdapter(`no adapter for ${power}`)
   const info = infoOf(adapter)
   if (info.isFallbackAdapter) throw new Error(`fallback adapter for ${power}: ${JSON.stringify(info)}`)

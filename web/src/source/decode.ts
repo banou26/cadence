@@ -631,10 +631,11 @@ export type FrameReader = Omit<ReturnType<typeof frameReader>, 'slide' | 'covere
 
 /** Try the native 8 bit path before reserving the renderer. Decoder support alone does not establish
  * the colour range, format, visible size or layout of its frames. Leave the original feed usable on failure.
- * A live scan can take ownership of the verified first picture and its decoder.
+ * A live scan can begin adapter discovery after configuration. Only a verified first picture
+ * can hand its decoder to the scan.
  * A prefix must verify the key with its successor without flushing. */
 export const nativeFeed = async (feed: Feed, first: number, signal?: AbortSignal,
-  live?: Probe & { keep: (reader: FrameReader) => void }): Promise<Feed | undefined> => {
+  live?: Probe & { configured?: () => void, keep: (reader: FrameReader) => void }): Promise<Feed | undefined> => {
   signal?.throwIfAborted()
   if (!feed.config.codec?.startsWith('avc1.') || !feed.config.codedWidth || !feed.config.codedHeight) return
   const config: VideoDecoderConfig = feed.config.hardwareAcceleration === 'prefer-software' ? feed.config
@@ -652,6 +653,7 @@ export const nativeFeed = async (feed: Feed, first: number, signal?: AbortSignal
     signal?.addEventListener('abort', close, { once: true })
     const shared = first === 0 && feed.stamps && config === feed.config ? live : undefined
     if (live?.prefix && !shared) return
+    if (!live?.prefix) shared?.configured?.()
     const passed = await raw.probe(first, shared)
     signal?.throwIfAborted()
     if (!passed) return

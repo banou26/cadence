@@ -228,6 +228,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let decoderUrl: string | undefined
   let preferredDecoder: Promise<Portable> | undefined
   let decoder: Portable | undefined
+  let startingFallback = false
   const readers = (d: Portable) => packetReaders(d.module, d.description, d.hevc, d.depth)
   let offset = 0, next = 0, closed = false, scanned = false
   let clock: Clock = { type: 'clock', epoch: 0, time: 0, playing: false, rate: 1, mode: 'auto', revision: 0 }
@@ -915,6 +916,17 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     restart = next
     return landing
   }
+  const firstGroup = (s: Window) => {
+    const initial = s.groups.find((g, i) => g.first >= next && (i > 0 || g.samples[0]!.n === g.first))
+    if (!initial && s.complete) throw new Error('No complete video group was available.')
+    return initial
+  }
+  const discover = (signal: AbortSignal): Discovery => {
+    const request = adapterFor(tapPower())
+    // Even a failed discovery belongs to the scan, after the decoder choice.
+    void request.catch(() => {})
+    return { signal, request }
+  }
   const advanceScan = async (s: Window) => {
     if (interrupting) await finishScan()
     if (closed || hidden) return
@@ -930,8 +942,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     if (!analyst && scanned && !waiting()) return checkBuffered(s)
     let discovery: Discovery | undefined
     if (!analyst && !scanned && !decoder) {
-      const initial = s.groups.find((g, i) => g.first >= next && (i > 0 || g.samples[0]!.n === g.first))
-      if (!initial && s.complete) throw new Error('No complete video group was available.')
+      const initial = firstGroup(s)
       const { config, depth } = s.track
       const large = largePicture(sourceSize(config))
       const canTryNative = typeof VideoDecoder === 'function' && config.codec.startsWith('avc1.')
@@ -961,9 +972,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
             configured: () => {
               if (prefix || reported || initial.samples[0]!.open || signal.aborted || hidden || closed || clock.ended ||
                 tapOn() || !navigator.gpu) return
-              // Even a failed discovery belongs to the scan, after the decoder choice.
-              discovery = { signal, request: adapterFor(tapPower()) }
-              void discovery.request.catch(() => {})
+              discovery = discover(signal)
             },
             keep: (reader) => {
               if (signal.aborted || closed || hidden || clock.ended || !s.groups.includes(initial)) reader.close()
@@ -1007,11 +1016,21 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (portable) {
         const d = portable
         decoder = d
+        startingFallback = !!discovery
         s.planes = readers(d)
         if (large && spawn) displayDecoder = () => spawn(d)
       }
     }
     if (!analyst) {
+      // The fallback decoder survives an interrupted start. Its adapter
+      // still belongs to a particular closed group and visibility interval.
+      if (startingFallback && !discovery) {
+        const group = firstGroup(s)
+        if (!group) return
+        const controller = new AbortController()
+        opening = { group, controller, prefix: false }
+        discovery = discover(controller.signal)
+      }
       const signal = discovery?.signal
       if (signal?.aborted) return
       const d = decoder
@@ -1117,6 +1136,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       })
       opening = undefined
       if (!closed && signal?.aborted) return finishScan()
+      startingFallback = false
       if (!closed && !clock.ended && !scanned) post({ type: 'ready', decoder: s.planes ? 'wasm' : 'webcodecs' })
     }
     while (!closed && !hidden && !clock.ended && !interrupting) {

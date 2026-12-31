@@ -1161,8 +1161,10 @@ requesting a device or acting on an adapter failure. Either decoder
 uses the same discovery result. A short probe, diagnostics
 and later reported shots keep the original sequence.
 Eviction, hiding, playback end and disposal interrupt the wait for
-either adapter request. Drop a device that arrives after the probe
-expires before registering its error handlers or using it for a scan.
+either adapter request. A portable decoder selected during this check
+survives a restart. Each new lookup still needs a closed group and
+its own cancellation signal. Drop a device that arrives after the
+probe expires before registering session error handlers or scanning.
 
 On a visible pause at the start, the first closed AVC group through
 1080p can supply complete six-picture batches before its ordinary

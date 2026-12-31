@@ -1486,6 +1486,54 @@ it.for(['hide', 'end', 'close', 'evict'])('releases the verified probe when a pe
   handle({ type: 'give-end', from: 0, to: 0 })
 })
 
+it.for(['evict', 'hide', 'reject'])('keeps fallback but binds each new adapter lookup to a closed group (%s)', async phase => {
+  mock.gop = 96
+  mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 100))
+  const { requestAdapter, requestDevice, adapter } = await startupGpu()
+  const first = Promise.withResolvers<typeof adapter>()
+  const later = Promise.withResolvers<typeof adapter>()
+  requestAdapter.mockReturnValueOnce(first.promise).mockReturnValueOnce(later.promise)
+  mock.native.mockImplementationOnce(async (_feed, _first, _signal, options) => {
+    options.configured()
+    return false
+  })
+  const { handle, sent } = setup(-10, '/decoder.wasm')
+  handle(fragment(0, 97))
+  await nextTurn()
+  expect(mock.portable).toHaveBeenCalledOnce()
+  expect(requestAdapter).toHaveBeenCalledOnce()
+  expect(requestDevice).not.toHaveBeenCalled()
+  if (phase === 'evict') {
+    handle(fragment(97, 4))
+    await nextTurn()
+    expect(requestAdapter).toHaveBeenCalledOnce()
+    expect(sent.some(m => m.type === 'ready')).toBe(false)
+    handle(fragment(101, 92))
+  } else {
+    handle({ ...clock(2, 0, false), background: true })
+    await nextTurn()
+    handle(clock(3, 0, false))
+  }
+  await nextTurn()
+  expect(requestAdapter).toHaveBeenCalledTimes(2)
+  handle({ ...clock(4, 0, false), background: true })
+  first.resolve(adapter)
+  if (phase === 'reject') later.reject(new Error('Retired adapter'))
+  else later.resolve(adapter)
+  await nextTurn()
+  expect(requestDevice).not.toHaveBeenCalled()
+  expect(sent.some(m => m.type === 'ready' || m.type === 'original')).toBe(false)
+  handle(clock(5, 0, false))
+  await nextTurn()
+  expect(mock.native).toHaveBeenCalledOnce()
+  expect(mock.portable).toHaveBeenCalledOnce()
+  expect(requestAdapter).toHaveBeenCalledTimes(3)
+  expect(requestDevice).toHaveBeenCalledOnce()
+  expect(sent.filter(m => m.type === 'ready')).toEqual([{ type: 'ready', decoder: 'wasm' }])
+  expect(mock.scan.mock.calls[0]?.[0]).toBe(phase === 'evict' ? 96 : 0)
+  handle({ type: 'give-end', from: 0, to: 0 })
+})
+
 it.for(['retry', 'device', 'lost'])('drops a late graphics response while hidden after verification (%s)', async phase => {
   const { requestAdapter, requestDevice, adapter, device, destroy } = await startupGpu()
   const pending = Promise.withResolvers<unknown>()

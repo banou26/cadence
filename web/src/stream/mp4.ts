@@ -246,18 +246,23 @@ export const videoSamples = (track: VideoTrack, data: ArrayBuffer, pts: number, 
         if (count + result.length > 4096) fail('Too many frames in a single append.')
         if (mask & 1) offset = base + (take() | 0)
         const first = mask & 4 ? take() : defaults
+        if (!count) continue
+        // Positive sample sizes advance contiguously. Reaching another payload would cross its header.
+        const payload = payloads.find((b) => offset >= b.body && offset < b.end)
         for (let i = 0; i < count; i++) {
           const step = mask & 0x100 ? take() : duration
           const bytes = mask & 0x200 ? take() : size
           const f = mask & 0x400 ? take() : i === 0 ? first : defaults
           const shift = mask & 0x800 ? take() : 0
           const stamp = dts + (signed ? shift | 0 : shift)
-          if (!step || !bytes || bytes > remaining || !Number.isSafeInteger(stamp) || !payloads.some((b) => offset >= b.body && offset + bytes <= b.end)) {
+          if (!step || !bytes || bytes > remaining || !Number.isSafeInteger(stamp) || !payload || offset + bytes > payload.end) {
             fail('Incomplete video sample.')
           }
           const sample = new Uint8Array(data, offset, bytes)
           const point = f & 0x10000 ? undefined : access(sample, track.lengthSize, hevc)
-          result.push({ time: pts + stamp / track.timescale, key: !!point, ...(point === 'open' && { open: true }), data: sample })
+          const packet: Sample = { time: pts + stamp / track.timescale, key: !!point, data: sample }
+          if (point === 'open') packet.open = true
+          result.push(packet)
           offset += bytes
           remaining -= bytes
           dts += step

@@ -167,6 +167,25 @@ describe('the fragments passed to MediaSource', () => {
     expect(stores.map((b) => b.byteLength)).toEqual([18, 12])
   })
 
+  it('confines each run to one payload and allows new offsets in either direction', () => {
+    const track = videoTrack(init())
+    const a = box('mdat', sample(1, 1), sample(1, 2))
+    const b = join(u32(1), ascii('mdat'), u32(0, 28), sample(1, 3), sample(1, 4))
+    const moof = (at: number, count: number, shift: number) => box('moof', box('traf',
+      box('tfhd', u32(0x20000, 3)), box('tfdt', u32(0, 0)),
+      box('trun', u32(1, 2, at + a.length + 16)),
+      box('trun', u32(1, 0, -1)),
+      box('trun', u32(1, count, at + 8 + shift))))
+    const at = moof(0, 0, 0).length
+    const input = (count: number, shift: number) => join(moof(at, count, shift), a, b).buffer
+    expect(videoSamples(track, input(2, 0), 0).map((s) => s.data.at(-1))).toEqual([3, 4, 1, 2])
+    for (const data of [input(3, 0), input(2, 1), input(1, -1)]) {
+      const copy = vi.spyOn(data, 'slice')
+      expect(() => videoSamples(track, data, 0)).toThrow(/Incomplete video sample/)
+      expect(copy).not.toHaveBeenCalled()
+    }
+  })
+
   it('copies no payload before validating the last movie fragment of an append', () => {
     const bad = join(fragment(), fragment(-1)).buffer
     const copy = vi.spyOn(bad, 'slice')

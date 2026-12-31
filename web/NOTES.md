@@ -17624,3 +17624,22 @@ realtime. An alternative also comparing transformed columns saved
 only 1.33% in that pass. A separate stationary lighting experiment
 using shared memory for a second tile reduced logical reads but took
 21.68% more GPU time for that pass. Leave both alternatives out.
+
+## Locating the payload of a track run, 31 December 2026
+
+Against 39d0a788, find the containing media data box once for each
+nonempty track run. A sample advances by its positive byte length
+and cannot cross a box header. Set the open key flag only when
+present. On a Ryzen AI 9 HX 370 with Node 26, twelve recorded 1080p
+AVC fragments with their payload copies replaced by the same cached
+ranges took 26.44 and 14.67 microseconds per fragment at the median.
+The median reduction across 24 paired rounds was 45.10%. A second
+unchanged copy saved 1.21%. Most of the gain came from constructing
+the packets directly. With real payload copying the measurements of
+the earlier variants varied more than the saving. No speed estimate
+for an entire append or for playback follows from these measurements.
+
+A further 23200 synthetic AVC and HEVC appends varied box widths, run
+offsets, empty runs, sync samples and the first byte beyond a payload.
+All 4256 accepted results and every error matched. Removing the end
+check changed 6912 cases. Refusing an exact end changed 2112.

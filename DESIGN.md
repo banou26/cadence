@@ -1096,7 +1096,10 @@ enters the active window. Compare whole four-byte words within each packet's
 own view, then its remaining bytes. Neither packet needs an aligned start.
 A failed check leaves the existing run untouched.
 
-Validate an append before copying its compressed video. Pack contiguous
+Validate an append before copying its compressed video. Locate the
+media payload at the first sample of each nonempty track run. Check
+every sample against its end. Only the next run can change the offset
+independently of the preceding sample size. Pack contiguous
 samples together only within one group and one append. Keep potentially
 discarded leading pictures separate until the first group is established.
 Transfer each buffer once. A page that does not announce support for

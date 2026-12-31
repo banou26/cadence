@@ -583,7 +583,7 @@ describe('a zoom whose track runs out before the painting stops', () => {
 describe('an isolated hold on an enlarged picture', () => {
   const grid = { width: 176, height: 144 }
   const trial = async (input: typeof grid | undefined, { fromMotion = -3.1, fromStill = -3.1, vote = [0.79, 0.98, 0.11, 0.04],
-    holds = [4], step = -6.6, dy = 0, matches = 10, realign = true, accept = true } = {}) => {
+    holds = [4], step = -6.6, dy = 0, scale = 1, matches = 10, realign = true, accept = true } = {}) => {
     const qs = Array.from({ length: 10 }, (_, q) => q)
     const chain = {
       states: new Map(qs.map((q) => [q, holds.includes(q) ? 'hold' as const : 'move' as const])),
@@ -598,7 +598,7 @@ describe('an isolated hold on an enlarged picture', () => {
         if (jobs.length === 2 && jobs.every(({ q, span }) => q === 4 && span === 1)) {
           probes++
           expect(jobs.map(({ region }) => region)).toEqual([14, 14])
-          return jobs.map(({ init }) => T(init[2] ? fromMotion : fromStill, dy))
+          return jobs.map(({ init }) => S(scale, 0, init[2] ? fromMotion : fromStill, dy))
         }
         return jobs.map(({ q, span, init }) => span === 1 && (q >= matches || q === 4 && !realign) ? T(0) : init)
       },
@@ -615,6 +615,16 @@ describe('an isolated hold on an enlarged picture', () => {
     expect(probes).toBe(1)
     expect(solved.aligned.has(4)).toBe(true)
     expect(solved.matrices[5]![2]! - solved.matrices[4]![2]!).toBeCloseTo(-3.1, 6)
+  })
+  it('keeps a nontranslation found during a hold recheck in the full matrix path', async () => {
+    const scale = 1.00001
+    const { probes, solved } = await trial(grid, { scale })
+    expect(probes).toBe(1)
+    expect(solved.model).toBe('translation')
+    expect(solved.motions[4]![0]).toBe(scale)
+    expect(solved.aligned.has(4)).toBe(true)
+    const path = solved.motions.slice(0, 5).reduce((prior, step) => mul(step, prior), T(0))
+    expect(solved.guess[solved.run[5]!]).toEqual(track.trackPoints(inverse(path), CORNERS))
   })
   it.for([
     { fromMotion: 0, fromStill: 0 }, { fromStill: 0 }, { fromMotion: 3, fromStill: 3 },

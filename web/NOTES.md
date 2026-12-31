@@ -17632,9 +17632,9 @@ nonempty track run. A sample advances by its positive byte length
 and cannot cross a box header. Set the open key flag only when
 present. On a Ryzen AI 9 HX 370 with Node 26, twelve recorded 1080p
 AVC fragments with their payload copies replaced by the same cached
-ranges took 26.44 and 14.67 microseconds per fragment at the median.
-The median reduction across 24 paired rounds was 45.10%. A second
-unchanged copy saved 1.21%. Most of the gain came from constructing
+ranges took 29.32 and 14.27 microseconds per fragment at the median.
+The median reduction across 24 paired rounds was 50.28%. A second
+unchanged copy saved 0.65%. Most of the gain came from constructing
 the packets directly. With real payload copying the measurements of
 the earlier variants varied more than the saving. No speed estimate
 for an entire append or for playback follows from these measurements.

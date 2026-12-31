@@ -186,6 +186,16 @@ describe('the fragments passed to MediaSource', () => {
     }
   })
 
+  it('inherits a signed offset to an earlier payload through an empty run', () => {
+    const payload = box('mdat', sample(1, 11), sample(1, 12))
+    const moof = (offset: number) => box('moof', box('traf',
+      box('tfhd', u32(0x20000, 3)), box('tfdt', u32(0, 0)),
+      box('trun', u32(1, 0, offset)), box('trun', u32(0, 2))))
+    const read = (offset: number) => videoSamples(videoTrack(init()), join(payload, moof(offset)).buffer, 0)
+    expect(read(-12).map((s) => s.data.at(-1))).toEqual([11, 12])
+    for (const offset of [-13, -11]) expect(() => read(offset)).toThrow(/Incomplete video sample/)
+  })
+
   it('copies no payload before validating the last movie fragment of an append', () => {
     const bad = join(fragment(), fragment(-1)).buffer
     const copy = vi.spyOn(bad, 'slice')

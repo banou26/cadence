@@ -260,9 +260,8 @@ export const videoSamples = (track: VideoTrack, data: ArrayBuffer, pts: number, 
           }
           const sample = new Uint8Array(data, offset, bytes)
           const point = f & 0x10000 ? undefined : access(sample, track.lengthSize, hevc)
-          const packet: Sample = { time: pts + stamp / track.timescale, key: !!point, data: sample }
-          if (point === 'open') packet.open = true
-          result.push(packet)
+          const time = pts + stamp / track.timescale
+          result.push(point === 'open' ? { time, key: true, open: true, data: sample } : { time, key: !!point, data: sample })
           offset += bytes
           remaining -= bytes
           dts += step

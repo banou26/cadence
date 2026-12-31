@@ -415,6 +415,8 @@ export type Judged<R> = { q: number, region: R, init: Matrix, expected: number[]
 /** What the card measures for the tracks on every frame of the shot. Each region is a card buffer or the
  * reference's own in a replay. */
 export type TrackOps<R> = {
+  /** Validate the omitted redraw inputs for a verdict alone. The numerical share is absent for a partial sample. */
+  canSkipRedraw?: (jobs: StrictJob<R>[]) => boolean
   /** Measure a whole step in one read where the card is quick. The questions that follow are asked as without it, and each
    * finds its answer there if what was measured is exactly what it asks for. */
   judge?: (step: Judged<R>) => Promise<void>
@@ -754,15 +756,22 @@ const sampledOf = <R>(matrices: Matrix[], states: Map<number, State>, regions: M
   return qs.filter((_, i) => i % k === 0).map((q) => ({ q, m: mul(matrices[q + 1]!, inverse(matrices[q]!)), region: regions.get(q)! }))
 }
 
+const redrawShares = async <R>(ops: TrackOps<R>, jobs: StrictJob<R>[], required = jobs.length) => {
+  if (ops.strict) {
+    const values = await ops.strict(jobs, required, 'share')
+    if (values.length < required || values.length > jobs.length) throw new Error('Unexpected redraw sample count.')
+    return values
+  }
+  const shares: number[] = []
+  for (const { q, m, region } of jobs) shares.push(await ops.redrawnShare(q, m, region))
+  return shares
+}
+
 /** tracks._redrawn: the median over sampled moves of the share of the region's textured points that pass the interval
  * test and lie off what the next frame shows. */
 export const redrawnOf = async <R>(ops: TrackOps<R>, matrices: Matrix[], states: Map<number, State>, regions: Map<number, R>, most = 16) => {
   const jobs = sampledOf(matrices, states, regions, most)
-  if (!jobs.length) return 0
-  if (ops.strict) return median(await ops.strict(jobs, jobs.length, 'share'))
-  const shares: number[] = []
-  for (const { q, m, region } of jobs) shares.push(await ops.redrawnShare(q, m, region))
-  return median(shares)
+  return jobs.length ? median(await redrawShares(ops, jobs)) : 0
 }
 
 /** tracks._zoomed: the median over up to 8 measured moves of how far from 1 a similarity refined on the region from
@@ -786,7 +795,24 @@ const checkedTrack = async <R>(ops: TrackOps<R>, chain: Chain<R>, solved: Solved
   const track: Track = { model: solved.model as Track['model'], support, size: [H, W], frames: n, matrices: Float64Array.from(solved.matrices.flat()) }
   const tests: Kept<R>['tests'] = { misses: misses(track) }
   let ok = tests.misses <= TRACKS.MISSES
-  if (ok) { tests.redrawn = await redrawnOf(ops, solved.matrices, solved.states, solved.regions); ok = tests.redrawn <= TRACKS.REDRAWN }
+  if (ok) {
+    const jobs = sampledOf(solved.matrices, solved.states, solved.regions, 16)
+    const majority = (jobs.length >> 1) + 1
+    const required = ops.canSkipRedraw ? majority : jobs.length
+    const shares = jobs.length ? await redrawShares(ops, jobs, required) : []
+    if (shares.length < jobs.length) {
+      // A strict majority fixes both middle values of an even sample on one side of the limit.
+      const rest = jobs.slice(shares.length)
+      const yes = shares.filter((v) => v <= TRACKS.REDRAWN).length
+      const settled = yes >= majority || shares.length - yes >= majority
+      if (settled && shares.every(Number.isFinite) && ops.canSkipRedraw?.(rest)) ok = yes >= majority
+      else shares.push(...await redrawShares(ops, rest))
+    }
+    if (shares.length === jobs.length) {
+      tests.redrawn = shares.length ? median(shares) : 0
+      ok = tests.redrawn <= TRACKS.REDRAWN
+    }
+  }
   if (ok && solved.model === 'translation') { tests.zoomed = await zoomedOf(ops, solved.matrices, solved.states, solved.regions); ok = tests.zoomed <= TRACKS.ZOOMED }
   return { kept: ok ? { chain, matrices: solved.matrices, track, solved, tests } as Kept<R> : null, solved, tests }
 }
@@ -1067,6 +1093,7 @@ export const estimateOf = async <R>(
     most?: number,
   } = {},
 ) => {
+  if (log && ops.canSkipRedraw) ops = { ...ops, canSkipRedraw: undefined }
   const same = (a: Kept<R>, b: Kept<R>) => alike(a.matrices, b.matrices) && (!mayJoin || mayJoin(a.track, b.track))
   const kept: Kept<R>[] = []
   const over = () => kept.length > most && kept.filter((b, j) => !kept.slice(0, j).some((a) => same(a, b))).length > most

@@ -17714,3 +17714,27 @@ same instrumented control. Keep the original code in each case.
   pairs, with 5336 matching outputs. In a separate eight pairs also
   removing redundant workgroup clears, the whole quality stage saved
   0.18%, with the two orders disagreeing.
+
+## A strict majority for the redraw decision, 31 December 2026
+
+When a live estimate asks only whether the median redraw share
+passes, stop at a batch boundary once a majority of the whole sample
+lies on one side of the threshold. For a tie, measure the rest and
+average the middle readings as usual. A separate request for a
+numerical value always uses the full sample.
+
+With the operand order of 48 recorded shots in 39d0a788, the warm
+recorder needed 212 redraw readbacks instead of 260, 1694 pairs
+instead of 1846. Without GPU timestamps it needed 1229 individual
+readbacks instead of 1846. All 16724 diagnostic readings agreed.
+On four 1080p clips in Chrome 158 on a shared Radeon 890M, eight
+alternating pairs matched all 2776 checked outputs. The strict
+measurement fell from 289.7 to 245.1 ms in total and was faster in
+all eight. Whole-worker time fell from 64.22 to 62.91 seconds, but
+the difference changed sign with order.
+
+Keep every zoom fit. The ordered redraw fractions are bounded by
+construction. A finite translation alone cannot establish that the
+zoom fit has a finite determinant. A product split can overflow on
+a very large finite input. The median of a list containing a NaN
+can depend on the sorting implementation.

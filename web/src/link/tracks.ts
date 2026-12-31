@@ -26,6 +26,7 @@ const SEARCH_AIM = 40
 const PW = 960, PH = 540
 const WORDS_PER_ROW = PW / 32, MASK_WORDS = PH * WORDS_PER_ROW
 const translation = (dx: number, dy: number): Matrix => [1, 0, dx, 0, 1, dy, 0, 0, 1]
+const strictSteps = (m: Matrix) => [mul(translation(-0.25, -0.25), m), m, mul(translation(0.25, 0.25), m)]
 /** Holds the place of a matrix the card writes. Not one that `project` would take the short way for. */
 const LATER: Matrix = [1, 1, 0, 0, 1, 0, 0, 0, 1]
 /** The same numbers to the bit, the sign of a zero included. */
@@ -85,7 +86,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       stats.strict += group.length
       if (kind === 'held') stats.holds += group.length
       const reads = group.map(({ q, region, m }, i): [GPUBuffer, number, number] => {
-        const steps = [mul(translation(-0.25, -0.25), m), m, mul(translation(0.25, 0.25), m)]
+        const steps = strictSteps(m)
         const inputs = project(steps, { keep: 0.1, hold: Number(held) }, frames[q], frames[q + 1])
         const buffer = parts[i] ??= storage(device, 8100 * 2 * 4)
         inputs[4] = card.bufferOf(region)
@@ -361,7 +362,10 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
     for (const b of [...parts, mask]) b.destroy()
     al.destroy()
   }
-  return { ops: timedOps, stats, align: al, destroy }
+  const canSkipRedraw = (jobs: StrictJob<number>[]) => jobs.every(({ q, m, region }) =>
+    frames[q] && frames[q + 1] && card.bufferOf(region) &&
+    m.length === 9 && strictSteps(m).every((step) => step.length === 9 && step.every((v) => Number.isFinite(f32(v)))))
+  return { ops: timedOps, canSkipRedraw, stats, align: al, destroy }
 }
 
 /** Rows in the next search band. Start with about 4096 shifts, then reserve the measured setup

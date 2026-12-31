@@ -2745,6 +2745,13 @@ no search. If the best quarter shift reaches the boundary on either
 axis, the estimator cannot use it. Omit the split and both alignments
 in this case unless the caller needs raw search measurements.
 
+In live track decisions, the redraw test may stop between batches
+when a strict majority of the complete sample already passes or
+already fails. Equality passes. Validate every omitted input. For
+an unresolved test, keep both middle values for an even sample.
+Only a complete sample supplies a numerical median. Diagnostics and
+explicit measurement requests always take the full sample.
+
 To check the nine quarter-pixel offsets of a track, project the three diagonal offsets.
 Translation after projection changes each coordinate independently, even in perspective.
 Every combination of the resulting columns and rows is inside exactly when the three

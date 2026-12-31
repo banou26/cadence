@@ -129,6 +129,75 @@ describe('the strict readings of holds and redraws', () => {
   })
 })
 
+describe('live checks of a track', () => {
+  const trial = async (shares: number[], scales: number[], options: { more?: number, validate?: boolean, report?: boolean } = {}) => {
+    const qs = shares.map((_, q) => q)
+    const pairs = qs.map(() => ({ matrices: [T(0), T(2)], models: ['identity', 'translation'], supports: [0, 0.1] }))
+    const chain = { states: new Map(qs.map((q) => [q, 'move' as const])), picks: new Map(qs.map((q) => [q, 1])), regions: new Map(qs.map((q) => [q, q + 1])) }
+    const seen: number[][] = [], zoom: number[][] = [], skipped: number[][] = []
+    const ops: TrackOps<number> = {
+      ...unused,
+      canSkipRedraw: (jobs) => {
+        skipped.push(jobs.map((j) => j.q))
+        return options.validate !== false
+      },
+      measure: async (jobs) => jobs.map((j) => j.init),
+      strict: async (jobs, required) => {
+        const take = jobs.slice(0, required + (options.more ?? 0))
+        seen.push(take.map((j) => j.q))
+        return take.map((j) => shares[j.q]!)
+      },
+      refined: async (jobs) => {
+        zoom.push(jobs.map((j) => j.q))
+        return jobs.map((j) => S(scales[j.q]!, 0, 2, 0))
+      },
+    }
+    const log = options.report ? { kept: [], alike: [] } : undefined
+    const { kept } = await estimateOf(ops, pairs, [chain], [{ support: 0.1, rigid: true }], 1, qs.length + 1, { log })
+    return { tests: kept[0]?.tests, seen, zoom, skipped }
+  }
+
+  it('stops after a strict majority and leaves partial medians unreported', async () => {
+    const shares = [0.24, 0, 0.24, 0.2, 0.1, 1, 1, 1, 1]
+    const scales = [1, 1, 1, 1, 1, 1.1, 1.1, 1.1, 1.1]
+    const got = await trial(shares, scales)
+    expect(got).toEqual({ tests: { misses: expect.any(Number), zoomed: 0 }, seen: [[0, 1, 2, 3, 4]], zoom: [[0, 1, 2, 3, 4, 5, 6, 7, 8]], skipped: [[5, 6, 7, 8]] })
+    const full = await trial(shares, scales, { report: true })
+    expect(full.tests).toMatchObject({ redrawn: 0.24, zoomed: 0 })
+    expect(full.skipped).toEqual([])
+    const invalid = await trial(shares, scales, { validate: false })
+    expect(invalid.tests).toEqual(full.tests)
+    expect(invalid.seen).toEqual([[0, 1, 2, 3, 4], [5, 6, 7, 8]])
+  })
+
+  it.for([0.25, 0.27])('uses both middle values on a split vote with an upper middle of %f', async (high) => {
+    const shares = [0, 0, 0.23, 0, high, 1, 1, 1]
+    const scales = [1, 1, 1, 1, 1.01, 1.1, 1.1, 1.1]
+    const got = await trial(shares, scales, { more: 1 })
+    expect(got.seen).toEqual([[0, 1, 2, 3, 4, 5], [6, 7]])
+    expect(got.tests).toEqual((await trial(shares, scales, { report: true })).tests)
+    if (high === 0.25) {
+      expect(got.tests?.redrawn).toBe(0.24)
+      expect(got.zoom).toEqual([[0, 1, 2, 3, 4, 5, 6, 7]])
+    } else {
+      expect(got.tests).toBeUndefined()
+      expect(got.zoom).toEqual([])
+    }
+  })
+
+  it('counts extra returned shares and rejects a strict majority of misses', async () => {
+    const got = await trial([1, 1, 0, 1, 1, 1, 0, 0], [], { more: 1 })
+    expect(got.seen).toEqual([[0, 1, 2, 3, 4, 5]])
+    expect(got.skipped).toEqual([[6, 7]])
+    expect(got.zoom).toEqual([])
+    expect(got.tests).toBeUndefined()
+  })
+
+  it('refuses an incomplete read even when all returned shares agree', async () => {
+    await expect(trial(Array(9).fill(0), Array(9).fill(1), { more: -1 })).rejects.toThrow('Unexpected redraw sample count')
+  })
+})
+
 describe('a shot of many motions', () => {
   const qs = Array.from({ length: 10 }, (_, q) => q)
   // chain i moves by speeds[i] a frame, its content shown over the pairs from spans[i][0] to before spans[i][1] (all of

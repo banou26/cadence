@@ -40,6 +40,22 @@ const quick = async (known = { votes: 3, quarters: 3, price: 0.1 }, rate = () =>
   return { r, card, tr, region, other, frames, submits, end }
 }
 
+it('requires valid pictures, regions and converted matrices for every omitted check', async () => {
+  const { tr, region, end, submits } = await quick()
+  const job = { q: 1, region, m: translation(1, 2) }
+  const before = submits()
+  expect(tr.canSkipRedraw([job])).toBe(true)
+  for (const bad of [{ q: 23 }, { region: -1 }, { m: translation(NaN, 0) }, { m: translation(0, Infinity) }]) {
+    expect(tr.canSkipRedraw([job, { ...job, ...bad }])).toBe(false)
+  }
+  // Every input word fits, but a positive quarter pixel can overflow.
+  const m = [3e38, 0, 0, 0, 1, 0, 3e38, 0, 1]
+  expect(matrixWords(m).every(Number.isFinite)).toBe(true)
+  expect(tr.canSkipRedraw([{ ...job, m }])).toBe(false)
+  expect(submits()).toBe(before)
+  end()
+})
+
 describe('a step measured in one read', () => {
   const init = translation(6.5, -2), expected = shift(init), half = translation(3.3125, -1.125), measured = translation(6.75, -2.25)
   const start = finer(half, 2)

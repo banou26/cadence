@@ -228,7 +228,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let decoderUrl: string | undefined
   let preferredDecoder: Promise<Portable> | undefined
   let decoder: Portable | undefined
-  let startingFallback = false
+  let startingPortable = false
   const readers = (d: Portable) => packetReaders(d.module, d.description, d.hevc, d.depth)
   let offset = 0, next = 0, closed = false, scanned = false
   let clock: Clock = { type: 'clock', epoch: 0, time: 0, playing: false, rate: 1, mode: 'auto', revision: 0 }
@@ -1016,20 +1016,22 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (portable) {
         const d = portable
         decoder = d
-        startingFallback = !!discovery
+        startingPortable = true
         s.planes = readers(d)
         if (large && spawn) displayDecoder = () => spawn(d)
       }
     }
     if (!analyst) {
-      // The fallback decoder survives an interrupted start. Its adapter
-      // still belongs to a particular closed group and visibility interval.
-      if (startingFallback && !discovery) {
+      // A download can outlive its input group. Keep the decoder choice
+      // but bind every first adapter attempt to a current closed group.
+      if (startingPortable && !discovery) {
         const group = firstGroup(s)
         if (!group) return
-        const controller = new AbortController()
-        opening = { group, controller, prefix: false }
-        discovery = discover(controller.signal)
+        if (!tapOn() && navigator.gpu) {
+          const controller = new AbortController()
+          opening = { group, controller, prefix: false }
+          discovery = discover(controller.signal)
+        }
       }
       const signal = discovery?.signal
       if (signal?.aborted) return
@@ -1136,7 +1138,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       })
       opening = undefined
       if (!closed && signal?.aborted) return finishScan()
-      startingFallback = false
+      startingPortable = false
       if (!closed && !clock.ended && !scanned) post({ type: 'ready', decoder: s.planes ? 'wasm' : 'webcodecs' })
     }
     while (!closed && !hidden && !clock.ended && !interrupting) {

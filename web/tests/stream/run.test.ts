@@ -1534,6 +1534,43 @@ it.for(['evict', 'hide', 'reject'])('keeps fallback but binds each new adapter l
   handle({ type: 'give-end', from: 0, to: 0 })
 })
 
+it.for(['unsupported', 'hevc', 'large'])('waits for another closed group after eviction during portable setup (%s)', async mode => {
+  mock.gop = 96
+  mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 100))
+  if (mode === 'large') mock.size = { codedWidth: 3840, codedHeight: 2160 }
+  if (mode === 'hevc') mock.codec = 'hev1.1.6.L120.90'
+  mock.native.mockResolvedValue(false)
+  const loading = Promise.withResolvers<object>()
+  mock.portable.mockReturnValueOnce(loading.promise)
+  const { requestAdapter, requestDevice, adapter } = await startupGpu()
+  const pending = Promise.withResolvers<typeof adapter>()
+  requestAdapter.mockReturnValueOnce(pending.promise)
+  const { handle, sent } = setup(-10, '/decoder.wasm')
+  handle(fragment(0, 97))
+  await nextTurn()
+  expect(mock.portable).toHaveBeenCalledOnce()
+  handle(fragment(97, 4))
+  loading.resolve({})
+  await nextTurn()
+  expect(requestAdapter).not.toHaveBeenCalled()
+  expect(sent.some(m => m.type === 'ready')).toBe(false)
+  handle(fragment(101, 92))
+  await nextTurn()
+  expect(requestAdapter).toHaveBeenCalledOnce()
+  handle({ ...clock(2, 0, false), background: true })
+  pending.resolve(adapter)
+  await nextTurn()
+  expect(requestDevice).not.toHaveBeenCalled()
+  handle(clock(3, 0, false))
+  await nextTurn()
+  expect(mock.portable).toHaveBeenCalledOnce()
+  expect(mock.native).toHaveBeenCalledTimes(Number(mode === 'unsupported'))
+  expect(requestDevice).toHaveBeenCalledOnce()
+  expect(sent.filter(m => m.type === 'ready')).toEqual([{ type: 'ready', decoder: 'wasm' }])
+  expect(mock.scan.mock.calls[0]?.[0]).toBe(96)
+  handle({ type: 'give-end', from: 0, to: 0 })
+})
+
 it.for(['retry', 'device', 'lost'])('drops a late graphics response while hidden after verification (%s)', async phase => {
   const { requestAdapter, requestDevice, adapter, device, destroy } = await startupGpu()
   const pending = Promise.withResolvers<unknown>()

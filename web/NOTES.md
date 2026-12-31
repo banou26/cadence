@@ -17786,3 +17786,90 @@ difference. Two repeats of the initial six controls measured 0.81%
 and 0.64% faster. Only four HEVC function bodies changed. The full
 4919 pictures across both codecs, 1779 pictures after randomized
 seeks and 480 interrupted or damaged inputs matched their controls.
+
+## Alpha.33 against alpha.32, 31 December 2026
+
+On M6 Chromium 159, alternate which release runs first. Reverse both
+the 315 buffered clips and the worker order on a second pass. Measure
+from starting a fresh worker on a paused clock through the settled
+display plan. Each release processed 5902.23225 seconds of video. The
+time fell from 1792.6643 to 1776.0254 seconds, 3.2924x to 3.3233x
+realtime. Throughput rose 0.94%, with a 95% interval of +0.21% to
++1.50% resampling the seven shows. This includes 50 WebCodecs AVC
+clips and 265 portable HEVC clips. Each pass agreed on 1714 initial
+decisions, 107 plans, 26628 output slots and 971 holds.
+
+Within two seconds, the initial decision was ready in 472 of 630
+trials on alpha.32 and 475 on alpha.33. Of 102 trials initially
+approved for smoothing, the counts were only 25 and 26. With alpha.33
+all ten under two seconds of opening length made that deadline,
+16 of 24 lasting two to under four seconds and none of 68 lasting at
+least four seconds. The timer measures a whole decision, including
+all picture checks. A recheck later approved one more opening on both
+versions. Keep these counts separate from network and playback timing.
+
+## Complete tracks and texture readings, 31 December 2026
+
+Compare 74607c9c, after alpha.33, with just the change in 317622ce.
+With consecutive moves spanning every pair, no extension or redraw can
+need the track's texture sample. The first alignment submission can
+run the queued carries before inspecting their regions. Keep the input
+checks and the complete sample for diagnostic runs. On 48 recorded
+scenes this removed 99 readings in 11 groups while preserving all
+16724 diagnostic values, solved matrices and selected tracks.
+
+With Chrome 158 and four 1080p clips exercising the shortcut, 24
+instrumented pairs on RTX 5090 took 1.167 and 0.457 seconds for
+batched votes. The total went from 61.367 to 60.315 seconds, 2.055x
+to 2.091x realtime. On a shared Radeon 890M, 16 pairs took 1.642 and
+1.021 seconds for votes, but total time went from 138.940 to 143.633
+seconds. The Radeon orders disagreed. All 7566 and 5044 output checks
+respectively agreed. The vote reduction does not establish an overall
+gain on both machines.
+
+On six Radeon clips the trial sharing timing reads after the first
+quarter of each alignment never qualified. Keep the original policy.
+For other texture readings, two trials wrote just two of seven sums.
+Against 298e197b on RTX 5090, 24 pairs each, texture timing improved
+6.35% and 1.16%, but both kept every readback. Overall throughput fell
+2.39% and 0.16% respectively. Neither trial is included.
+
+## Competing motion by frame pair, 31 December 2026
+
+Against 74607c9c, index the picks of 330 merged chains by pair.
+On 48 development scenes, 3148 entries replaced 50683 visits with
+8027. Constructing corner shifts only for holds or redraws and
+reusing each intervening polynomial took 738 fits instead of 1679.
+The diagnostic still requested all 4003 ownership readings.
+
+On the Ryzen AI 9 HX 370 in Node 26, across twelve blocks covering
+all six orders of three processes, ownership alone used 41.08% fewer
+instructions and 34.87% less thread CPU time at the paired median.
+The full host replay used 1.85% fewer instructions, but wall time
+rose 3.02%. This measures the host's part of motion analysis.
+The corresponding change in 298e197b leaves the device operations
+alone.
+
+## Selecting a lighting grid replacement, 31 December 2026
+
+The previous method sorted 2048 indices in 66 stages per channel.
+Count the eligible cells and select their lower median only when some
+cells need a replacement. Keep signed zeros in original cell order. The
+direct fixture exercises 27 channels including incomplete writes,
+mixed zeros and both sides of the 320-pixel cutoff. Only 13 need
+nonzero selections. Replacing the selected zero with positive zero
+changes the first affected word at index 3901 on the Radeon.
+
+Against 74607c9c in Chrome 158 on the Radeon 890M, the change in
+cf9dfda4 cut the measured grid pass from 412.81 ms to 78.77 ms over
+twelve paired trials of six 1080p clips. Every pair improved and all
+4028 output checks agreed. Total elapsed time fell 3.12% while the
+entire quality stage took 1.82% longer. The load varied far more than
+the grid's contribution to a complete decision.
+
+Two further trials removed clipping from the interior of the cubic
+sampler. Keeping the original arithmetic and changing just the address
+selection matched 8529920 checked words on 19 synthetic inputs. The
+two variants took 0.36% and 1.67% longer in the sums pass on Radeon.
+A separate interior branch with its own interpolation changed 2296
+words on the first pan alone. Keep the original sampler.

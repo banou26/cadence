@@ -374,7 +374,7 @@ fn lightDiff(@builtin(global_invocation_id) g: vec3u) {
 var<workgroup> sorted: array<f32, 2048>;
 var<workgroup> many: atomic<u32>;
 var<workgroup> signs: atomic<u32>;
-var<workgroup> totals: vec2u;
+var<workgroup> totals: vec3u;
 var<workgroup> bins: array<atomic<u32>, 256>;
 var<workgroup> blocks: array<atomic<u32>, 16>;
 var<workgroup> chosen: vec2u;
@@ -383,9 +383,9 @@ var<workgroup> chosen: vec2u;
 // low 16 bits of each key summed modulo 2^21.
 const SETTLED: u32 = 1600u;
 
-// Select only among values of the required sign. A cell whose nonzero
+// Select only within the required sign and magnitude range. A cell whose nonzero
 // magnitudes all start with 0x3 can leave four known bits out of its keys.
-fn cellRank(li: u32, rank: u32, data: array<f32, 7>, negative: bool, drop: u32) -> vec2u {
+fn cellRank(li: u32, rank: u32, data: array<f32, 7>, members: u32, negative: bool, drop: u32) -> vec2u {
   let flip = select(0u, 0xffffffffu, negative);
   var best = vec2u(0u, rank);
   for (var round = 0u; round < 4u; round++) {
@@ -400,7 +400,7 @@ fn cellRank(li: u32, rank: u32, data: array<f32, 7>, negative: bool, drop: u32) 
       let v = data[k];
       let key = (bitcast<u32>(v) << drop) ^ flip;
       let bin = (key ^ best.x) >> shift;
-      if (select(v > 0.0 && v != INF, v < 0.0, negative) && bin < 256u) {
+      if (((members >> k) & 1u) != 0u && bin < 256u) {
         let hit = 1u | ((key & 65535u) << 11u);
         if (first == 256u) { first = bin; }
         if (first == bin) { sum += hit; } else { atomicAdd(&bins[bin], hit); }
@@ -455,9 +455,11 @@ fn cellMedians(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
   let cx = cell % CW;
   let cy = cell / CW;
   if (li == 0u) { atomicStore(&many, 0u); atomicStore(&signs, 0u); }
+  if (li < 8u) { atomicStore(&blocks[li], 0u); }
   workgroupBarrier();
   var mine = 0u;
   var sides = 0u;
+  var members = 0u;
   var wide = false;
   var data: array<f32, 7>;
   for (var k = 0u; k < 7u; k++) {
@@ -469,9 +471,14 @@ fn cellMedians(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
       if (d.w > 0.5) {
         v = d[ch];
         mine++;
-        // Two 11-bit counts fit 1600 values each. A negative zero needs the original tie order.
-        sides += select(0u, 1u, v < 0.0) + select(0u, 2048u, v > 0.0);
         let raw = bitcast<u32>(v);
+        // A byte per sign and magnitude below or from 1/128. Keep the seven sample positions too.
+        if (v != 0.0) {
+          let atBit = select(0u, 16u, v > 0.0) + select(0u, 8u, (raw & 0x7fffffffu) >= 0x3c000000u);
+          let bit = 1u << atBit;
+          sides += bit;
+          members |= bit << k;
+        }
         wide = wide || (v != 0.0 && ((raw >> 28u) & 7u) != 3u);
         if (raw == 0x80000000u) { atomicOr(&signs, 0x80000000u); }
         if (!(abs(v) < INF)) { mine += 1601u; }
@@ -481,15 +488,25 @@ fn cellMedians(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
   }
   // Even two faults per sample cost at most 1600 * 3203, below bit 23.
   atomicAdd(&many, mine | select(0u, 1u << 23u, wide));
-  atomicAdd(&signs, sides);
+  // Each of the eight residues contains exactly 200 samples. Unpack before combining residues.
+  if (sides != 0u) { atomicAdd(&blocks[li & 7u], sides); }
   workgroupBarrier();
-  if (li == 0u) { totals = vec2u(atomicLoad(&many), atomicLoad(&signs)); }
+  if (li == 0u) {
+    var small = 0u;
+    var large = 0u;
+    for (var i = 0u; i < 8u; i++) {
+      let part = atomicLoad(&blocks[i]);
+      small += part & 0x00ff00ffu;
+      large += (part >> 8u) & 0x00ff00ffu;
+    }
+    totals = vec3u(atomicLoad(&many), (small + large) | atomicLoad(&signs), large);
+  }
   let stats = workgroupUniformLoad(&totals);
   let n = stats.x & 0x7fffffu;
   if (n > 1600u) { return; }
   let at = u.at + 2u * (ch * CH * CW + cell);
   let rank = (max(n, 1u) - 1u) / 2u;
-  let zero = (stats.y & 2047u) <= rank && (stats.y >> 11u) < n - rank;
+  let zero = (stats.y & 65535u) <= rank && (stats.y >> 16u) < n - rank;
   if (n <= 320u || zero) {
     if (li == 0u) {
       cells[at] = select(INF, 0.0, n > 0u);
@@ -498,10 +515,14 @@ fn cellMedians(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
     return;
   }
   if ((stats.y & 0x80000000u) == 0u) {
-    let negative = (stats.y & 2047u) > rank;
-    let lower = select(n - (stats.y >> 11u), 0u, negative);
+    let negative = (stats.y & 65535u) > rank;
+    // Large negatives come first, large positives last.
+    let cut = select(n - (stats.z >> 16u), stats.z & 65535u, negative);
+    let upper = rank >= cut;
+    let lower = select(select(n - (stats.y >> 16u), 0u, negative), cut, upper);
+    let atBit = select(16u, 0u, negative) + select(0u, 8u, negative != upper);
     let drop = select(4u, 0u, stats.x != n);
-    let best = cellRank(li, rank - lower, data, negative, drop);
+    let best = cellRank(li, rank - lower, data, members >> atBit, negative, drop);
     if (li == 0u && best.y < n) {
       let prefix = select(0u, select(0x30000000u, 0xb0000000u, negative), drop != 0u);
       let bits = (best.x ^ select(0u, 0xffffffffu, negative)) >> drop;

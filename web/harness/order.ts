@@ -594,6 +594,13 @@ export const cellMedians = async (power: Power) => {
       if (cell === 33) data[offset] = k < 800 ? 2 ** -32 : 2 ** -28
       if (cell === 45) data[offset] = k < 800 ? -2 : -0.5
       data[offset + 1] = Math.sign(i - ((n - 1) >> 1) + (cell % 3) - 1)
+      // 799 or 800 values before the cut. Four lane residues each hold up to 200.
+      if (cell === 9 || cell === 11 || cell === 21 || cell === 23) {
+        const first = k % 8 < 4 && (cell % 12 === 9 || k !== 0)
+        const negative = cell >= 20
+        const magnitude = first !== negative ? 2 ** -7 - 2 ** -31 : 2 ** -7
+        data[offset + 1] = negative ? -magnitude : magnitude
+      }
       data[offset + 2] = cell < 24 ? (k % 3 ? -0 : 0) : Math.fround(0.125 + ((k * 31) % 71) * 2 ** -26)
       values.forEach((v, c) => { v[k] = data[offset + c]! })
     }
@@ -628,17 +635,19 @@ export const cellMedians = async (power: Power) => {
           for (let k = 0; k < 1600; k++) {
             const at = 4 * ((40 * y0 + Math.floor(k / 40)) * W + k % 40)
             const green = 0.125 + (k < 799 ? 0 : k === 799 ? 1 : 2) * 2 ** -14
-            data.set([0.125, green, -0.125, 7], at)
+            const cut = 1 / 128, below = cut - 2 ** -31
+            data.set([k < 799 ? below : cut, green, k < 800 ? -cut : -below, 7], at)
             // The next three groups read cell 3. Exactly 32 keys share
             // the median's first two bytes. Red settles at zero, green
             // at the largest suffix. Blue must visit the last byte.
             const low = k < 784, high = k >= 816
-            const value = (suffix: number) => low ? 0.0625 : high ? 2 : 0.125 + suffix * 2 ** -26
+            const value = (suffix: number) => low ? 1 / 256 : high ? 2 : 0.125 + suffix * 2 ** -26
             data.set([value(k < 800 ? 0 : 1), value(k < 799 ? 65534 : 65535), value(k - 784), 7], at + 3 * 40 * 4)
           }
           device.queue.writeBuffer(diff, 0, data)
           const code = source.replace('let shift = 24u - 8u * round;',
             'if (li == 0u) { atomicAdd(&visits, 1u); } let shift = 24u - 8u * round;')
+            .replace('let hit = 1u |', 'if (round == 0u) { atomicAdd(&visits, 256u); } let hit = 1u |')
             + '\n@group(0) @binding(19) var<storage, read_write> visits: atomic<u32>;'
           const counted = await pipeline(device, 'count median rounds', code, {}, 'cellMedians')
           const counter = storage(device, 4)
@@ -653,7 +662,10 @@ export const cellMedians = async (power: Power) => {
             p.dispatchWorkgroups(6, 1)
             p.end()
             device.queue.submit([e.finish()])
-            rounds = new Uint32Array(await read(device, counter, 4))[0]!
+            const visits = new Uint32Array(await read(device, counter, 4))[0]!
+            rounds = visits & 255
+            // The 1/128 cut belongs to the larger magnitude range on both sides of zero.
+            if ((visits >>> 8) !== 801 + 1600 + 800 + 3 * 816) errors.push(`first histogram: ${visits >>> 8} hits`)
             const result = new Float32Array(await read(device, cells, cells.size))
             for (const [c, suffix] of [0, 65535, 15].entries()) {
               const offset = base + 2 * (y0 * 48 + 3 + c * GRID / 3)

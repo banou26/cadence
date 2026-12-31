@@ -3063,8 +3063,14 @@ its contribution modulo 2^21. The sum of the last bytes always fits.
 For rank k starting at zero in a bin of n samples, a suffix sum below
 n minus k proves a zero. A total deficit from the maximum at most k
 proves the maximum. Otherwise continue selecting.
-If the median cannot be zero, its sign is known. Select among values
-of that sign only. When every nonzero magnitude has the same leading
+For each sign, count magnitudes below 1/128 and those at or above
+it. Each lane keeps seven membership bits per range. Split the
+counts across eight groups by lane index modulo eight. Each group
+covers 200 samples, so its four byte counts cannot carry into one
+another. Unpack before adding the groups. Large negatives precede
+small negatives, then zeros, small positives and large positives.
+Select only in the median's range and subtract the number of earlier
+values from the rank. When every nonzero magnitude has the same leading
 hexadecimal digit 3 in float32, omit four known bits at the front of
 each key and restore them after selection. Keep the full width for
 every other cell.

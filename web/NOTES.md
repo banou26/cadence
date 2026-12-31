@@ -17738,3 +17738,26 @@ construction. A finite translation alone cannot establish that the
 zoom fit has a finite determinant. A product split can overflow on
 a very large finite input. The median of a list containing a NaN
 can depend on the sorting implementation.
+
+## Splitting lighting values by magnitude, 31 December 2026
+
+Count each sign in two ranges divided at a magnitude of 1/128.
+An invocation marks membership for its own seven samples. The
+median's rank selects which range contributes to the first
+histogram, with the same ordered keys and lower median as before.
+The count and the signed-zero sorting path are unchanged.
+
+Relative to 39d0a788, replaying 2496 adjacent-picture channel cells
+gave 2100479 atomic additions instead of 2738624 including the
+initial counts, down 23.30%. There are eight extra loads per cell.
+Across six distributions all 14976 medians and all round counts
+agreed. The cutoff cases need 5649 first-round hits instead of 9600
+and 16 rounds in both. The Radeon 890M checked both power settings.
+Assigning the cutoff to the lower range gives 7248 hits.
+
+In Chrome 158 on that Radeon, 16 instrumented pairs from four
+1080p clips matched all 5524 output checks. The lighting medians
+took 2.214 seconds on the GPU against 2.319, 10 pairs faster. Total
+worker time was 117.90 against 118.36 seconds. Reversing worker
+order changed the sign of the gain. The evidence is stronger for a reduction
+in shared writes than for a change in the whole worker.

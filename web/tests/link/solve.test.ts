@@ -137,7 +137,7 @@ describe('live checks of a track', () => {
     const seen: number[][] = [], zoom: number[][] = [], skipped: number[][] = []
     const ops: TrackOps<number> = {
       ...unused,
-      canSkipRedraw: (jobs) => {
+      canSkipSample: (jobs) => {
         skipped.push(jobs.map((j) => j.q))
         return options.validate !== false
       },
@@ -736,6 +736,46 @@ describe('votes taken together', () => {
     const pairs = Array.from({ length: count }, () => ({ matrices: [T(0), T(2)], models: ['identity', 'translation'], supports: [0, 0.1] }))
     return { chain, pairs }
   }
+  it('sends complete motion regions straight to alignment only after validating every omitted input', async () => {
+    const { pairs, chain } = extension(16)
+    const alignments: number[][] = [], checked: VoteJob<number>[][] = [], votes: VoteJob<number>[] = []
+    const run = (valid: boolean | undefined) => solveOf({
+      ...unused,
+      carry: r => r + 16,
+      canSkipSample: valid === undefined ? undefined : jobs => {
+        checked.push(jobs.map(j => ({ ...j, base: null })))
+        return valid
+      },
+      vote: async (q, region, m, base) => { votes.push({ q, region, m, base }); return [0, 1, 0, 1] },
+      measure: async jobs => {
+        alignments.push(jobs.filter(j => j.span === 1).map(j => j.region))
+        return jobs.map(j => j.init)
+      },
+    }, pairs, chain, 2, 33, [])
+    const live = await run(true)
+    expect(votes).toEqual([])
+    const sample = [0, 4, 8, 12, 16, 20, 24, 28]
+    expect(checked.map(set => set.map(j => j.q))).toEqual([sample])
+    expect(await run(false)).toEqual(live)
+    expect(await run(undefined)).toEqual(live)
+    expect(votes.map(j => j.q)).toEqual([...sample, ...sample])
+    expect(checked.flat()).toEqual(votes)
+    const expected = Array.from({ length: 32 }, (_, k) => Math.floor(k / 2) + 16 * (k % 2))
+    expect(alignments).toEqual([expected, expected, expected])
+  })
+
+  it('keeps the initial texture sample for a carried track that can extend', async () => {
+    const { pairs, chain } = extension(18)
+    const queries: number[] = []
+    await motionsOf({
+      ...unused, canSkipSample: unexpected,
+      carry: r => r, vote: async q => { queries.push(q); return [0, 0, 0, 1] },
+      measure: async jobs => jobs.map(j => j.init), refined: async jobs => jobs.map(j => j.m),
+      heldOf: async q => q, times: r => r, search: async () => null,
+    }, pairs, chain, 2, 37, [])
+    expect(queries).toEqual([0, 4, 8, 12, 16, 20, 24, 28, 32])
+  })
+
   it('fits each interval once when spreading a track sampled eight frames apart', async () => {
     const qs = Array.from({ length: 12 }, (_, q) => q)
     const chain = { states: new Map(qs.map((q) => [q, 'move' as const])), picks: new Map(qs.map((q) => [q, 1])), regions: new Map(qs.map((q) => [q, q])) }

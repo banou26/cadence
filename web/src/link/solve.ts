@@ -415,8 +415,8 @@ export type Judged<R> = { q: number, region: R, init: Matrix, expected: number[]
 /** What the card measures for the tracks on every frame of the shot. Each region is a card buffer or the
  * reference's own in a replay. */
 export type TrackOps<R> = {
-  /** Validate the omitted redraw inputs for a verdict alone. The numerical share is absent for a partial sample. */
-  canSkipRedraw?: (jobs: StrictJob<R>[]) => boolean
+  /** Validate each omitted texture or redraw reading. Only a complete sample has a numerical median. */
+  canSkipSample?: (jobs: StrictJob<R>[]) => boolean
   /** Measure a whole step in one read where the card is quick. The questions that follow are asked as without it, and each
    * finds its answer there if what was measured is exactly what it asks for. */
   judge?: (step: Judged<R>) => Promise<void>
@@ -535,8 +535,11 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
   }
   const mk = [...moves.keys()]
   const sampled = mk.filter((_, i) => i % Math.max(1, Math.floor(mk.length / 8)) === 0)
-  // Flush queued carries with the first texture sample. Otherwise a complete track may use no samples at all.
-  let every = carried ? await seen(sampled) : undefined
+  // When the whole path consists of moves, there is no redraw or extension to judge.
+  // At least two adjacent alignments will consume the queued carries together.
+  const complete = carried && mk.length === n - 1 && mk.length >= 2 && regions.size === mk.length
+  const skip = complete && ops.canSkipSample?.(sampled.map(q => ({ q, region: regions.get(q)!, m: motionOf(moves.get(q)!) })))
+  let every = carried && !skip ? await seen(sampled) : undefined
   const wide = new Map<number, R>()
   const prediction = (q: number, near = moves) => {
     const expected = fit(near, q, undefined, 4).expected
@@ -798,14 +801,14 @@ const checkedTrack = async <R>(ops: TrackOps<R>, chain: Chain<R>, solved: Solved
   if (ok) {
     const jobs = sampledOf(solved.matrices, solved.states, solved.regions, 16)
     const majority = (jobs.length >> 1) + 1
-    const required = ops.canSkipRedraw ? majority : jobs.length
+    const required = ops.canSkipSample ? majority : jobs.length
     const shares = jobs.length ? await redrawShares(ops, jobs, required) : []
     if (shares.length < jobs.length) {
       // A strict majority fixes both middle values of an even sample on one side of the limit.
       const rest = jobs.slice(shares.length)
       const yes = shares.filter((v) => v <= TRACKS.REDRAWN).length
       const settled = yes >= majority || shares.length - yes >= majority
-      if (settled && shares.every(Number.isFinite) && ops.canSkipRedraw?.(rest)) ok = yes >= majority
+      if (settled && shares.every(Number.isFinite) && ops.canSkipSample?.(rest)) ok = yes >= majority
       else shares.push(...await redrawShares(ops, rest))
     }
     if (shares.length === jobs.length) {
@@ -1093,7 +1096,7 @@ export const estimateOf = async <R>(
     most?: number,
   } = {},
 ) => {
-  if (log && ops.canSkipRedraw) ops = { ...ops, canSkipRedraw: undefined }
+  if (log && ops.canSkipSample) ops = { ...ops, canSkipSample: undefined }
   const same = (a: Kept<R>, b: Kept<R>) => alike(a.matrices, b.matrices) && (!mayJoin || mayJoin(a.track, b.track))
   const kept: Kept<R>[] = []
   const over = () => kept.length > most && kept.filter((b, j) => !kept.slice(0, j).some((a) => same(a, b))).length > most

@@ -7,7 +7,7 @@ import { storage } from '../../src/device.ts'
 import { cardOn, matrixWords } from '../../src/link/card.ts'
 import { finer } from '../../src/link/chains.ts'
 import { alignmentTimes } from '../../src/link/measure.ts'
-import { motionsOf, zoomedOf } from '../../src/link/solve.ts'
+import { motionsOf, solveOf, zoomedOf } from '../../src/link/solve.ts'
 import { tracksOn } from '../../src/link/tracks.ts'
 import { IDENTITY_MATRIX, shift, translation } from '../../src/seeds/host.ts'
 import { queuedMs, recorder, selectedPoints } from '../render/recorder.ts'
@@ -44,15 +44,34 @@ it('requires valid pictures, regions and converted matrices for every omitted ch
   const { tr, region, end, submits } = await quick()
   const job = { q: 1, region, m: translation(1, 2) }
   const before = submits()
-  expect(tr.canSkipRedraw([job])).toBe(true)
+  expect(tr.canSkipSample([job])).toBe(true)
   for (const bad of [{ q: 23 }, { region: -1 }, { m: translation(NaN, 0) }, { m: translation(0, Infinity) }]) {
-    expect(tr.canSkipRedraw([job, { ...job, ...bad }])).toBe(false)
+    expect(tr.canSkipSample([job, { ...job, ...bad }])).toBe(false)
   }
   // Every input word fits, but a positive quarter pixel can overflow.
   const m = [3e38, 0, 0, 0, 1, 0, 3e38, 0, 1]
   expect(matrixWords(m).every(Number.isFinite)).toBe(true)
-  expect(tr.canSkipRedraw([{ ...job, m }])).toBe(false)
+  expect(tr.canSkipSample([{ ...job, m }])).toBe(false)
   expect(submits()).toBe(before)
+  end()
+})
+
+it('submits carried regions before the first alignment without a texture read on a complete move', async () => {
+  const { r, card, tr, region, end } = await quick()
+  const keys = Array.from({ length: 6 }, (_, q) => q)
+  const chain = {
+    states: new Map(keys.map(q => [q, 'move' as const])),
+    picks: new Map(keys.map(q => [q, 1])), regions: new Map(keys.map(q => [q, region])),
+  }
+  const pairs = keys.map(() => ({ matrices: [IDENTITY_MATRIX, translation(8, 0)], models: ['identity', 'translation'], supports: [0, 0.1] }))
+  const initial = card.stats.asks, from = r.calls.length
+  const result = await solveOf({ ...tr.ops, canSkipSample: tr.canSkipSample }, pairs, chain, 2, 13, [])
+  expect(result.todo).toHaveLength(12 + 11 + 9)
+  expect(card.stats.asks).toBe(initial)
+  const first = r.calls.slice(from).find(c => c.startsWith('submit '))
+  expect(first).toMatch(/^submit #[0-9]+ #[0-9]+$/)
+  expect(r.stale).toEqual([])
+  expect(card.take().buffers).toEqual([])
   end()
 })
 

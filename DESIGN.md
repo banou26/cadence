@@ -2394,9 +2394,12 @@ Otherwise the nine values must all miss on the same side for the
 point to be off. Stop when either side fails, including equality.
 
 When extending a track, a step needs at least 85% of the lesser of two
-texture medians. Fix the track-wide sample before adding moves. Flush
-queued region carries with that sample or, if there are none, wait until
-the first step to judge. Compare the nearest eight moves only for a step
+texture medians. Fix the track-wide sample before adding moves. On a
+complete live track of at least two moves with no holds or redraws,
+validate all sample inputs but omit the unused texture readings. Send
+queued region carries before the first alignment in the same submission.
+Otherwise flush queued carries with the sample, or wait until the first
+step to judge if there are none. Compare the nearest eight moves only for a step
 that passes its motion vote and falls below the track-wide threshold.
 Keep insertion order for equal distances. If replacing all missing shares
 by either extreme gives the same decision, use it without measuring them.

@@ -362,10 +362,10 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
     for (const b of [...parts, mask]) b.destroy()
     al.destroy()
   }
-  const canSkipRedraw = (jobs: StrictJob<number>[]) => jobs.every(({ q, m, region }) =>
+  const canSkipSample = (jobs: StrictJob<number>[]) => jobs.every(({ q, m, region }) =>
     frames[q] && frames[q + 1] && card.bufferOf(region) &&
     m.length === 9 && strictSteps(m).every((step) => step.length === 9 && step.every((v) => Number.isFinite(f32(v)))))
-  return { ops: timedOps, canSkipRedraw, stats, align: al, destroy }
+  return { ops: timedOps, canSkipSample, stats, align: al, destroy }
 }
 
 /** Rows in the next search band. Start with about 4096 shifts, then reserve the measured setup

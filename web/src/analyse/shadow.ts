@@ -695,7 +695,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           const tr = await tracksOn(g, card, luma, (q) => f32s[q]!, tau, pace, alignments)
           // (the stage tap) every op of the tracks kept, with the alignment's last sums read after each measure
           const ops = tapOn() ? tapTrackOps(tr.ops, async () => h64((await tapRead(device, [tr.align.sums]))[0]!))
-            : local && options.independentLimit ? { ...tr.ops, canSkipRedraw: tr.canSkipRedraw } : tr.ops
+            : local && options.independentLimit ? { ...tr.ops, canSkipSample: tr.canSkipSample } : tr.ops
           const SUB = ['tracks.votes', 'tracks.asked', 'tracks.refined', 'tracks.measure', 'tracks.search', 'tracks.solve.in', 'tracks.solve.out']
           try {
             const source = sourceSize(feed.config)

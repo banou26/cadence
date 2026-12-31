@@ -1478,6 +1478,12 @@ last byte of the selected range. Overlapping stores within that
 row must copy identical bytes. Keep the original clipping and
 replication of missing rows and columns.
 
+In HEVC prediction, publish every motion field before waiting for
+the reference pictures, even when a reference is missing. Four
+adjacent fields occupy three vectors. Use the original assignments
+when a row does not divide into groups of four. Fill the intra mode,
+skip, depth and quantizer grids only within each requested row.
+
 In HEVC decoding an edge with zero beta or both clipping limits
 zero needs no filtering. The coefficient reader can keep a repeated
 context in a local variable. Store its final state before reading the

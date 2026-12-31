@@ -79,8 +79,8 @@ The default npm pack contains no FFmpeg binary.
 | [hevc.c](./hevc.c) | Vector code for HEVC with 8 and 10 bits: motion compensation with the unweighted filters for default weights and zero offset, inverse transforms, deblocking of luma, sample offsets. |
 | [residual.c](./residual.c) | The reading of HEVC coefficients. |
 | [boundaries.c](./boundaries.c) | HEVC deblocking strengths for intra blocks and unsplit inter predictions. |
-| [paired.h](./paired.h) | Copy or average whole HEVC predictions on three planes and average eligible pairs per plane. |
-| [predict.awk](./predict.awk) | Insert the three guarded calls into a temporary copy of FFmpeg's HEVC decoder. |
+| [paired.h](./paired.h) | Fill HEVC prediction grids, copy or average whole predictions and average eligible pairs per plane. |
+| [predict.awk](./predict.awk) | Insert the prediction and grid writes in a temporary copy of FFmpeg's HEVC decoder. |
 
 The build marks each modified FFmpeg file with the change and its date.
 Ship the matching headers and awk scripts with the build instructions.
@@ -96,7 +96,10 @@ before looking in the archive.
 In the temporary build directory, save the original `hevc/hevcdec.c`
 with an extra `.in` suffix and use awk to generate the file compiled
 under its original name. This keeps FFmpeg's per-file flags and object
-order. After both reference waits, try all three planes together
+order. Fill the motion field before either reference wait, including
+for a missing reference. Require one motion loop and six row fills
+for the intra mode, skip, depth and quantizer grids.
+After both reference waits, try all three planes together
 on 32 by 32 and 64 by 64 squares. Otherwise leave edge extension
 to FFmpeg. Each plane can still use both reference blocks before
 the first prediction is written to scratch. Require exactly one

@@ -17,6 +17,7 @@ type Kernels = {
   paired: (bits: number, seed: number) => number,
   macroblocks: (seed: number) => number,
   boundaries: (seed: number) => number,
+  prediction_grids: (seed: number) => number,
   coefficients: (seed: number) => number,
 }
 
@@ -87,6 +88,10 @@ describe.skipIf(!file)('the code of decoder/ gives the same as the C code', () =
   it('predicts a whole H.264 macroblock on all three planes', () => {
     expect(kernels().macroblocks).toBeTypeOf('function')
     check((m, seed) => m.macroblocks(seed), 4096 + 4 * 193)
+  })
+  it('fills HEVC prediction grids without changing neighbouring cells', () => {
+    expect(kernels().prediction_grids).toBeTypeOf('function')
+    check((m, seed) => m.prediction_grids(seed), 4 * 16 * 16 + 16 * 33)
   })
   it('computes HEVC deblocking strengths across complete, split and neighbouring blocks', () => {
     expect(kernels().boundaries).toBeTypeOf('function')

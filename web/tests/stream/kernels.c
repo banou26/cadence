@@ -657,6 +657,41 @@ int boundaries(int seed) {
 
 #include "../../decoder/paired.h"
 
+/* Compare entire grids, including padding between rows and both
+ * ends of a partition. Uneven widths stay on the FFmpeg path. */
+EXPORT("prediction_grids")
+int prediction_grids(int seed) {
+    enum { STRIDE_MV = 21, ROWS_MV = 18 };
+    static MvField expected[STRIDE_MV * ROWS_MV], actual[STRIDE_MV * ROWS_MV];
+    state = seed * 2654435761u + 1;
+    int count = 0;
+    for (int offset = 0; offset < 4; offset++) for (int width = 1; width <= 16; width++)
+        for (int height = 1; height <= 16; height++) {
+            MvField mv;
+            for (int i = 0; i < sizeof(mv); i++) ((uint8_t *)&mv)[i] = random32();
+            const int start = STRIDE_MV + offset;
+            memset(actual, 0xa5, sizeof(actual));
+            memset(expected, 0xa5, sizeof(expected));
+            int used = set_prediction_motion(actual + start, STRIDE_MV, width, height, &mv);
+            if (used != !(width & 3)) return failed(63, width, height, offset, used, 0, 0, 0);
+            if (used) for (int j = 0; j < height; j++)
+                for (int i = 0; i < width; i++)
+                    memcpy(expected + start + j * STRIDE_MV + i, &mv, sizeof(mv));
+            if (!same(actual, expected, sizeof(actual))) return failed(64, width, height, offset, used, 0, 0, 0);
+            count++;
+        }
+    for (int offset = 0; offset < 16; offset++) for (int width = 0; width <= 32; width++) {
+        const int value = between(-12, 255);
+        memset(a, 0x5a, 64);
+        memset(b, 0x5a, 64);
+        memset(a + offset, value, width);
+        set_prediction_row(b + offset, value, width);
+        if (!same(a, b, 64)) return failed(65, width, value, offset, 0, 0, 0, 0);
+        count++;
+    }
+    return count;
+}
+
 /* Compare whole-sample pairs with both FFmpeg calls, including the
  * bytes between output rows. The two references may be the same. */
 EXPORT("paired")

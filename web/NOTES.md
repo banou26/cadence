@@ -17761,3 +17761,28 @@ took 2.214 seconds on the GPU against 2.319, 10 pairs faster. Total
 worker time was 117.90 against 118.36 seconds. Reversing worker
 order changed the sign of the gain. The evidence is stronger for a reduction
 in shared writes than for a change in the whole worker.
+
+## HEVC prediction grids, 31 December 2026
+
+Compare the portable decoder from alpha.33 (25f98bc9, also used by
+alpha.32) with fc9bfdc3. Write four twelve-byte motion records with
+three vector stores. Give the common grid row widths to the compiler
+as constants. Keep the original loop on narrow or irregular motion
+blocks. Write the fields even if the reference is missing.
+
+With the same packet reader and a Ryzen AI 9 HX 370 in Node 26.14,
+use two fresh instances of each build and balance the order across
+eleven 1080p Main10 clips from nine series. All 2612 source
+pictures matched native FFmpeg byte for byte in each complete decode.
+With repetitions, each build decoded 20896 pictures, 871.54 seconds.
+Time fell from 248.345 to 243.487 seconds, 3.509x to 3.579x realtime.
+Throughput increased 2.00% with a 95% interval of 0.53% to 3.19%
+resampling series. Retired instructions fell 5.10% and cycles 1.47%.
+Over 51 synthetic HEVC inputs throughput increased 1.90%.
+
+The 31 AVC controls measured 1.05% slower with virtually identical
+instruction counts. One 4K clip accounted for more than that total
+difference. Two repeats of the initial six controls measured 0.81%
+and 0.64% faster. Only four HEVC function bodies changed. The full
+4919 pictures across both codecs, 1779 pictures after randomized
+seeks and 480 interrupted or damaged inputs matched their controls.

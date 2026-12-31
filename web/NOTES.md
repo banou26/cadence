@@ -17873,3 +17873,28 @@ selection matched 8529920 checked words on 19 synthetic inputs. The
 two variants took 0.36% and 1.67% longer in the sums pass on Radeon.
 A separate interior branch with its own interpolation changed 2296
 words on the first pan alone. Keep the original sampler.
+
+On RTX 5090 in Chrome 158, the same six 1080p clips in 36 paired
+trials gave 300.48 and 48.82 ms for the grid pass. Every pair improved.
+Time from starting a fresh worker to the decision fell from 75.828 to
+75.221 seconds, 2.657x to 2.678x realtime. All 12084 output checks
+agreed. Only the lighting grid changed from 74607c9c.
+
+## Portable decoder checks in the browser, 31 December 2026
+
+On the Ryzen AI 9 HX 370 in Chrome 158, decoding and copying eleven
+Main10 clips with the HEVC prediction change took 8.056x realtime
+against 7.815x on alpha.33. Alternate both builds and a second copy
+of alpha.33 in all six orders. The 3.09% gain compares fc9bfdc3 with
+the mean time of the two copies of 25f98bc9. Their difference was
+0.32%. All 2612 pictures in each verification run matched native
+FFmpeg. This is the optional asset. The npm archive contains the
+worker and client alone.
+
+A second prototype read the signs of short groups of unit coefficients
+together. Compare 5aef5c0c with two copies of fc9bfdc3, each timed
+twelve times per clip. In Chrome 158 on Ryzen 7 9800X3D the throughput
+was 13.215x against 13.124x, +0.69%. On Ryzen AI 9 HX 370 it was
+7.165x against 7.141x, +0.33%. Both 95% intervals resampling the nine
+series included zero. Keep the measured prediction change alone for
+the next release.

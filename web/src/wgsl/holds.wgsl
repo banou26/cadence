@@ -125,84 +125,94 @@ fn holdsShift(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation
 // layers.lighting's last steps (order.ts `finished`) from u.at into u.grid. Each row of workgroups finishes one
 // neighbour, one workgroup per channel. They only select, so the card makes them to the bit: a cell counting no more
 // than a fifth of its 1600 pixels takes the channel's median over the other cells (the lower middle; 0 when none), then
-// each cell the median of its 3 x 3 cells, the edge repeated. A median is taken in the order the host's stable sort
-// gives: by value, equal values (0 and -0 among them) by place; the channel's cells sorted so (bitonic, as cellMedians,
-// 2048 slots of cell numbers), the 3 x 3 by rank. The medians are pixel differences of the frames' working values:
-// finite, never subnormal, so the card's comparisons are the host's.
+// each cell the median of its 3 x 3 cells, the edge repeated.
+// Keep ties in cell order, including signed zeros. Every other equal finite value has the same bits.
 @group(0) @binding(18) var<storage, read_write> hgrid: array<f32>;
 const GRID_CELLS: u32 = CW * CH;
-// a slot's cell does not count (or the slot has no cell): after every cell that counts, in cell order
-const LAST: u32 = 0x8000u;
 var<workgroup> gv: array<f32, GRID_CELLS>;
-var<workgroup> gs: array<u32, 2048>;
-var<workgroup> gvalid: atomic<u32>;
 var<workgroup> gsum: atomic<u32>;
-
-fn sooner(a: u32, b: u32) -> bool {
-  let la = (a & LAST) != 0u;
-  let lb = (b & LAST) != 0u;
-  if (la != lb) { return lb; }
-  if (la) { return a < b; }
-  let va = gv[a];
-  let vb = gv[b];
-  return va < vb || (va == vb && a < b);
-}
+var<workgroup> gcounts: vec4u;
+var<workgroup> gzero: u32;
 
 @compute @workgroup_size(256)
 fn holdsGrid(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
   let ch = 3u * w.y + w.x;
-  if (l == 0u) {
-    atomicStore(&gvalid, 0u);
-    atomicStore(&gsum, 0u);
-  }
+  if (l == 0u) { atomicStore(&gsum, 0u); }
+  if (l < 8u) { atomicStore(&blocks[l], 0u); }
   workgroupBarrier();
+  var data: array<f32, 7>;
   var valid = 0u;
+  var below = 0u;
+  var above = 0u;
+  var minusZero = 0u;
   var sum = 0u;
-  for (var k = l; k < 2048u; k += 256u) {
+  for (var i = 0u; i < 6u; i++) {
+    let k = l + i * 256u;
     if (k < GRID_CELLS) {
       let at = u.at + 2u * (ch * GRID_CELLS + k);
       let count = cells[at + 1u];
+      let v = cells[at];
       let ok = count > 320.0;
-      gv[k] = cells[at];
-      gs[k] = select(k | LAST, k, ok);
-      valid += select(0u, 1u, ok);
+      gv[k] = select(INF, v, ok);
+      if (ok) {
+        data[i] = v;
+        let bit = 1u << i;
+        valid |= bit;
+        if (v < 0.0) { below |= bit; }
+        if (v > 0.0) { above |= bit; }
+        if (bitcast<u32>(v) == 0x80000000u) { minusZero = 1u << 24u; }
+      }
       // A fresh cell without samples is (INF, 0). A skipped cell is (0, 0). One invalid cell puts
       // this channel over the pixel budget, even when every other cell is empty.
-      let validCell = select(abs(gv[k]) < INF, gv[k] == INF, count == 0.0);
+      let validCell = select(abs(v) < INF, v == INF, count == 0.0);
       let bad = u.p0 != 0u && !(validCell && count >= 0.0 && count <= 1600.0 && count == floor(count));
       sum += select(u32(count), W * H + 1u, bad);
-    } else {
-      gs[k] = k | LAST;
     }
   }
-  atomicAdd(&gvalid, valid);
   atomicAdd(&gsum, sum);
+  // A residue of 1296 cells modulo eight has 162 cells. Each count fits in one byte.
+  let part = countOneBits(valid) | (countOneBits(below) << 8u) | (countOneBits(above) << 16u) | minusZero;
+  atomicAdd(&blocks[l & 7u], part);
   workgroupBarrier();
-  for (var size = 2u; size <= 2048u; size = size * 2u) {
-    for (var stride = size / 2u; stride > 0u; stride = stride / 2u) {
-      for (var k = 0u; k < 4u; k++) {
-        let t = l * 4u + k;
-        let i = 2u * t - (t & (stride - 1u));
-        let j = i + stride;
-        let up = (i & size) == 0u;
-        let a = gs[i];
-        let b = gs[j];
-        if (sooner(b, a) == up) {
-          gs[i] = b;
-          gs[j] = a;
-        }
-      }
-      workgroupBarrier();
+  if (l == 0u) {
+    var counts4 = vec4u(0u);
+    for (var i = 0u; i < 8u; i++) {
+      let p = atomicLoad(&blocks[i]);
+      counts4 += vec4u(p, p >> 8u, p >> 16u, p >> 24u) & vec4u(255u);
     }
+    gcounts = counts4;
   }
-  // the first m slots hold the cells that count, in order; the rest take the middle one's value (each reads a cell
-  // that counts, each writes one that does not)
-  let m = atomicLoad(&gvalid);
-  var whole = 0.0;
-  if (m > 0u) { whole = gv[gs[(m - 1u) / 2u]]; }
-  for (var j = l; j < 2048u; j += 256u) {
-    let k = gs[j] & ~LAST;
-    if (j >= m && k < GRID_CELLS) { gv[k] = whole; }
+  let stats = workgroupUniformLoad(&gcounts);
+  let m = stats.x;
+  if (m < GRID_CELLS) {
+    var whole = 0.0;
+    if (m != 0u) {
+      let rank = (m - 1u) / 2u;
+      let negative = rank < stats.y;
+      let positiveAt = m - stats.z;
+      if (negative || rank >= positiveAt) {
+        let members = select(above, below, negative);
+        let offset = select(positiveAt, 0u, negative);
+        let best = cellRank(l, rank - offset, data, members, negative, 0u);
+        whole = bitcast<f32>(best.x ^ select(0u, 0xffffffffu, negative));
+      } else if (stats.w != 0u) {
+        // Only the zeros can differ in sign at equal value. Ineligible cells still hold INF.
+        if (l == 0u) {
+          var left = rank - stats.y;
+          for (var k = 0u; k < GRID_CELLS; k++) {
+            let v = gv[k];
+            if (v != 0.0) { continue; }
+            if (left == 0u) { gzero = bitcast<u32>(v); break; }
+            left--;
+          }
+        }
+        whole = bitcast<f32>(workgroupUniformLoad(&gzero));
+      }
+    }
+    for (var i = 0u; i < 6u; i++) {
+      let k = l + i * 256u;
+      if (k < GRID_CELLS && (valid & (1u << i)) == 0u) { gv[k] = whole; }
+    }
   }
   workgroupBarrier();
   for (var k = l; k < GRID_CELLS; k += 256u) {

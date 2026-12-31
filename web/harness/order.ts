@@ -552,6 +552,118 @@ export const lighting = async (power: Power) => {
   }
 }
 
+/** Compare all three grid channels and their accounting, including untouched words on both sides. */
+export const gridMedians = async (power: Power) => {
+  const g = await gpu(power), { device } = g
+  const n = GRID / 3, slots = 9, at = 14, grid = 13, side = 1, p1 = 5
+  const counts = p1 + 8 + 4 * side
+  const inf = Math.fround(3e38), guard = 0x47abcd12
+  const data = new Float32Array(at + 2 * GRID * slots + 17)
+  const expected = new Uint32Array(grid + GRID * slots + 19).fill(guard)
+  const sums = [0, 1].map(() => new Uint32Array(counts + 4 * slots + 9).fill(guard))
+  let selections = 0
+  for (let c = 0; c < slots * 3; c++) {
+    const valid: number[] = []
+    const index = counts + 4 * Math.floor(c / 3) + c % 3
+    for (const result of sums) result[index] = 0
+    for (let k = 0; k < n; k++) {
+      let value = ((k * 73 + c) % 113 - 56) / 1024
+      let count = [320, 321, 1600, 1, 0][k % 5]!
+      if (c === 0) { count = 1600; value = k % 3 ? -0 : 0 }
+      if (c === 1) count = 0
+      if (c === 2) count = 320
+      if (c === 3 || c === 4) {
+        count = k === 255 || k === 256 ? 321 : 320
+        value = (k === 255) === (c === 3) ? -0 : 0
+      }
+      if (c === 5) {
+        // One negative, two zeros in raster order, two positives. The second zero is last.
+        count = [0, 1, 2, 256, n - 1].includes(k) ? 1600 : 1
+        value = k < 3 ? [1, -1, 2][k]! : k === n - 1 ? -0 : 0
+      }
+      if (c >= 6 && c < 12) {
+        count = k < (c < 8 ? n - 1 : 648) ? 321 : 320
+        const v = c < 8 ? 0.125 + ((k * 311) % 65536) * 2 ** -26
+          : c < 10 ? (k % 2 ? 2 ** -32 : 2) : (k < 324 ? 0.125 : 0.125 + 2 ** -26)
+        value = c % 2 ? -v : v
+      }
+      if (c === 12) { count = 321; value = k + 1 }
+      if (c === 13) { count = k === n - 1 ? 321 : 0; value = -0.125 }
+      if (c === 14) { count = k === 0 ? 1600 : 320; value = 0.125 }
+      if (c === 15 || c === 16) {
+        count = k % 2 ? 320 : 1600
+        value = k < 512 ? -1 : k < 544 ? (k % 4 ? 0 : -0) : (c === 15 ? 0.001 : -0.001)
+      }
+      if (c === 17) { count = k % 2 ? 321 : 0; value = k % 3 ? 0 : -0 }
+      if (c >= 18) { count = 0; value = inf }
+      if (count === 0) value = inf
+      if (c >= 18 && (k === n - 1 || c === 26)) {
+        value = [0, inf, -inf, 0, -0.5, -inf, inf, 0.25, 0][c - 18]!
+        count = [0, 1, 0, 1601, 320.5, 321, 1600, 0, 0][c - 18]!
+      }
+      data.set([value, count], at + 2 * (c * n + k))
+      if (count > 320) valid.push(Math.fround(value))
+      const bad = c >= 18 && (k === n - 1 || c === 26)
+      sums[0]![index]! += Math.trunc(count)
+      sums[1]![index]! += bad ? W * H + 1 : count
+    }
+    if (valid.length > 0 && valid.length < n && valid.sort((a, b) => a - b)[(valid.length - 1) >> 1] !== 0) selections++
+  }
+  for (let i = 0; i < slots; i++) {
+    expected.set(new Uint32Array(finished(data, at + i * 2 * GRID).buffer), grid + i * GRID)
+    for (const result of sums) result[counts + 4 * i + 3] = 3
+  }
+  const cells = storage(device, data)
+  const errors: string[] = []
+  let reads = 0
+  try {
+    for (const mode of [0, 1, 2]) {
+      const marked = Math.min(mode, 1)
+      const code = mode === 2 ? holdsShader.replace('let flip = select(0u, 0xffffffffu, negative);',
+        'if (li == 0u) { atomicAdd(&hres[u.p1], 1u); } let flip = select(0u, 0xffffffffu, negative);') : holdsShader
+      const pipe = await pipeline(device, 'direct grid medians', code, { HOLDS: 0, TAG: 0 }, 'holdsGrid')
+      const params = new Uint32Array(16)
+      params.set([side, at, 0, grid, marked, p1], 10)
+      const u = uniform(device, params)
+      const initial = new Uint32Array(sums[marked]!.length).fill(guard)
+      initial.fill(0, counts, counts + slots * 4)
+      initial[p1] = 0
+      const result = storage(device, initial)
+      const output = storage(device, new Uint32Array(expected.length).fill(guard))
+      try {
+        const resources = [u]
+        resources[8] = cells
+        resources[17] = result
+        resources[18] = output
+        const enc = device.createCommandEncoder(), pass = enc.beginComputePass()
+        pass.setPipeline(pipe)
+        pass.setBindGroup(0, bind(device, pipe, resources))
+        pass.dispatchWorkgroups(3, slots)
+        pass.end()
+        device.queue.submit([enc.finish()])
+        const got = new Uint32Array(await read(device, output))
+        const words = new Uint32Array(await read(device, result))
+        if (mode === 2) reads = words[p1]!
+        const expectedCounts = sums[marked]!.slice()
+        expectedCounts[p1] = mode === 2 ? selections : 0
+        const compare = (a: Uint32Array, b: Uint32Array, kind: string) => {
+          if (a.length !== b.length) throw new Error('Incomplete grid read')
+          a.forEach((v, i) => {
+            if (v !== b[i] && errors.length < 8) errors.push(`${kind} ${mode}/${i}: ${v} != ${b[i]}`)
+          })
+        }
+        compare(got, expected, 'grid')
+        compare(words, expectedCounts, 'counts')
+      } finally {
+        for (const b of [u, result, output]) b.destroy()
+      }
+    }
+  } finally {
+    cells.destroy()
+  }
+  return { errors, reads, selections, uncaptured: [...g.uncaptured] }
+}
+
 // Exact old lower median, including the sign of tied zeros. Descending stages swap equal values.
 const bitonic = (values: Float32Array, n: number) => {
   for (let size = 2; size <= 2048; size *= 2) {
@@ -730,7 +842,7 @@ export const nativeChannels = async (power: Power) => {
 }
 
 declare global { interface Window { order: Record<string, (...a: never[]) => unknown> } }
-window.order = { orderCase, shiftedLight, colourStrips, colourRange, noiseMotion, noiseRanks, lighting, cellMedians, nativeChannels, frontCounts, motionContrast, stillGraphic }
+window.order = { orderCase, shiftedLight, colourStrips, colourRange, noiseMotion, noiseRanks, lighting, cellMedians, gridMedians, nativeChannels, frontCounts, motionContrast, stillGraphic }
 const info = document.createElement('pre')
 info.textContent = 'order: window.order.orderCase(power, name)'
 document.body.append(info)

@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
-import type { cellMedians, colourRange, colourStrips, frontCounts, lighting, motionContrast, nativeChannels, noiseMotion, noiseRanks, shiftedLight, stillGraphic } from '../../harness/order.ts'
+import type { cellMedians, colourRange, colourStrips, frontCounts, gridMedians, lighting, motionContrast, nativeChannels, noiseMotion, noiseRanks, shiftedLight, stillGraphic } from '../../harness/order.ts'
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -133,6 +133,14 @@ it.for(POWERS)('the stationary RGB test counts each changed pixel once on %s', a
     low: [3240, 0], high: [2160, 0], uncaptured: [],
     proofs: [{ motion: false, complete: [2074] }, { motion: true, complete: [2074] }, { motion: false, complete: [0] }],
   })
+})
+
+it.for(POWERS)('stable grid medians with signed zeros, mixed coverage and invalid cells on %s', async (power) => {
+  const r = await page.evaluate((p) => (window.order.gridMedians as typeof gridMedians)(p), power)
+  expect(r.errors).toEqual([])
+  expect(r.uncaptured).toEqual([])
+  expect(r.selections).toBeGreaterThan(0)
+  expect(r.reads).toBe(r.selections)
 })
 
 it.for(POWERS)('exact cell medians, signed zeros, counts and stale pixel rejection on %s', async (power) => {

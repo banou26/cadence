@@ -3010,8 +3010,13 @@ median of the eight readings and clamp the noise threshold on the host as before
 
 Finish the lighting grids on the device with the same rule as the display's hold
 proof. Replace cells with at most 320 contributing pixels by the lower median of
-the other cells in the same channel, or zero if there are none. Take the median
-over each three by three neighbourhood with repeated edges. Check the source
+the other cells in the same channel, or zero if there are none. A fully valid
+channel needs no replacement. In a partial channel, count eligible,
+negative and positive cells in eight groups of 162. For a nonzero
+replacement, select within its sign with the same bytewise rank
+calculation used for pixels. If a zero can have either sign, take
+the zero at the required rank in cell order. Take the median over
+each three by three neighbourhood with repeated edges. Check the source
 neighbour of each sample, every cell and all three channel counts. The live
 reader needs only those totals and the final evidence counts. The comparison
 harness can also request the grids.

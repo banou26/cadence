@@ -357,8 +357,7 @@ describe('the models of carried and of the plane (tests/gate/follows-model.ts), 
   })
 })
 
-// holds.wgsl holdsGrid, line by line: a channel's cells sorted (bitonic over 2048 slots of cell numbers, those that do not
-// count after the rest), the middle one's value for those that do not count, then each cell's 3 x 3 by rank
+// Keep the original bitonic network as a reference for holdsGrid. Equal values use cell order.
 const LAST = 0x8000
 const gridOnCard = (cells: Float32Array, at: number) => {
   const n = CW * CH
@@ -435,6 +434,23 @@ describe('(the review of step 6, 1) the lighting\'s grids on the card', () => {
         for (const at of [0, CELLS]) expect(bits(gridOnCard(c, at))).toEqual(bits(finished(c, at)))
       }
     }
+  })
+  it('replaces missing cells with the lower zero by eligible cell order', () => {
+    const n = CW * CH, c = new Float32Array(CELLS)
+    const put = (channel: number, k: number, v: number) => c.set([v, 321], 2 * (channel * n + k))
+    for (let i = 0; i < GRID; i++) c.set([0, 320], 2 * i)
+    put(0, 255, -0)
+    put(0, 256, 0)
+    put(1, 255, 0)
+    put(1, 256, -0)
+    put(2, 0, 1)
+    put(2, 1, -1)
+    put(2, 2, 2)
+    put(2, 256, 0)
+    put(2, n - 1, -0)
+    const grid = bits(finished(c))
+    expect([grid[600], grid[n + 600], grid[2 * n + 600]]).toEqual([0x80000000, 0, 0x80000000])
+    expect(bits(gridOnCard(c, 0))).toEqual(grid)
   })
   it('the zero the host picks among 0 and -0 is the one the card picks', () => {
     // channel 0's cells 0 and -0 in turn, every count over the bound

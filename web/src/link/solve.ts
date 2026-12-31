@@ -11,7 +11,7 @@ import type { Chain, State } from './chains.ts'
 import { IDENTITY } from '../host.ts'
 import { fromCorners, knotError, knotPoints, maxDifference, pchip, trackPoints } from '../record/track.ts'
 import { tapNote, tapOn } from '../stages.ts'
-import { IDENTITY_MATRIX, shift } from '../seeds/host.ts'
+import { IDENTITY_MATRIX, shift, translation } from '../seeds/host.ts'
 import { fit, followsDirection, inverse, join, motionOf, mul, REF, samplerOf, screenFit, supportOf } from './chains.ts'
 
 /** The reference's constants of the tracks, by name (tracks.py and its functions' defaults at 2d1ec49). */
@@ -92,6 +92,9 @@ export type Measure = { n: number, e: number, m: Matrix, w: number }
 // In an axis-aligned rectangle the left, top, right and bottom each occur twice.
 const sides = [0, 1, 2, 1, 0, 3, 2, 3]
 
+const translates = (m: Matrix) => m[0] === 1 && m[4] === 1 && m[1] === 0 && m[3] === 0 &&
+  m[6] === 0 && m[7] === 0 && m[8] === 1
+
 // A pure translation gives every corner coordinate the same two
 // coefficients. Factor them once in run order with eight right sides.
 const translated = (measures: Measure[], run: number[], guess: number[][]) => {
@@ -101,8 +104,7 @@ const translated = (measures: Measure[], run: number[], guess: number[][]) => {
   for (const term of measures) {
     const { n, e, m, w } = term
     const a = run[n]!, b = run[e]!
-    if (m[0] !== 1 || m[4] !== 1 || m[1] !== 0 || m[3] !== 0 || m[6] !== 0 || m[7] !== 0 || m[8] !== 1 ||
-      !(w > 0 && Number.isFinite(w)) ||
+    if (!translates(m) || !(w > 0 && Number.isFinite(w)) ||
       !Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b >= runs || !(a < b)) return
     ;(buckets[a || b] ??= []).push(term)
     if (a) band = Math.max(band, b - a + 1)
@@ -642,6 +644,15 @@ export const searchOf = async <R>(ops: TrackOps<R>, q: number, start: Matrix, re
 /** _solve's rule for a motion measured between frames: kept where it lies within 1 px plus 5% of the chained one
  * (`m0`) at every corner, strictly. */
 export const agrees = (m: Matrix, m0: Matrix) => {
+  // The four corners repeat two coordinates per axis. Far edges
+  // still need the addition and subtraction in screen coordinates.
+  if (translates(m) && translates(m0)) {
+    const w = W - 1, h = H - 1
+    const x = m0[2]!, y = m0[5]!, right = w + x - w, bottom = h + y - h
+    const limit = 1 + 0.05 * Math.max(Math.abs(x), Math.abs(y), Math.abs(right), Math.abs(bottom))
+    return Math.abs(m[2]! - x) < limit && Math.abs(m[5]! - y) < limit &&
+      Math.abs(w + m[2]! - w - right) < limit && Math.abs(h + m[5]! - h - bottom) < limit
+  }
   const s0 = shift(m0)
   return maxDifference(shift(m), s0) < 1 + 0.05 * maxAbs(s0)
 }
@@ -660,13 +671,29 @@ export const solveOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: Ch
   return solveMotions(ops, mo)
 }
 
+// Starting at positive zero, a product of translations accumulates
+// each offset in order. A nonfinite sum can affect products by zero.
+const offsetsOf = (motions: Matrix[]) => {
+  let x = 0, y = 0
+  const path = [x, y]
+  for (const m of motions) {
+    if (!translates(m)) return
+    x += m[2]!
+    y += m[5]!
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+    path.push(x, y)
+  }
+  return path
+}
+
 const solveMotions = async <R>(ops: TrackOps<R>, mo: Motions<R>): Promise<Solved<R>> => {
   const { motions, states, model, regions } = mo
   const count = motions.length + 1
   const run = [0]
   for (let q = 0; q < count - 1; q++) run.push(run[q]! + ((states.get(q) ?? HOLD) !== HOLD ? 1 : 0))
+  const path = model === 'translation' ? offsetsOf(motions) : undefined
   const chained: Matrix[] = [[1, 0, 0, 0, 1, 0, 0, 0, 1]]
-  for (const m of motions) chained.push(mul(m, chained.at(-1)!))
+  if (!path) for (const m of motions) chained.push(mul(m, chained.at(-1)!))
   const measures: Measure[] = []
   motions.forEach((m, q) => { const s = states.get(q) ?? HOLD; if (s !== HOLD) measures.push({ n: q, e: q + 1, m, w: s === REDRAW ? 1.0 : TRACKS.PRIOR }) })
   const todo: [number, number][] = []
@@ -682,7 +709,11 @@ const solveMotions = async <R>(ops: TrackOps<R>, mo: Motions<R>): Promise<Solved
   const inverses: Matrix[] = []
   const back = (k: number) => (inverses[k] ??= inverse(chained[k]!))
   if (todo.length) {
-    const init = todo.map(([k, e]) => mul(chained[e]!, back(k)))
+    // Subtract the rounded endpoints. Summing only the intervening
+    // steps can give a different starting point for the alignment.
+    const init = todo.map(([k, e]) => path
+      ? translation(path[2 * e]! - path[2 * k]!, path[2 * e + 1]! - path[2 * k + 1]!)
+      : mul(chained[e]!, back(k)))
     const found = await ops.measure(todo.map(([k, e], i) => ({ q: k, span: e - k, init: init[i]!, region: regions.get(k)! })), model)
     todo.forEach(([k, e], i) => {
       if (!agrees(found[i]!, init[i]!)) return
@@ -691,7 +722,14 @@ const solveMotions = async <R>(ops: TrackOps<R>, mo: Motions<R>): Promise<Solved
     })
   }
   const guess: number[][] = []
-  run.forEach((r, q) => { if (r === guess.length) guess.push(trackPoints(back(q), CORNERS)) })
+  run.forEach((r, q) => {
+    if (r !== guess.length) return
+    if (path) {
+      const x = path[2 * q]!, y = path[2 * q + 1]!
+      const right = W - 1 + x, bottom = H - 1 + y
+      guess.push([x, y, right, y, x, bottom, right, bottom])
+    } else guess.push(trackPoints(back(q), CORNERS))
+  })
   const { x: corr } = banded(measures, run, guess)
   const x = guess.map((g, r) => (r ? g.map((v, j) => v + corr[8 * (r - 1) + j]!) : [...g]))
   const byRun = x.map((c) => {

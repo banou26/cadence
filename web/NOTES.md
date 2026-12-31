@@ -17643,3 +17643,25 @@ A further 23200 synthetic AVC and HEVC appends varied box widths, run
 offsets, empty runs, sync samples and the first byte beyond a payload.
 All 4256 accepted results and every error matched. Removing the end
 check changed 6912 cases. Refusing an exact end changed 2112.
+
+## Camera offsets for exact translations, 31 December 2026
+
+Compare the solver in 39d0a788 with the same code using the rounded
+position at each endpoint of a translation. The 48 recorded shots
+contained 122 systems. Of 20224 starting matrices, 18006 could use
+two positions directly. Starting each sum at the first frame of
+the interval can change a matrix. Comparing just the offsets and
+omitting the far edges changed 31688 decisions near the agreement
+threshold. Retaining the far-edge additions matched all 187224
+comparison cases and all 2714 synthetic systems, including 818
+mixed paths. All 16724 recorded checks matched.
+
+On a Ryzen AI 9 HX 370 in Node 26, run the original, the change
+and another copy of the original in separate processes, twice
+in each of the six orders. The median paired reduction in retired
+instructions was 16.26% for the minified solve, 3.63% for estimation
+and 1.99% including the rest of the host replay. Median paired CPU
+time fell 20.58% for the solve but rose 2.29% across the full replay.
+Two unchanged copies differed by 2.01% on the latter measure.
+These observations support a reduction in CPU work on translation
+paths. They do not establish a playback speed improvement.

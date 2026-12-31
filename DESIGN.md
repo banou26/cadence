@@ -2775,6 +2775,17 @@ The scanner reads the original colour planes, checks cuts and accumulates up to 
 luma plus the current scan batch. It releases luma that no later window needs before linking in float32.
 The linking pass gives up its buffers before judging the outputs.
 The order samples each track but the lead once, on the reference's frames.
+For a translation fit whose steps are all exact translations, add the
+offsets from positive zero in frame order. Subtract the two rounded
+endpoint positions to start each alignment, even for a single step.
+Add each run's start to the screen corners for the initial guess.
+Use the full matrix path on a nonfinite sum or any other transform.
+
+When the measured and initial motions both translate, agreement needs
+only the left and right shifts and the top and bottom shifts. At each
+far edge add its screen coordinate before subtracting it, in both
+motions. Rounding can change either the error or its strict threshold.
+
 In the banded camera solve all four corners have the same coefficients.
 Apply each Givens rotation to four right sides in the original order.
 Reject a measurement unless both endpoints identify existing runs.

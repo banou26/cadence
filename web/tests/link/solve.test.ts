@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import type { TrackOps, VoteJob } from '../../src/link/solve.ts'
 
 import { agrees, alike, banded, CORNERS, estimateOf, heldPairs, joinAll, judgeOf, leastSquares, median, misses, motionsOf, npMean, ordered, pairwise, pchipAt, project, redrawnOf, solveOf, TRACKS, zoomedOf } from '../../src/link/solve.ts'
-import { fit, samplerOf } from '../../src/link/chains.ts'
+import { fit, inverse, mul, samplerOf } from '../../src/link/chains.ts'
 import * as track from '../../src/record/track.ts'
 import { shift } from '../../src/seeds/host.ts'
 
@@ -712,6 +712,27 @@ describe('votes taken together', () => {
     expect(JSON.stringify(tracks)).toBe('[{"model":"identity","support":0.25,"size":[1080,1920],"frames":2}]')
   })
 
+  it('measures translations between the rounded endpoints and projects each run without a matrix solve', async () => {
+    const { pairs, chain } = extension(16)
+    for (const [q, pair] of pairs.entries()) pair.matrices[1] = T(1 / 3 + q / 71, -1 / 7 + q / 89)
+    const states = new Map<number, 'move' | 'hold'>(chain.states)
+    for (const q of [4, 5, 6]) { states.set(q, 'hold'); chain.picks.delete(q) }
+    const seen: { q: number, span: number, init: number[] }[] = []
+    const ops: TrackOps<number> = {
+      ...unused,
+      measure: async jobs => { seen.push(...jobs); return jobs.map(job => job.init) },
+    }
+    using projections = vi.spyOn(track, 'trackPoints')
+    const solved = await solveOf(ops, pairs, { ...chain, states }, 1, 17, [])
+    expect(projections).not.toHaveBeenCalled()
+    const path = [T(0)]
+    for (const m of solved.motions) path.push(mul(m, path.at(-1)!))
+    expect([...new Set(seen.map(j => j.span))]).toEqual([1, 2, 4])
+    expect(seen.some(j => j.span === 1 && j.init[2] !== solved.motions[j.q]![2])).toBe(true)
+    for (const { q, span, init } of seen) expect(init).toEqual(mul(path[q + span]!, inverse(path[q]!)))
+    expect(solved.guess).toEqual(solved.guess.map((_, i) => track.trackPoints(inverse(path[solved.run.indexOf(i)]!), CORNERS)))
+  })
+
   it('fits solved screen corners directly without rounding them back to offsets', async () => {
     const { pairs, chain } = extension(16)
     for (const [i, pair] of pairs.entries()) pair.matrices[1] = T(1 / 3 + i / 71, -1 / 7 + i / 89)
@@ -1064,6 +1085,22 @@ describe('the tracks\' host at its edges', () => {
     Object.defineProperty(b, 4, { get: later })
     expect(alike(a, b)).toBe(false)
     expect(later).not.toHaveBeenCalled()
+  })
+
+  it('checks the four distinct translation coordinates with both far-edge roundings', () => {
+    using compare = vi.spyOn(track, 'maxDifference')
+    expect(agrees(T(2, -4), T(2, -4))).toBe(true)
+    for (const motion of [(x: number) => T(x), (y: number) => T(0, y)]) {
+      // The far edge can increase either the difference or the tolerance.
+      expect(agrees(motion(1.0567567567567344), motion(2 / 37))).toBe(false)
+      expect(agrees(motion(1.0283783783783784), motion(1 / 37))).toBe(true)
+    }
+    expect(compare).not.toHaveBeenCalled()
+    for (const m of [S(1.001, 0, 0, 0), S(1, 0.001, 0, 0), [1, 0, 0, 0, 1, 0, 1e-5, 0, 1], [1, 0, 0, 0, 1, 0, 0, 0, 2]]) {
+      expect(agrees(m, T(0))).toBe(false)
+      expect(agrees(T(0), m)).toBe(false)
+    }
+    expect(compare).toHaveBeenCalledTimes(8)
   })
 
   it('keeps the strict corner bound and propagates an undefined projection through the largest difference', () => {

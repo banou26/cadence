@@ -223,6 +223,59 @@ describe('a follow\'s rules on made-up pairs', () => {
     expect(full.follows).toHaveLength(1)
   })
 
+  it('fits the same span of unpicked pairs once without projecting uninterrupted moves', async () => {
+    const pairs = Array.from({ length: 12 }, (_, q) => ({ matrices: [T(0), T(3 + q / 19), T(8)], supports: [0, 0.1, 0.1] }))
+    const qs = pairs.map((_, i) => i), picked = [0, 1, 10, 11]
+    const moves = new Map(picked.map((q) => [q, seed.shift(pairs[q]!.matrices[1]!)]))
+    const a = {
+      picks: new Map(picked.map((q) => [q, 1])), regions: new Map<number, number>(),
+      states: new Map(qs.map((q): [number, State] => [q, moves.has(q) ? 'move' : 'hold'])),
+    }
+    const b = {
+      picks: new Map(qs.map((q) => [q, 2])), regions: new Map<number, number>(),
+      states: new Map(qs.map((q): [number, State] => [q, 'move'])),
+    }
+    const expected = qs.slice(2, 10).map((q) => motionOf(fit(moves, q).expected))
+    const ops = scripted(0, () => [])
+    const seen: number[][] = []
+    ops.owned = async (asks) => {
+      for (const job of asks) if (job.hold) seen.push(job.own)
+      return asks.map(() => [10, 10])
+    }
+    using projections = vi.spyOn(seed, 'shift')
+    using fits = vi.spyOn(Math, 'sqrt')
+    await rigidOf(ops, pairs, [a, b])
+    const cost = [projections.mock.calls.length, fits.mock.calls.length]
+    expect(seen).toEqual(expected)
+    expect(cost).toEqual([4, 6])
+  })
+
+  it('indexes competing motions once by pair, including weak chains in their original order', async () => {
+    const pairs = Array.from({ length: 6 }, () => ({ matrices: [T(0), T(5), T(6), T(7), T(8)], supports: [0, 0.1, 0, 0.1, 0] }))
+    const group = (k: number, qs: number[]) => ({
+      picks: new Map(qs.map((q) => [q, k])), states: new Map(qs.map((q): [number, State] => [q, 'move'])), regions: new Map<number, number>(),
+    })
+    const a = group(1, [0, 1, 3, 4, 5]), weak = group(2, [0, 1, 2]), b = group(3, [1, 2, 3]), last = group(4, [1, 2])
+    a.states.set(2, 'hold')
+    const merged = [weak, a, b, last]
+    const jobs: number[][] = []
+    const ops = scripted(0, () => [])
+    ops.owned = async (asks) => {
+      for (const { q, others } of asks) jobs.push([q, ...others.map((m) => m[2]!)])
+      return asks.map(() => [8, 10])
+    }
+    using scanned = vi.spyOn(weak.picks, 'has')
+    const measured = await rigidOf(ops, pairs, merged)
+    expect(scanned).not.toHaveBeenCalled()
+    expect(measured.map((r) => r.rigid)).toEqual([false, true, true, false])
+    expect(jobs).toEqual([[0, 6], [1, 6, 7, 8], [3, 7], [4], [5], [2, 6, 7, 8], [1, 6, 5, 8], [2, 6, 8], [3, 5]])
+    const checked: number[] = []
+    jobs.length = 0
+    await rigidOf(ops, pairs, merged, (m) => checked.push(m[2]!))
+    expect(checked).toEqual([7, 6, 5, 8, 7, 6, 8, 7, 5])
+    expect(jobs).toHaveLength(6)
+  })
+
   it('projects a candidate once per chain search and forgets its shift before the next search', async () => {
     const pairs = Array.from({ length: 5 }, (_, q) => ({
       matrices: [T(0), T(5), T(-7)], supports: [0, q === 0 ? 0.02 : 0.002, 0],

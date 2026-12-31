@@ -2332,6 +2332,15 @@ its own history. Only a measured step updates the counts.
 A chain under half of the least support is never solved, also not beside the leading
 track. Do not measure its ownership, and count it as not rigid.
 
+For ownership, index the chains that picked each pair once, in
+the original chain order. Include weak picks as competitors and
+omit only the chain currently being tested.
+
+Project the moves for a chain only when a hold or redraw needs
+the curve. Between two unchanged moves, the closest two moves
+on each side give the same polynomial at every intervening pair.
+Keep the original extrapolation rule outside that interval.
+
 When measuring ownership, send the first state alone. Budget later groups
 at 40 ms using the highest time per projection so far, allowing one clock
 tick per measurement. If a group takes at least 1 ms per state including

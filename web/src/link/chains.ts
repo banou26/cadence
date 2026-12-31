@@ -1009,13 +1009,20 @@ export const rigidOf = async <R>(ops: Ops<R>, pairs: LinkPair[], merged: Chain<R
     for (const m of job.others) validate!(m)
   }
   const asks: OwnedJob[] = []
+  const picking: Chain<R>[][] = []
+  for (const chain of merged) for (const q of chain.picks.keys()) (picking[q] ??= []).push(chain)
   const groups = merged.map((chain, i) => {
     const start = asks.length
     if (supports[i]! < REF.WEAK) return { start, steps: 0, count: 0 }
-    const moves = new Map([...chain.picks].map(([q, k]) => [q, shift(pairs[q]!.matrices[k]!)]))
+    let sample: ReturnType<typeof samplerOf> | undefined
+    const at = (q: number) => {
+      sample ??= samplerOf(new Map([...chain.picks].map(([p, k]) => [p, shift(pairs[p]!.matrices[k]!)])))
+      return motionOf(sample(q))
+    }
     const jobs = [...chain.states].map(([q, state]) => {
-      const own = state === MOVE ? pairs[q]!.matrices[chain.picks.get(q)!]! : motionOf(fit(moves, q).expected)
-      const others = merged.filter((c) => c !== chain && c.picks.has(q)).map((c) => pairs[q]!.matrices[c.picks.get(q)!]!)
+      const own = state === MOVE ? pairs[q]!.matrices[chain.picks.get(q)!]! : at(q)
+      const others: Matrix[] = []
+      for (const c of picking[q] ?? []) if (c !== chain) others.push(pairs[q]!.matrices[c.picks.get(q)!]!)
       return { q, own, others, hold: state === HOLD }
     })
     const steps = jobs.filter((job) => !job.hold)

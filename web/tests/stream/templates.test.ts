@@ -10,8 +10,9 @@ const rewrite = (name: string, input: string) => spawnSync('awk', ['-f', resolve
 const copy = '        memcpy(buf, src, w * sizeof(pixel));\n'
 const rows = '#include "bit_depth_template.c"\n' + copy.repeat(3)
 
+const motionLoop = '    for (j = 0; j < nPbH >> sps->log2_min_pu_size; j++)'
 const predict = `#include "hevcdec.h"
-    for (j = 0; j < nPbH >> sps->log2_min_pu_size; j++)
+${motionLoop}
         memset(&l->tab_ipm[i], mode, n);
         memset(&l->tab_ipm[j], INTRA_DC, n);
         memset(&tab_ct_depth[i], depth, n);
@@ -22,6 +23,23 @@ const predict = `#include "hevcdec.h"
     s->hevcdsp.put_hevc_epel[0]();
     if (current_mv.pred_flag == PF_L0) {
 `
+
+it('writes the HEVC motion field before a missing reference can return', () => {
+  const assignment = `${motionLoop}
+        for (i = 0; i < nPbW >> sps->log2_min_pu_size; i++)
+            tab_mvf[(y_pu + j) * min_pu_width + x_pu + i] = current_mv;`
+  const references = [0, 1].map(n => `    if (current_mv.pred_flag & PF_L${n}) {
+        if (!ref${n} || !ref${n}->f) return;
+        hevc_await_progress(s, ref${n}, &current_mv.mv[${n}], y0, nPbH);
+    }`).join('\n')
+  const result = rewrite('predict', predict.replace(motionLoop, assignment + '\n' + references))
+  expect(result.status, result.stderr).toBe(0)
+  const guarded = /if \(!set_prediction_motion\([^;{}]+&current_mv\)\)\s*$/
+  const at = result.stdout.indexOf(assignment + '\n' + references)
+  expect(at).toBeGreaterThan(0)
+  expect(result.stdout.slice(0, at)).toMatch(guarded)
+  expect(result.stdout.indexOf('whole_prediction(')).toBeGreaterThan(at + assignment.length + references.length)
+})
 
 it.for([
   ['rows', rows, 'copy_edge_row(', 3],

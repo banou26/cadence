@@ -1449,10 +1449,11 @@ it.for(['ready', 'absent', 'failed', 'unsupported', 'portable', 'both failed'])(
   } finally { probe.resolve(false) }
 })
 
-it.for(['hide', 'end', 'close', 'evict'])('releases the verified probe when a pending adapter outlives the group (%s)', async what => {
+it.for(['hide', 'retry', 'end', 'close', 'evict'])('releases the verified probe when a pending adapter outlives the group (%s)', async what => {
   if (what === 'evict') mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 96))
   const { requestAdapter, requestDevice, adapter } = await startupGpu()
   const pending = Promise.withResolvers<typeof adapter>()
+  if (what === 'retry') requestAdapter.mockResolvedValueOnce(null)
   requestAdapter.mockReturnValueOnce(pending.promise)
   const reader = { close: vi.fn(), slide: vi.fn() }
   mock.native.mockImplementationOnce(async (_feed, _first, _signal, options) => {
@@ -1463,22 +1464,25 @@ it.for(['hide', 'end', 'close', 'evict'])('releases the verified probe when a pe
   const { handle, sent } = setup()
   handle(fragment(0, 73))
   await nextTurn()
-  expect(requestAdapter).toHaveBeenCalledOnce()
+  const attempts = what === 'retry' ? 2 : 1
+  expect(requestAdapter).toHaveBeenCalledTimes(attempts)
   if (what === 'close') handle({ type: 'give-end', from: 0, to: 0 })
   else if (what === 'evict') handle(fragment(73, 48))
-  else handle({ ...clock(2, 0, false), background: what === 'hide', ended: what === 'end' })
+  else handle({ ...clock(2, 0, false), background: what === 'hide' || what === 'retry', ended: what === 'end' })
   expect(reader.close).toHaveBeenCalledOnce()
   await nextTurn()
   expect(requestDevice).toHaveBeenCalledTimes(Number(what === 'evict'))
-  if (what === 'hide' || what === 'end') {
+  if (what === 'hide' || what === 'retry' || what === 'end') {
     handle(clock(3, 0, false))
     await nextTurn()
   }
   const reopened = Number(what !== 'close')
+  expect(requestAdapter).toHaveBeenCalledTimes(attempts + reopened)
   expect(requestDevice).toHaveBeenCalledTimes(reopened)
   expect(sent.filter(m => m.type === 'ready')).toHaveLength(reopened)
   pending.resolve(adapter)
   await nextTurn()
+  expect(requestAdapter).toHaveBeenCalledTimes(attempts + reopened)
   expect(requestDevice).toHaveBeenCalledTimes(reopened)
   expect(sent.filter(m => m.type === 'ready')).toHaveLength(reopened)
   expect(reader.close).toHaveBeenCalledOnce()

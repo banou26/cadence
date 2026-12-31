@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { Judged, TrackOps } from '../../src/link/solve.ts'
 import type { Matrix } from '../../src/seeds/host.ts'
@@ -64,12 +64,17 @@ it('submits carried regions before the first alignment without a texture read on
     picks: new Map(keys.map(q => [q, 1])), regions: new Map(keys.map(q => [q, region])),
   }
   const pairs = keys.map(() => ({ matrices: [IDENTITY_MATRIX, translation(8, 0)], models: ['identity', 'translation'], supports: [0, 0.1] }))
-  const initial = card.stats.asks, from = r.calls.length
+  const initial = card.stats.asks
+  using take = vi.spyOn(card, 'take')
+  using submit = vi.spyOn(r.device.queue, 'submit')
   const result = await solveOf({ ...tr.ops, canSkipSample: tr.canSkipSample }, pairs, chain, 2, 13, [])
   expect(result.todo).toHaveLength(12 + 11 + 9)
   expect(card.stats.asks).toBe(initial)
-  const first = r.calls.slice(from).find(c => c.startsWith('submit '))
-  expect(first).toMatch(/^submit #[0-9]+ #[0-9]+$/)
+  const carried = take.mock.results[0]!.value.buffers
+  expect(carried).toHaveLength(1)
+  const first = submit.mock.calls[0]![0]
+  expect(first).toHaveLength(2)
+  expect(first[0]).toBe(carried[0])
   expect(r.stale).toEqual([])
   expect(card.take().buffers).toEqual([])
   end()

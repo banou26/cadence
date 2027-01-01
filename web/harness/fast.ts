@@ -1,6 +1,6 @@
 import type { Power } from '../src/device.ts'
 
-import { bind, dispatch, open, pipeline, read, storage } from '../src/device.ts'
+import { bind, dispatch, open, pipeline, read, storage, uniform } from '../src/device.ts'
 import { fastOn } from '../src/fast/index.ts'
 import { f16bits, H, W } from '../src/host.ts'
 import { STEP } from '../src/record/timeline.ts'
@@ -121,5 +121,44 @@ fn testNeighbours(@builtin(global_invocation_id) id: vec3u) {
     const actual = new Uint32Array(await read(device, result))
     for (let i = 0; i < expected.length; i++) if (actual[i] !== expected[i]) differences++
     return { words: blocks * 48, neighbours: expected.length, differences, errors: [...uncaptured] }
+  } finally { device.destroy() }
+}
+
+/** Compare both sampling paths across every tile boundary and the short bottom row. */
+export const gateTiles = async (power: Power) => {
+  const { device, uncaptured } = await open(power)
+  try {
+    const width = 960, height = 540
+    const random = lcg(613)
+    const input = () => {
+      const pixels = new Uint8Array(4 * width * height)
+      for (let i = 0; i < pixels.length; i += 4) pixels[i] = Math.floor(random() * 256)
+      const texture = device.createTexture({
+        size: [width, height], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      })
+      device.queue.writeTexture({ texture }, pixels, { bytesPerRow: width * 4 }, [width, height])
+      return texture.createView()
+    }
+    const warp = new Float32Array([1, 0, -15.75, 1, 0, 1, 17.25, 2 / 255, 0, 0, 0, 0])
+    new Uint32Array(warp.buffer, 32).set([width, height, 1, 0])
+    const shared = [input(), input(), device.createSampler({ magFilter: 'linear', minFilter: 'linear' }), uniform(device, warp)]
+    const blockBytes = 60 * 34 * 32
+    const previous = storage(device, Uint32Array.from({ length: blockBytes / 4 }, () => Math.floor(random() * 2 ** 32)))
+    const run = async (tiledVotes: number) => {
+      const [mean, gate] = await Promise.all(['tileMean540', 'gate540'].map(name =>
+        pipeline(device, name, fastWgsl, { tiledVotes }, name)))
+      const means = storage(device, 30 * 17 * 32)
+      const still = storage(device, blockBytes), counts = storage(device, blockBytes), unsupported = storage(device, blockBytes)
+      dispatch(device, mean!, bind(device, mean!, [...shared, means]), [30, 17])
+      dispatch(device, gate!, bind(device, gate!, [...shared, means, previous, still, counts, previous, unsupported]), [60, 34])
+      return Promise.all([means, still, counts, unsupported].map(async b => new Uint32Array(await read(device, b))))
+    }
+    const direct = await run(0)
+    const tiled = await run(1)
+    return {
+      words: direct.map(v => v.length),
+      same: direct.map((v, i) => v.some(x => x !== 0) && v.every((x, k) => x === tiled[i]![k])),
+      errors: [...uncaptured],
+    }
   } finally { device.destroy() }
 }

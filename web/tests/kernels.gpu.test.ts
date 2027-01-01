@@ -372,6 +372,13 @@ onBoth('the experimental camera tracker', (power) => {
     expect(r).toEqual({ words: 12576, neighbours: 956 * 536, differences: 0, errors: [] })
   })
 
+  it('keeps the tile means, masks and counts identical across the direct and shared reads', async () => {
+    const r = await call(page, 'gateTiles', [power])
+    expect(r.errors).toEqual([])
+    expect(r.words).toEqual([4080, 16320, 16320, 16320])
+    expect(r.same).toEqual([true, true, true, true])
+  })
+
   it('follows a four-pixel pan and rejects a featureless repeat', async () => {
     const r = await call(page, 'fastPan', [power])
     expect(r.errors).toEqual([])

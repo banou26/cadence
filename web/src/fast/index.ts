@@ -1,0 +1,1498 @@
+// Fast Track 2 + Track 3 WebGPU engine:
+// 4-level pyramid, bucketed Shi-Tomasi corners, workgroup-per-corner FB PyrLK with whip-pan warm start,
+// JS RANSAC + 4-DoF similarity + Huber IRLS, and direct 540p +/-0.5 px bidirectional 3-frame gate.
+
+import type { Gpu } from '../device.ts'
+import type { GateAsk } from '../analyse/shadow.ts'
+import type { Held, Reading, Readings, Shot } from '../record/index.ts'
+import type { Track } from '../record/track.ts'
+
+import { bind, pipeline, storage, uniform } from '../device.ts'
+import { around } from '../gate/evidence.ts'
+import { isGraphic, lastingOf, longOf, looksOf, OFF, SLOW, speedOf, stepBetween } from '../gate/order.ts'
+import { H, SUPPORT, W } from '../host.ts'
+import { instantsOf } from '../record/timeline.ts'
+import { matrixOf, mul } from '../record/track.ts'
+import fastWgsl from '../wgsl/fast.wgsl?raw'
+
+const W540 = 960
+const H540 = 540
+const PYR_DIMS = [
+  [960, 540],
+  [480, 270],
+  [240, 135],
+  [120, 68],
+] as const
+const TILES_X = 30
+const TILES_Y = 17
+const MAX_CORNERS = TILES_X * TILES_Y * 2 // 1,020 corners (2 per 32x32 tile)
+const WG_X = 60
+const WG_Y = 34
+const STAT_WORDS = WG_X * WG_Y * 8 // 16,320 u32s (65 KiB)
+const TILE_MEANS_BYTES = TILES_X * TILES_Y * 32
+const BLOCKS_BYTES = WG_X * WG_Y * 32 // 8 u32s per 16x16 workgroup
+const CORNER_BYTES = MAX_CORNERS * 16
+
+const SIN_015 = 0.1494
+
+export type Affine2x3 = [number, number, number, number, number, number]
+
+export type FastDiag = {
+  count: number
+  nPairs: number
+  fastest: number
+  maxChangedShare: number
+  p75ChangedShare: number
+  medMovingEmShare: number
+  p75MovingEmShare: number
+  medMovingBothShare: number
+  p75MovingBothShare: number
+  secHits: number
+  activePairs: number
+  st3BadFrac: number
+  medJumpInl: number
+  steppedRatio: number
+  restFrac: number
+  heldFrac: number
+  simFrac: number
+  cuts: number
+  rawLowCorners: number
+  maxStill1080Share: number
+  graphicPixels: number
+  zoneBlocks: number
+  refuse: string | null
+}
+
+export type FastResult = {
+  verdict: 'moved' | 'repeat'
+  why: string
+  shot?: Shot
+  independentShare: number
+  autoRefusal?: string
+  pairs: number
+  track?: Track
+  diag?: FastDiag
+  stats: {
+    msTotal: number
+    fadeFallbacks: number
+    simPairs: number
+    cuts: number
+    secHits: number
+    activePairs: number
+    heldPairs: number
+  }
+}
+
+export type PairMeta = {
+  dx1080: number
+  dy1080: number
+  step1080: number
+  cornerStep1080: number
+  inl: number
+  dragRatio: number
+  dragJudged: number
+  lowCorners: boolean
+  isSim: boolean
+  secRigid: boolean
+}
+
+export type GateRes = {
+  st3Win: number
+  emWin: number
+  bothWin: number
+  emShare: number
+  bothUnsupShare: number
+  changedShare: number
+}
+
+const STILL_1080_W = 958
+const STILL_1080_H = 538
+const STILL_1080_THR = 0.00020
+
+const inv2x3 = ([a, b, tx, c, d, ty]: Affine2x3): Affine2x3 => {
+  const det = a * d - b * c
+  if (Math.abs(det) < 1e-12) return [1, 0, 0, 0, 1, 0]
+  const id = 1 / det
+  return [d * id, -b * id, (b * ty - d * tx) * id, -c * id, a * id, (c * tx - a * ty) * id]
+}
+
+/** Compose two 2x3 affine transforms: apply `first` then `second`. */
+export const compose2x3 = (second: Affine2x3, first: Affine2x3): Affine2x3 => [
+  second[0] * first[0] + second[1] * first[3],
+  second[0] * first[1] + second[1] * first[4],
+  second[0] * first[2] + second[1] * first[5] + second[2],
+  second[3] * first[0] + second[4] * first[3],
+  second[3] * first[1] + second[4] * first[4],
+  second[3] * first[2] + second[4] * first[5] + second[5],
+]
+
+/** Maximum corner displacement in 1080p pixels for a 540p 2x3 transform. */
+export const cornerDisp = (m: Affine2x3): number => {
+  let best = 0
+  for (const [x, y] of [[0, 0], [W540, 0], [0, H540], [W540, H540]] as const) {
+    const dx = m[0] * x + m[1] * y + m[2] - x
+    const dy = m[3] * x + m[4] * y + m[5] - y
+    const d2 = dx * dx + dy * dy
+    if (d2 > best) best = d2
+  }
+  return Math.sqrt(best) * 2
+}
+
+const medianOf = (arr: Float32Array, len: number): number => {
+  if (len <= 0) return 0
+  const copy = arr.subarray(0, len).slice().sort()
+  const mid = len >> 1
+  return len & 1 ? copy[mid]! : 0.5 * (copy[mid - 1]! + copy[mid]!)
+}
+
+/** Deterministic single-point consensus translation fit + 3-iter Huber IRLS. */
+export const fitTranslation = (
+  p0x: Float32Array,
+  p0y: Float32Array,
+  p1x: Float32Array,
+  p1y: Float32Array,
+  n: number,
+  thresh = 0.75,
+) => {
+  const dx = new Float32Array(n)
+  const dy = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    dx[i] = p1x[i]! - p0x[i]!
+    dy[i] = p1y[i]! - p0y[i]!
+  }
+  const thresh2 = thresh * thresh
+  const candsX: number[] = [medianOf(dx, n)]
+  const candsY: number[] = [medianOf(dy, n)]
+  const step = Math.max(1, Math.floor(n / 80))
+  for (let i = 0; i < n; i += step) {
+    candsX.push(dx[i]!)
+    candsY.push(dy[i]!)
+  }
+  let bestInl = -1
+  let bestClip = Infinity
+  let tx = candsX[0]!
+  let ty = candsY[0]!
+  for (let c = 0; c < candsX.length; c++) {
+    const cx = candsX[c]!
+    const cy = candsY[c]!
+    let inl = 0
+    let clip = 0
+    for (let i = 0; i < n; i++) {
+      const ex = dx[i]! - cx
+      const ey = dy[i]! - cy
+      const d2 = ex * ex + ey * ey
+      if (d2 <= thresh2) {
+        inl++
+        clip += Math.sqrt(d2)
+      } else {
+        clip += thresh
+      }
+    }
+    if (inl > bestInl || (inl === bestInl && clip < bestClip)) {
+      bestInl = inl
+      bestClip = clip
+      tx = cx
+      ty = cy
+    }
+  }
+  const mask = new Uint8Array(n)
+  for (let it = 0; it < 3; it++) {
+    let sx = 0
+    let sy = 0
+    let sw = 0
+    for (let i = 0; i < n; i++) {
+      const ex = dx[i]! - tx
+      const ey = dy[i]! - ty
+      const d2 = ex * ex + ey * ey
+      if (d2 <= thresh2) {
+        mask[i] = 1
+        const r = Math.sqrt(d2)
+        const w = r <= 0.35 ? 1 : 0.35 / r
+        sx += dx[i]! * w
+        sy += dy[i]! * w
+        sw += w
+      } else {
+        mask[i] = 0
+      }
+    }
+    if (sw > 0) {
+      tx = sx / sw
+      ty = sy / sw
+    }
+  }
+  const errs = new Float32Array(n)
+  let inlCnt = 0
+  let sumSq = 0
+  for (let i = 0; i < n; i++) {
+    const ex = dx[i]! - tx
+    const ey = dy[i]! - ty
+    const d2 = ex * ex + ey * ey
+    if (d2 <= thresh2) {
+      mask[i] = 1
+      errs[inlCnt++] = Math.sqrt(d2)
+      sumSq += d2
+    } else {
+      mask[i] = 0
+      sumSq += thresh2
+    }
+  }
+  return {
+    m: [1, 0, tx, 0, 1, ty] as Affine2x3,
+    mask,
+    inliers: inlCnt,
+    medErr: inlCnt > 0 ? medianOf(errs, inlCnt) : 99,
+    sumSq,
+  }
+}
+
+// Solve 4x4 symmetric positive definite system via Gaussian elimination with partial pivoting.
+const solve4 = (A: Float64Array, b: Float64Array): number[] | undefined => {
+  const M = Array.from({ length: 4 }, (_, r) => [A[r * 4]!, A[r * 4 + 1]!, A[r * 4 + 2]!, A[r * 4 + 3]!, b[r]!])
+  for (let c = 0; c < 4; c++) {
+    let p = c
+    for (let r = c + 1; r < 4; r++) if (Math.abs(M[r]![c]!) > Math.abs(M[p]![c]!)) p = r
+    if (Math.abs(M[p]![c]!) < 1e-12) return undefined
+    const tmp = M[c]!
+    M[c] = M[p]!
+    M[p] = tmp
+    const piv = M[c]![c]!
+    for (let r = c + 1; r < 4; r++) {
+      const f = M[r]![c]! / piv
+      if (f !== 0) for (let k = c; k <= 4; k++) M[r]![k] = M[r]![k]! - f * M[c]![k]!
+    }
+  }
+  const x = [0, 0, 0, 0]
+  for (let r = 3; r >= 0; r--) {
+    let s = M[r]![4]!
+    for (let k = r + 1; k < 4; k++) s -= M[r]![k]! * x[k]!
+    x[r] = s / M[r]![r]!
+  }
+  return x
+}
+
+/** Deterministic 4-DoF similarity RANSAC (2-point hypotheses) + 2-iter Huber IRLS. */
+export const fitSimilarity = (
+  p0x: Float32Array,
+  p0y: Float32Array,
+  p1x: Float32Array,
+  p1y: Float32Array,
+  n: number,
+  thresh = 0.75,
+) => {
+  if (n < 12) return undefined
+  const thresh2 = thresh * thresh
+  let bestInl = -1
+  let bestM: Affine2x3 | undefined
+  const trials = Math.min(160, Math.floor((n * (n - 1)) / 2))
+  const strideA = Math.max(1, Math.floor(n / 17))
+  const strideB = Math.max(1, Math.floor(n / 2))
+  for (let t = 0; t < trials; t++) {
+    const i = (t * strideA) % n
+    const j = (i + strideB + (t * 7) % Math.max(1, n - 1)) % n
+    if (i === j) continue
+    const ux = p0x[j]! - p0x[i]!
+    const uy = p0y[j]! - p0y[i]!
+    const d2 = ux * ux + uy * uy
+    if (d2 < 400) continue
+    const vx = p1x[j]! - p1x[i]!
+    const vy = p1y[j]! - p1y[i]!
+    const a = (ux * vx + uy * vy) / d2
+    const b = (ux * vy - uy * vx) / d2
+    const scale = Math.sqrt(a * a + b * b)
+    if (Math.abs(scale - 1) > 0.15 || a < 0 || Math.abs(b) > scale * SIN_015) continue
+    const tx = p1x[i]! - (a * p0x[i]! - b * p0y[i]!)
+    const ty = p1y[i]! - (b * p0x[i]! + a * p0y[i]!)
+    let inl = 0
+    for (let k = 0; k < n; k++) {
+      const ex = a * p0x[k]! - b * p0y[k]! + tx - p1x[k]!
+      const ey = b * p0x[k]! + a * p0y[k]! + ty - p1y[k]!
+      if (ex * ex + ey * ey <= thresh2) inl++
+    }
+    if (inl > bestInl) {
+      bestInl = inl
+      bestM = [a, -b, tx, b, a, ty]
+    }
+  }
+  if (!bestM || bestInl < 12) return undefined
+  let m = bestM
+  const mask = new Uint8Array(n)
+  const A = new Float64Array(16)
+  const rhs = new Float64Array(4)
+  const cx = W540 * 0.5
+  const cy = H540 * 0.5
+  for (let it = 0; it < 2; it++) {
+    let a00 = 0
+    let a02 = 0
+    let a03 = 0
+    let a11 = 0
+    let a12 = 0
+    let a13 = 0
+    let a22 = 0
+    let a33 = 0
+    let b0 = 0
+    let b1 = 0
+    let b2 = 0
+    let b3 = 0
+    let inl = 0
+    for (let k = 0; k < n; k++) {
+      const x = p0x[k]!
+      const y = p0y[k]!
+      const ex = m[0] * x + m[1] * y + m[2] - p1x[k]!
+      const ey = m[3] * x + m[4] * y + m[5] - p1y[k]!
+      const d2 = ex * ex + ey * ey
+      if (d2 <= thresh2) {
+        mask[k] = 1
+        inl++
+        const r = Math.sqrt(d2)
+        const w = r <= 0.35 ? 1 : 0.35 / r
+        const xc = x - cx
+        const yc = y - cy
+        const xpc = p1x[k]! - cx
+        const ypc = p1y[k]! - cy
+        const r2 = xc * xc + yc * yc
+        a00 += w * r2
+        a02 += w * xc
+        a03 += w * yc
+        a11 += w * r2
+        a12 += -w * yc
+        a13 += w * xc
+        a22 += w
+        a33 += w
+        b0 += w * (xc * xpc + yc * ypc)
+        b1 += w * (-yc * xpc + xc * ypc)
+        b2 += w * xpc
+        b3 += w * ypc
+      } else {
+        mask[k] = 0
+      }
+    }
+    if (inl < 12) return undefined
+    A[0] = a00; A[1] = 0;   A[2] = a02; A[3] = a03
+    A[4] = 0;   A[5] = a11; A[6] = a12; A[7] = a13
+    A[8] = a02; A[9] = a12; A[10] = a22; A[11] = 0
+    A[12] = a03; A[13] = a13; A[14] = 0; A[15] = a33
+    rhs[0] = b0; rhs[1] = b1; rhs[2] = b2; rhs[3] = b3
+    const sol = solve4(A, rhs)
+    if (!sol) return undefined
+    const a = sol[0]!
+    const b = sol[1]!
+    const tx = sol[2]! + cx - a * cx + b * cy
+    const ty = sol[3]! + cy - b * cx - a * cy
+    m = [a, -b, tx, b, a, ty]
+  }
+  const scale = Math.sqrt(m[0] * m[0] + m[3] * m[3])
+  if (Math.abs(scale - 1) > 0.15 || m[0] < 0 || Math.abs(m[3]) > scale * SIN_015) return undefined
+  const errs = new Float32Array(n)
+  let inlCnt = 0
+  let sumSq = 0
+  for (let k = 0; k < n; k++) {
+    const ex = m[0] * p0x[k]! + m[1] * p0y[k]! + m[2] - p1x[k]!
+    const ey = m[3] * p0x[k]! + m[4] * p0y[k]! + m[5] - p1y[k]!
+    const d2 = ex * ex + ey * ey
+    if (d2 <= thresh2) {
+      mask[k] = 1
+      errs[inlCnt++] = Math.sqrt(d2)
+      sumSq += d2
+    } else {
+      mask[k] = 0
+      sumSq += thresh2
+    }
+  }
+  if (inlCnt < 12) return undefined
+  return { m, mask, inliers: inlCnt, scale, sinAngle: m[3] / scale, medErr: medianOf(errs, inlCnt), sumSq }
+}
+
+/** Decide whether 3-frame periodic or SD stationary detail requires keeping the original video. */
+export const periodicRefusal = (
+  medPer3Share: number,
+  medStat3Share: number,
+  smallSource: boolean,
+  hasZone = false,
+): string | undefined =>
+  medPer3Share >= (smallSource ? 0.008 : 0.012) || (smallSource && !hasZone && medPer3Share + medStat3Share >= 0.008)
+    ? 'layers are switched off: stationary detail holds still over one moving track'
+    : undefined
+
+/** Decide shot-level verdict, holds, and diagnostics from per-pair motion and gate summaries. */
+export const decideFastSummary = (
+  count: number,
+  pairMeta: readonly PairMeta[],
+  gateRes: readonly GateRes[],
+  fastest: number,
+  simPairs: number,
+  maxStill1080Share?: number,
+  zoneBlocks = 0,
+) => {
+  const nPairs = pairMeta.length
+  let realCuts = 0
+  let rawLowCorners = 0
+  let secHits = 0
+  let activePairs = 0
+  let st3Bad = 0
+  let movingPairs = 0
+  let restPairs = 0
+  let steppedTransitions = 0
+  let maxStep = 0
+  let maxChangedShare = 0
+  let shareSum = 0
+  const heldPairSet = new Set<number>()
+  const jumpInls: number[] = []
+  const movingEmShares: number[] = []
+  const movingBothShares: number[] = []
+  const changedShares: number[] = []
+
+  for (let i = 0; i < nPairs; i++) {
+    const pm = pairMeta[i]!
+    const gr = gateRes[i]!
+    if (pm.lowCorners) rawLowCorners++
+    const isRealCut = pm.lowCorners && gr.changedShare >= 0.35
+    if (isRealCut) realCuts++
+
+    maxStep = Math.max(maxStep, pm.cornerStep1080)
+    maxChangedShare = Math.max(maxChangedShare, gr.changedShare)
+    changedShares.push(gr.changedShare)
+    shareSum += gr.bothUnsupShare
+    if (pm.cornerStep1080 >= SLOW) movingPairs++
+    if (pm.cornerStep1080 >= 0.5) {
+      movingEmShares.push(gr.emShare)
+      if (i > 0) movingBothShares.push(gr.bothUnsupShare)
+    }
+    if (pm.cornerStep1080 < 0.45) restPairs++
+    if (pm.cornerStep1080 >= 1.5) jumpInls.push(pm.inl)
+    if (i > 0) {
+      const prevS = pairMeta[i - 1]!.cornerStep1080
+      if ((prevS < 0.45 && pm.cornerStep1080 >= 1.2) || (prevS >= 1.2 && pm.cornerStep1080 < 0.45)) steppedTransitions++
+    }
+    if (gr.emWin > 100 || pm.cornerStep1080 >= 0.5) activePairs++
+    const sec = pm.cornerStep1080 >= 0.8 && pm.secRigid && gr.emWin > 100 && gr.bothUnsupShare >= 0.015
+    if (sec) secHits++
+    const st3Flag = pm.cornerStep1080 >= 0.8 && gr.st3Win > 100
+    if (st3Flag) st3Bad++
+    const dragFlag = pm.dragRatio > 0.35 && pm.dragJudged >= 10 && gr.emWin > 120
+    if (
+      isRealCut ||
+      pm.cornerStep1080 > 150 ||
+      st3Flag ||
+      sec ||
+      (pm.inl < 0.60 && gr.bothWin > 180) ||
+      dragFlag
+    ) {
+      heldPairSet.add(i)
+    }
+  }
+
+  const movingFrac = nPairs > 0 ? movingPairs / nPairs : 0
+  const restFrac = nPairs > 0 ? restPairs / nPairs : 0
+  const steppedRatio = nPairs > 1 ? steppedTransitions / (nPairs - 1) : 0
+  const medJumpInl = jumpInls.length ? jumpInls.slice().sort((a, b) => a - b)[jumpInls.length >> 1]! : 1
+  const st3BadFrac = nPairs > 0 ? st3Bad / nPairs : 0
+  const heldFrac = nPairs > 0 ? heldPairSet.size / nPairs : 0
+  const indepShare = nPairs > 0 ? shareSum / nPairs : 0
+
+  const sortedEm = movingEmShares.slice().sort((x, y) => x - y)
+  const medMovingEmShare = sortedEm.length ? sortedEm[sortedEm.length >> 1]! : 0
+  const p75MovingEmShare = sortedEm.length ? sortedEm[Math.min(sortedEm.length - 1, Math.floor(0.75 * sortedEm.length))]! : 0
+
+  const sortedBoth = movingBothShares.slice().sort((x, y) => x - y)
+  const midB = sortedBoth.length >> 1
+  const medMovingBothShare = !sortedBoth.length
+    ? 0
+    : (sortedBoth.length & 1)
+      ? sortedBoth[midB]!
+      : 0.5 * (sortedBoth[midB - 1]! + sortedBoth[midB]!)
+  const p75MovingBothShare = sortedBoth.length ? sortedBoth[Math.min(sortedBoth.length - 1, Math.floor(0.75 * sortedBoth.length))]! : 0
+
+  const sortedChg = changedShares.slice().sort((x, y) => x - y)
+  const p75ChangedShare = sortedChg.length ? sortedChg[Math.min(sortedChg.length - 1, Math.floor(0.75 * sortedChg.length))]! : 0
+  const secMinHits = Math.min(5, Math.max(2, Math.ceil(0.30 * Math.max(1, activePairs))))
+  const simFrac = nPairs > 0 ? simPairs / nPairs : 0
+  const tooLittleMotion = maxStill1080Share !== undefined
+    ? maxStill1080Share < STILL_1080_THR
+    : maxChangedShare < SUPPORT
+
+  let refuse: string | undefined
+  let isLayersRefusal = false
+  if (count < 5) refuse = 'short'
+  else if (realCuts >= Math.max(1, Math.floor(0.15 * nPairs))) refuse = 'cuts'
+  else if (fastest < SLOW || (nPairs >= 10 && movingPairs < 2) || (movingFrac < 0.08 && maxStep < 2.0 && secHits === 0 && st3BadFrac < 0.25)) refuse = 'still camera'
+  else if (tooLittleMotion) refuse = 'the sampled colours show too little motion'
+  else if ((steppedRatio > 0.45 && restFrac > 0.35 && medJumpInl < 0.82) || (steppedRatio > 0.25 && restFrac > 0.30 && medJumpInl < 0.85)) refuse = 'stepped animation'
+  else if (
+    jumpInls.length >= 1 && (
+      (medJumpInl < 0.55 && !(medMovingBothShare < 0.004 && medMovingEmShare < 0.005 && p75MovingEmShare < 0.02 && restFrac < 0.30 && st3BadFrac < 0.05 && (simFrac >= 0.50 || maxStep >= 5))) ||
+      (medJumpInl < 0.65 && p75MovingEmShare >= 0.02)
+    )
+  ) {
+    refuse = 'no moving track was found'
+  } else if (
+    (movingBothShares.length >= 1 && medMovingBothShare >= 0.016) ||
+    (zoneBlocks === 0 && movingEmShares.length >= 3 && medMovingEmShare >= 0.022 && medJumpInl < 0.95)
+  ) {
+    refuse = 'layers are switched off: independent motion over 3%'
+    isLayersRefusal = true
+  } else if (secHits >= secMinHits && (secHits / Math.max(1, activePairs) >= 0.25 || secHits >= 0.12 * nPairs)) {
+    refuse = 'stationary detail contradicts the camera motion'
+  } else if (heldFrac > 0.50) {
+    refuse = 'over half held'
+  }
+
+  const diag: FastDiag = {
+    count,
+    nPairs,
+    fastest: Number(fastest.toFixed(3)),
+    maxChangedShare: Number(maxChangedShare.toFixed(5)),
+    p75ChangedShare: Number(p75ChangedShare.toFixed(5)),
+    medMovingEmShare: Number(medMovingEmShare.toFixed(5)),
+    p75MovingEmShare: Number(p75MovingEmShare.toFixed(5)),
+    medMovingBothShare: Number(medMovingBothShare.toFixed(5)),
+    p75MovingBothShare: Number(p75MovingBothShare.toFixed(5)),
+    secHits,
+    activePairs,
+    st3BadFrac: Number(st3BadFrac.toFixed(4)),
+    medJumpInl: Number(medJumpInl.toFixed(4)),
+    steppedRatio: Number(steppedRatio.toFixed(4)),
+    restFrac: Number(restFrac.toFixed(4)),
+    heldFrac: Number(heldFrac.toFixed(4)),
+    simFrac: Number(simFrac.toFixed(4)),
+    cuts: realCuts,
+    rawLowCorners,
+    maxStill1080Share: Number((maxStill1080Share ?? maxChangedShare).toFixed(6)),
+    graphicPixels: 0,
+    zoneBlocks: 0,
+    refuse: refuse ?? null,
+  }
+
+  return {
+    refuse,
+    isLayersRefusal,
+    independentShare: isLayersRefusal ? Math.max(medMovingBothShare, medMovingEmShare) : indepShare,
+    heldPairSet,
+    secHits,
+    activePairs,
+    diag,
+  }
+}
+
+const makePyrTextures = (device: GPUDevice) =>
+  PYR_DIMS.map(([w, h]) =>
+    device.createTexture({
+      size: [w, h],
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+    }),
+  )
+
+const to3x3 = (m: Affine2x3) => [m[0], m[1], m[2], m[3], m[4], m[5], 0, 0, 1]
+
+export const fastOn = async (g: Gpu) => {
+  const { device } = g
+  const [pLuma, pPyr, pNorm, pHarris, pLk, pMean, pGate, pStill, pMarkGraphic, pCountGraphic, pPeriodic] = await Promise.all([
+    pipeline(device, 'fast lumaTo540', fastWgsl, {}, 'lumaTo540'),
+    pipeline(device, 'fast pyrDown', fastWgsl, {}, 'pyrDown'),
+    pipeline(device, 'fast contrastNorm', fastWgsl, {}, 'contrastNorm'),
+    pipeline(device, 'fast harrisBuckets', fastWgsl, {}, 'harrisBuckets'),
+    pipeline(device, 'fast pyrlkFB', fastWgsl, {}, 'pyrlkFB'),
+    pipeline(device, 'fast tileMean540', fastWgsl, {}, 'tileMean540'),
+    pipeline(device, 'fast gate540', fastWgsl, {}, 'gate540'),
+    pipeline(device, 'fast still1080', fastWgsl, {}, 'still1080'),
+    pipeline(device, 'fast markGraphic1080', fastWgsl, {}, 'markGraphic1080'),
+    pipeline(device, 'fast countGraphic1080', fastWgsl, {}, 'countGraphic1080'),
+    pipeline(device, 'fast periodic1080', fastWgsl, {}, 'periodic1080'),
+  ])
+
+  const samp = device.createSampler({
+    magFilter: 'linear',
+    minFilter: 'linear',
+    addressModeU: 'clamp-to-edge',
+    addressModeV: 'clamp-to-edge',
+  })
+
+  const pyrA = makePyrTextures(device)
+  const pyrB = makePyrTextures(device)
+  const normA = makePyrTextures(device)
+  const normB = makePyrTextures(device)
+  const viewsA = pyrA.map((t) => t.createView())
+  const viewsB = pyrB.map((t) => t.createView())
+  const nViewsA = normA.map((t) => t.createView())
+  const nViewsB = normB.map((t) => t.createView())
+
+  const pyrUniforms = [1, 2, 3].map((lv) =>
+    uniform(device, new Uint32Array([PYR_DIMS[lv - 1]![0], PYR_DIMS[lv - 1]![1], PYR_DIMS[lv]![0], PYR_DIMS[lv]![1]])),
+  )
+  const normUniform = uniform(device, new Uint32Array([W540, H540, W540, H540]))
+  const lkUniform = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const lkArr = new Float32Array(4)
+
+  const cornersBuf = storage(device, CORNER_BYTES)
+  const flowsBuf = storage(device, CORNER_BYTES)
+  const cornersRead = device.createBuffer({ size: CORNER_BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const flowsRead = device.createBuffer({ size: CORNER_BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+
+  const tileMeansBuf = storage(device, TILE_MEANS_BYTES)
+  const tileMeansRead = device.createBuffer({ size: TILE_MEANS_BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const statA = storage(device, STAT_WORDS * 4)
+  const statB = storage(device, STAT_WORDS * 4)
+  const unsupA = storage(device, STAT_WORDS * 4)
+  const unsupB = storage(device, STAT_WORDS * 4)
+  const blocksBuf = storage(device, BLOCKS_BYTES)
+  const blocksRead = device.createBuffer({ size: BLOCKS_BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const gateUniform = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const gateUArr = new ArrayBuffer(48)
+  const gateUF32 = new Float32Array(gateUArr)
+  const gateUU32 = new Uint32Array(gateUArr)
+
+  const stillOut = device.createBuffer({ size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST })
+  const stillRead = device.createBuffer({ size: 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const stillUniforms = Array.from({ length: 8 }, (_, k) => uniform(device, new Uint32Array([k, 0, 0, 0])))
+
+  const gListBuf = device.createBuffer({ size: W * H * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  const gCountsBuf = device.createBuffer({ size: 258 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST })
+  const gCountsRead = device.createBuffer({ size: 258 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const gmUniforms = Array.from({ length: 30 }, () => device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }))
+  const gcUniform = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const gmArr = new ArrayBuffer(80)
+  const gmF32 = new Float32Array(gmArr)
+  const gmU32 = new Uint32Array(gmArr)
+  const gcArr = new Uint32Array(4)
+
+  const perCountsBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST })
+  const perCountsRead = device.createBuffer({ size: 64, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const perUniforms = Array.from({ length: 4 }, () => device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }))
+  const perArr = new ArrayBuffer(80)
+  const perF32 = new Float32Array(perArr)
+  const perU32 = new Uint32Array(perArr)
+
+  const encodePyrDown = (enc: GPUCommandEncoder, views: GPUTextureView[]) => {
+    for (let lv = 1; lv <= 3; lv++) {
+      const p = enc.beginComputePass()
+      p.setPipeline(pPyr)
+      p.setBindGroup(0, bind(device, pPyr, [views[lv - 1]!, views[lv]!, pyrUniforms[lv - 1]!]))
+      p.dispatchWorkgroups(Math.ceil(PYR_DIMS[lv]![0] / 16), Math.ceil(PYR_DIMS[lv]![1] / 16))
+      p.end()
+    }
+  }
+
+  const encodeBuildFrame = (enc: GPUCommandEncoder, lumaBuf: GPUBuffer, views: GPUTextureView[]) => {
+    const p0 = enc.beginComputePass()
+    p0.setPipeline(pLuma)
+    p0.setBindGroup(0, bind(device, pLuma, [lumaBuf, views[0]!]))
+    p0.dispatchWorkgroups(Math.ceil(W540 / 16), Math.ceil(H540 / 16))
+    p0.end()
+    encodePyrDown(enc, views)
+  }
+
+  const encodeNormFrame = (enc: GPUCommandEncoder, srcView0: GPUTextureView, dstViews: GPUTextureView[]) => {
+    const p0 = enc.beginComputePass()
+    p0.setPipeline(pNorm)
+    p0.setBindGroup(0, bind(device, pNorm, [srcView0, dstViews[0]!, normUniform]))
+    p0.dispatchWorkgroups(Math.ceil(W540 / 16), Math.ceil(H540 / 16))
+    p0.end()
+    encodePyrDown(enc, dstViews)
+  }
+
+  const encodeCornersAndLK = (enc: GPUCommandEncoder, pViews: GPUTextureView[], cViews: GPUTextureView[], initDx = 0, initDy = 0) => {
+    lkArr[0] = initDx
+    lkArr[1] = initDy
+    lkArr[2] = 0
+    lkArr[3] = 0
+    device.queue.writeBuffer(lkUniform, 0, lkArr)
+
+    const ph = enc.beginComputePass()
+    ph.setPipeline(pHarris)
+    ph.setBindGroup(0, bind(device, pHarris, [pViews[0]!, cornersBuf]))
+    ph.dispatchWorkgroups(TILES_X, TILES_Y)
+    ph.end()
+    const pl = enc.beginComputePass()
+    pl.setPipeline(pLk)
+    pl.setBindGroup(0, bind(device, pLk, [
+      pViews[0]!, pViews[1]!, pViews[2]!, pViews[3]!,
+      cViews[0]!, cViews[1]!, cViews[2]!, cViews[3]!,
+      samp, cornersBuf, flowsBuf, lkUniform,
+    ]))
+    pl.dispatchWorkgroups(MAX_CORNERS)
+    pl.end()
+    enc.copyBufferToBuffer(cornersBuf, 0, cornersRead, 0, CORNER_BYTES)
+    enc.copyBufferToBuffer(flowsBuf, 0, flowsRead, 0, CORNER_BYTES)
+  }
+
+  const encodeGate = (
+    enc: GPUCommandEncoder,
+    pView0: GPUTextureView,
+    cView0: GPUTextureView,
+    invM: Affine2x3,
+    movedFlag: boolean,
+    tauNorm: number,
+    prevStat: GPUBuffer,
+    currStat: GPUBuffer,
+    prevUnsup: GPUBuffer,
+    currUnsup: GPUBuffer,
+    hasPrevStat: boolean,
+  ) => {
+    gateUF32[0] = invM[0]
+    gateUF32[1] = invM[1]
+    gateUF32[2] = invM[2]
+    gateUF32[3] = movedFlag ? 1 : 0
+    gateUF32[4] = invM[3]
+    gateUF32[5] = invM[4]
+    gateUF32[6] = invM[5]
+    gateUF32[7] = tauNorm
+    gateUU32[8] = W540
+    gateUU32[9] = H540
+    gateUU32[10] = hasPrevStat ? 1 : 0
+    gateUU32[11] = 0
+    device.queue.writeBuffer(gateUniform, 0, gateUArr)
+
+    const pm = enc.beginComputePass()
+    pm.setPipeline(pMean)
+    pm.setBindGroup(0, bind(device, pMean, [pView0, cView0, samp, gateUniform, tileMeansBuf]))
+    pm.dispatchWorkgroups(TILES_X, TILES_Y)
+    pm.end()
+
+    const pg = enc.beginComputePass()
+    pg.setPipeline(pGate)
+    pg.setBindGroup(0, bind(device, pGate, [
+      pView0, cView0, samp, gateUniform, tileMeansBuf,
+      prevStat, currStat, blocksBuf, prevUnsup, currUnsup,
+    ]))
+    pg.dispatchWorkgroups(WG_X, WG_Y)
+    pg.end()
+    enc.copyBufferToBuffer(blocksBuf, 0, blocksRead, 0, BLOCKS_BYTES)
+    enc.copyBufferToBuffer(tileMeansBuf, 0, tileMeansRead, 0, TILE_MEANS_BYTES)
+  }
+
+  const readPairCorners = async () => {
+    await Promise.all([cornersRead.mapAsync(GPUMapMode.READ), flowsRead.mapAsync(GPUMapMode.READ)])
+    const pts = new Float32Array(cornersRead.getMappedRange().slice(0))
+    const flw = new Float32Array(flowsRead.getMappedRange().slice(0))
+    cornersRead.unmap()
+    flowsRead.unmap()
+    return { pts, flw }
+  }
+
+  const readGateStats = async (): Promise<GateRes & { tauNext: number, st3Blocks: Uint16Array }> => {
+    await Promise.all([blocksRead.mapAsync(GPUMapMode.READ), tileMeansRead.mapAsync(GPUMapMode.READ)])
+    const blk = new Uint32Array(blocksRead.getMappedRange().slice(0))
+    const tm = new Float32Array(tileMeansRead.getMappedRange().slice(0))
+    blocksRead.unmap()
+    tileMeansRead.unmap()
+
+    // Aggregate 2x2 adjacent 16x16 blocks into exact 32x32 window max (zero GPU write race).
+    const st3Blocks = new Uint16Array(WG_X * WG_Y)
+    let st3Win = 0
+    let emWin = 0
+    let bothWin = 0
+    let emSum = 0
+    let bothSum = 0
+    let changedSum = 0
+    let validSum = 0
+    for (let by = 0; by < WG_Y; by++) {
+      for (let bx = 0; bx < WG_X; bx++) {
+        const bIdx = by * WG_X + bx
+        const idx = bIdx * 8
+        st3Blocks[bIdx] = blk[idx]!
+        emSum += blk[idx + 1]!
+        bothSum += blk[idx + 2]!
+        changedSum += blk[idx + 3]!
+        validSum += blk[idx + 4]!
+        if (bx + 1 < WG_X && by + 1 < WG_Y) {
+          const i00 = idx
+          const i10 = (by * WG_X + bx + 1) * 8
+          const i01 = ((by + 1) * WG_X + bx) * 8
+          const i11 = ((by + 1) * WG_X + bx + 1) * 8
+          const s3 = blk[i00]! + blk[i10]! + blk[i01]! + blk[i11]!
+          const em = blk[i00 + 1]! + blk[i10 + 1]! + blk[i01 + 1]! + blk[i11 + 1]!
+          const bu = blk[i00 + 2]! + blk[i10 + 2]! + blk[i01 + 2]! + blk[i11 + 2]!
+          if (s3 > st3Win) st3Win = s3
+          if (em > emWin) emWin = em
+          if (bu > bothWin) bothWin = bu
+        }
+      }
+    }
+    let flatSum = 0
+    let flatN = 0
+    for (let t = 0; t < TILES_X * TILES_Y; t++) {
+      flatSum += tm[t * 8 + 4]!
+      flatN += tm[t * 8 + 5]!
+    }
+    const tauNext = flatN > 500 ? Math.min(7 / 255, Math.max(1.8 / 255, (flatSum / flatN) * 2.5)) : 2.0 / 255
+    return {
+      st3Win,
+      emWin,
+      bothWin,
+      emShare: validSum > 0 ? emSum / validSum : 0,
+      bothUnsupShare: validSum > 0 ? bothSum / validSum : 0,
+      changedShare: validSum > 0 ? changedSum / validSum : 0,
+      tauNext,
+      st3Blocks,
+    }
+  }
+
+  const collectInto = (
+    ptsArr: Float32Array,
+    flwArr: Float32Array,
+    d0x: Float32Array,
+    d0y: Float32Array,
+    d1x: Float32Array,
+    d1y: Float32Array,
+  ) => {
+    let init = 0
+    let ok = 0
+    for (let k = 0; k < MAX_CORNERS; k++) {
+      const o = k * 4
+      if (ptsArr[o + 3]! > 0.5) {
+        init++
+        if (flwArr[o + 3]! > 0.5) {
+          d0x[ok] = ptsArr[o]!
+          d0y[ok] = ptsArr[o + 1]!
+          d1x[ok] = ptsArr[o]! + flwArr[o]!
+          d1y[ok] = ptsArr[o + 1]! + flwArr[o + 1]!
+          ok++
+        }
+      }
+    }
+    return { init, ok }
+  }
+
+  const analyze = async (
+    luma: GPUBuffer[],
+    span: GateAsk['span'],
+    offset: number,
+    wanted: () => boolean,
+    smallSource = false,
+  ): Promise<FastResult> => {
+    const t0 = performance.now()
+    const count = luma.length
+    const nPairs = count - 1
+    if (nPairs < 1) {
+      return { verdict: 'repeat', why: 'too short', independentShare: 0, pairs: 0, stats: { msTotal: 0, fadeFallbacks: 0, simPairs: 0, cuts: 0, secHits: 0, activePairs: 0, heldPairs: 0 } }
+    }
+
+    const p0x = new Float32Array(MAX_CORNERS)
+    const p0y = new Float32Array(MAX_CORNERS)
+    const p1x = new Float32Array(MAX_CORNERS)
+    const p1y = new Float32Array(MAX_CORNERS)
+    const np0x = new Float32Array(MAX_CORNERS)
+    const np0y = new Float32Array(MAX_CORNERS)
+    const np1x = new Float32Array(MAX_CORNERS)
+    const np1y = new Float32Array(MAX_CORNERS)
+    const op0x = new Float32Array(MAX_CORNERS)
+    const op0y = new Float32Array(MAX_CORNERS)
+    const op1x = new Float32Array(MAX_CORNERS)
+    const op1y = new Float32Array(MAX_CORNERS)
+
+    const pairMats: Affine2x3[] = []
+    const pairMeta: PairMeta[] = []
+    const gateRes: GateRes[] = []
+    const pairSt3Blocks: Uint16Array[] = []
+
+    let fadeFallbacks = 0
+    let simPairs = 0
+    let tauNorm = 1.5 / 255
+    let prevOk = 0
+    let prevInl = 0
+    let prevCenterStep1080 = 0
+    let prevTx540 = 0
+    let prevTy540 = 0
+    let pendingGate: Promise<GateRes & { tauNext: number, st3Blocks: Uint16Array }> | undefined
+
+    {
+      const enc = device.createCommandEncoder()
+      encodeBuildFrame(enc, luma[0]!, viewsA)
+      device.queue.submit([enc.finish()])
+    }
+
+    for (let i = 0; i < nPairs; i++) {
+      if (!wanted()) {
+        if (pendingGate) await pendingGate.catch(() => undefined)
+        return { verdict: 'repeat', why: 'already playing', independentShare: 0, pairs: i, stats: { msTotal: performance.now() - t0, fadeFallbacks, simPairs, cuts: 0, secHits: 0, activePairs: 0, heldPairs: 0 } }
+      }
+      const pViews = (i & 1) === 0 ? viewsA : viewsB
+      const cViews = (i & 1) === 0 ? viewsB : viewsA
+      const pnViews = (i & 1) === 0 ? nViewsA : nViewsB
+      const cnViews = (i & 1) === 0 ? nViewsB : nViewsA
+      const prevStat = (i & 1) === 0 ? statA : statB
+      const currStat = (i & 1) === 0 ? statB : statA
+      const prevUnsup = (i & 1) === 0 ? unsupA : unsupB
+      const currUnsup = (i & 1) === 0 ? unsupB : unsupA
+
+      // Flush previous gate read before writing uniform for the next LK pass only if needed;
+      // lkUniform is separate from gateUniform so overlap stays intact.
+      const useWarm = prevOk >= 80 && prevInl >= 0.45 && prevCenterStep1080 >= 12
+      const initDx = useWarm ? prevTx540 : 0
+      const initDy = useWarm ? prevTy540 : 0
+
+      {
+        const enc = device.createCommandEncoder()
+        encodeBuildFrame(enc, luma[i + 1]!, cViews)
+        encodeCornersAndLK(enc, pViews, cViews, initDx, initDy)
+        device.queue.submit([enc.finish()])
+      }
+      const prevG = pendingGate ? await pendingGate : undefined
+      if (prevG) {
+        gateRes.push({
+          st3Win: prevG.st3Win,
+          emWin: prevG.emWin,
+          bothWin: prevG.bothWin,
+          emShare: prevG.emShare,
+          bothUnsupShare: prevG.bothUnsupShare,
+          changedShare: prevG.changedShare,
+        })
+        pairSt3Blocks.push(prevG.st3Blocks)
+        tauNorm = prevG.tauNext
+      }
+      let { pts, flw } = await readPairCorners()
+      let { init, ok } = collectInto(pts, flw, p0x, p0y, p1x, p1y)
+
+      // If whip-pan warm start yielded too few corners, retry once from zero offset.
+      if (useWarm && ok < 60) {
+        const enc = device.createCommandEncoder()
+        encodeCornersAndLK(enc, pViews, cViews, 0, 0)
+        device.queue.submit([enc.finish()])
+        const zData = await readPairCorners()
+        const { init: zInit, ok: zOk } = collectInto(zData.pts, zData.flw, np0x, np0y, np1x, np1y)
+        if (zOk > ok) {
+          p0x.set(np0x.subarray(0, zOk))
+          p0y.set(np0y.subarray(0, zOk))
+          p1x.set(np1x.subarray(0, zOk))
+          p1y.set(np1y.subarray(0, zOk))
+          pts = zData.pts
+          flw = zData.flw
+          init = zInit
+          ok = zOk
+        }
+      }
+
+      let preTr = ok >= 6 ? fitTranslation(p0x, p0y, p1x, p1y, ok, 0.75) : undefined
+
+      // Proactive fade/flash fallback via Z-score local-contrast normalization.
+      if (init < 120 || ok < Math.max(40, Math.floor(0.45 * Math.max(1, init))) || (preTr !== undefined && preTr.medErr > 0.25)) {
+        const enc = device.createCommandEncoder()
+        encodeNormFrame(enc, pViews[0]!, pnViews)
+        encodeNormFrame(enc, cViews[0]!, cnViews)
+        encodeCornersAndLK(enc, pnViews, cnViews, 0, 0)
+        device.queue.submit([enc.finish()])
+        const nData = await readPairCorners()
+        const { init: nInit, ok: nOk } = collectInto(nData.pts, nData.flw, np0x, np0y, np1x, np1y)
+        const nTr = nOk >= 6 ? fitTranslation(np0x, np0y, np1x, np1y, nOk, 0.75) : undefined
+        if ((nOk > ok * 1.15 && nOk >= 20) || (nOk >= 30 && preTr !== undefined && nTr !== undefined && nTr.medErr < preTr.medErr * 0.75)) {
+          p0x.set(np0x.subarray(0, nOk))
+          p0y.set(np0y.subarray(0, nOk))
+          p1x.set(np1x.subarray(0, nOk))
+          p1y.set(np1y.subarray(0, nOk))
+          pts = nData.pts
+          flw = nData.flw
+          init = nInit
+          ok = nOk
+          preTr = nTr
+          fadeFallbacks++
+        }
+      }
+
+      const lowCorners = ok < Math.max(8, Math.floor(0.06 * Math.max(1, init)))
+      let m: Affine2x3 = [1, 0, 0, 0, 1, 0]
+      let inlRatio = 0
+      let isSim = false
+      let dragTaken = 0
+      let dragJudged = 0
+
+      if (!lowCorners && ok >= 6) {
+        const tr = preTr ?? fitTranslation(p0x, p0y, p1x, p1y, ok, 0.75)
+        m = tr.m
+        inlRatio = tr.inliers / Math.max(1, ok)
+        const sim = fitSimilarity(p0x, p0y, p1x, p1y, ok, 0.75)
+        if (sim) {
+          const sDev = Math.abs(sim.scale - 1)
+          const aDev = Math.abs(sim.sinAngle)
+          if (
+            (sDev > 0.00025 || aDev > 0.00025) &&
+            sim.inliers >= Math.max(20, Math.floor(0.75 * tr.inliers)) &&
+            (sim.inliers > tr.inliers + Math.max(8, Math.floor(0.05 * ok)) ||
+              (sim.medErr < 0.70 * Math.max(tr.medErr, 0.02) && sim.inliers >= tr.inliers - 4) ||
+              (tr.inliers >= 40 && sim.inliers >= tr.inliers - 2 && tr.sumSq > 0.04 * ok && sim.sumSq < 0.72 * tr.sumSq))
+          ) {
+            m = sim.m
+            inlRatio = sim.inliers / Math.max(1, ok)
+            isSim = true
+            simPairs++
+          }
+        }
+      }
+
+      const cx = W540 * 0.5
+      const cy = H540 * 0.5
+      const tx540 = m[0] * cx + m[1] * cy + m[2] - cx
+      const ty540 = m[3] * cx + m[4] * cy + m[5] - cy
+      const dx1080 = tx540 * 2
+      const dy1080 = ty540 * 2
+      const step1080 = Math.sqrt(dx1080 * dx1080 + dy1080 * dy1080)
+      const cornerStep1080 = cornerDisp(m)
+
+      prevOk = ok
+      prevInl = inlRatio
+      prevCenterStep1080 = step1080
+      prevTx540 = tx540
+      prevTy540 = ty540
+
+      // Tighter 2-pass RANSAC secondary rigid layer detector on moving pairs (0.45 px @ 540p outlier cutoff).
+      let secRigid = false
+      if (!lowCorners && ok >= 6 && cornerStep1080 >= 0.8) {
+        let nOut = 0
+        for (let k = 0; k < ok; k++) {
+          const ex = m[0] * p0x[k]! + m[1] * p0y[k]! + m[2] - p1x[k]!
+          const ey = m[3] * p0x[k]! + m[4] * p0y[k]! + m[5] - p1y[k]!
+          if (ex * ex + ey * ey > 0.45 * 0.45) {
+            op0x[nOut] = p0x[k]!
+            op0y[nOut] = p0y[k]!
+            op1x[nOut] = p1x[k]!
+            op1y[nOut] = p1y[k]!
+            nOut++
+          }
+        }
+        if (nOut >= 16) {
+          const secTr = fitTranslation(op0x, op0y, op1x, op1y, nOut, 0.45)
+          let ocx = 0
+          let ocy = 0
+          for (let k = 0; k < nOut; k++) { ocx += op0x[k]!; ocy += op0y[k]! }
+          ocx /= nOut
+          ocy /= nOut
+          const mdx = m[0] * ocx + m[1] * ocy + m[2] - ocx
+          const mdy = m[3] * ocx + m[4] * ocy + m[5] - ocy
+          const sdx = (secTr.m[2] - mdx) * 2
+          const sdy = (secTr.m[5] - mdy) * 2
+          const sep1080 = Math.sqrt(sdx * sdx + sdy * sdy)
+          secRigid = secTr.inliers >= Math.max(15, Math.floor(0.04 * ok)) && sep1080 >= 1.2 && secTr.medErr <= 0.30
+        }
+      }
+
+      // Zero-FFT reversal / carried check from tracked corners.
+      if (!lowCorners && ok >= 6 && cornerStep1080 >= 1.5) {
+        for (let k = 0; k < ok; k++) {
+          const vx = p1x[k]! - p0x[k]!
+          const vy = p1y[k]! - p0y[k]!
+          const camX = m[0] * p0x[k]! + m[1] * p0y[k]! + m[2] - p0x[k]!
+          const camY = m[3] * p0x[k]! + m[4] * p0y[k]! + m[5] - p0y[k]!
+          const cm2 = camX * camX + camY * camY
+          if (cm2 >= 0.5625) {
+            dragJudged++
+            if (vx * camX + vy * camY < 0.25 * cm2) dragTaken++
+          }
+        }
+      }
+      const dragRatio = dragJudged >= 10 ? dragTaken / dragJudged : 0
+
+      // Composed 3-frame corner displacement catches slow pans and centered zooms.
+      let cumM: Affine2x3 = m
+      for (let k = i - 1; k >= Math.max(0, i - 2); k--) {
+        cumM = compose2x3(cumM, pairMats[k]!)
+      }
+      const movedFlag = cornerStep1080 >= 1.2 || cornerDisp(cumM) >= 0.70
+
+      pairMats.push(m)
+      pairMeta.push({ dx1080, dy1080, step1080, cornerStep1080, inl: inlRatio, dragRatio, dragJudged, lowCorners, isSim, secRigid })
+
+      // Submit Track 3 gate pass for pair i (overlaps CPU work of pair i+1).
+      {
+        const enc = device.createCommandEncoder()
+        encodeGate(enc, pViews[0]!, cViews[0]!, inv2x3(m), movedFlag, tauNorm, prevStat, currStat, prevUnsup, currUnsup, i > 0)
+        device.queue.submit([enc.finish()])
+        pendingGate = readGateStats()
+      }
+    }
+
+    if (pendingGate) {
+      const lastG = await pendingGate
+      gateRes.push({
+        st3Win: lastG.st3Win,
+        emWin: lastG.emWin,
+        bothWin: lastG.bothWin,
+        emShare: lastG.emShare,
+        bothUnsupShare: lastG.bothUnsupShare,
+        changedShare: lastG.changedShare,
+      })
+      pairSt3Blocks.push(lastG.st3Blocks)
+      tauNorm = lastG.tauNext
+    }
+
+    // Accumulate 3x3 track matrices in 1920x1080 coordinates (matching Cadence record/track.ts convention).
+    const matrices = new Float64Array(9 * count)
+    let cur: number[] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+    matrices.set(cur, 0)
+    let anySim = false
+    let maxCorner = 0
+    for (let i = 0; i < nPairs; i++) {
+      const m540 = pairMats[i]!
+      if (pairMeta[i]!.isSim) anySim = true
+      if (pairMeta[i]!.cornerStep1080 > maxCorner) maxCorner = pairMeta[i]!.cornerStep1080
+      const m1080: Affine2x3 = [m540[0], m540[1], m540[2] * 2, m540[3], m540[4], m540[5] * 2]
+      cur = mul(to3x3(m1080), cur)
+      matrices.set(cur, (i + 1) * 9)
+    }
+    const model: Track['model'] = anySim ? 'similarity' : maxCorner < 0.05 ? 'identity' : 'translation'
+    const track: Track = {
+      model,
+      support: 1,
+      size: [H, W],
+      frames: count,
+      ...(model !== 'identity' && { matrices }),
+    }
+    const fastest = speedOf(track)
+
+    // Evaluate compact 1080p 3x3 rough(id) check over up to 8 evenly spaced pairs in one encoder.
+    let maxStill1080Share = 0
+    if (nPairs > 0) {
+      const nPick = Math.min(8, nPairs)
+      const picked: number[] = []
+      const seen = new Set<number>()
+      for (let k = 0; k < nPick; k++) {
+        const p = nPick === 1 ? 0 : Math.round((k * (nPairs - 1)) / (nPick - 1))
+        if (!seen.has(p)) {
+          seen.add(p)
+          picked.push(p)
+        }
+      }
+      const sEnc = device.createCommandEncoder()
+      sEnc.clearBuffer(stillOut, 0, 32)
+      for (let k = 0; k < picked.length; k++) {
+        const p = picked[k]!
+        const ps = sEnc.beginComputePass()
+        ps.setPipeline(pStill)
+        ps.setBindGroup(0, bind(device, pStill, [luma[p]!, luma[p + 1]!, stillOut, stillUniforms[k]!]))
+        ps.dispatchWorkgroups(Math.ceil(STILL_1080_W / 16), Math.ceil(STILL_1080_H / 16))
+        ps.end()
+      }
+      sEnc.copyBufferToBuffer(stillOut, 0, stillRead, 0, 32)
+      device.queue.submit([sEnc.finish()])
+      await stillRead.mapAsync(GPUMapMode.READ)
+      const sCounts = new Uint32Array(stillRead.getMappedRange().slice(0))
+      stillRead.unmap()
+      let maxCnt = 0
+      for (let k = 0; k < picked.length; k++) {
+        if (sCounts[k]! > maxCnt) maxCnt = sCounts[k]!
+      }
+      maxStill1080Share = maxCnt / (STILL_1080_W * STILL_1080_H)
+    }
+
+    let graphicPixels = 0
+    let zoneBlocks = 0
+    let zone: Uint32Array | undefined
+    if (fastest >= SLOW && track.matrices && nPairs >= 4 && maxStill1080Share >= STILL_1080_THR) {
+      const looks = looksOf(track).slice(0, 30)
+      if (looks.length > 0) {
+        for (let k = 0; k < looks.length; k++) {
+          const [n, m] = looks[k]!
+          const fwd = stepBetween((q) => matrixOf(track, q), n, m)
+          const inv = stepBetween((q) => matrixOf(track, q), m, n)
+          gmF32[0] = fwd[0]!
+          gmF32[1] = fwd[1]!
+          gmF32[2] = fwd[2]!
+          gmF32[3] = OFF
+          gmF32[4] = fwd[3]!
+          gmF32[5] = fwd[4]!
+          gmF32[6] = fwd[5]!
+          gmF32[7] = 0
+          gmF32[8] = inv[0]!
+          gmF32[9] = inv[1]!
+          gmF32[10] = inv[2]!
+          gmF32[11] = 0
+          gmF32[12] = inv[3]!
+          gmF32[13] = inv[4]!
+          gmF32[14] = inv[5]!
+          gmF32[15] = 0
+          gmU32[16] = k
+          gmU32[17] = 0
+          gmU32[18] = 0
+          gmU32[19] = 0
+          device.queue.writeBuffer(gmUniforms[k]!, 0, gmArr)
+        }
+        const [long2, long3, long4] = longOf(looks)
+        gcArr[0] = lastingOf(looks)
+        gcArr[1] = long2
+        gcArr[2] = long3
+        gcArr[3] = long4
+        device.queue.writeBuffer(gcUniform, 0, gcArr)
+
+        const gEnc = device.createCommandEncoder()
+        gEnc.clearBuffer(gListBuf)
+        gEnc.clearBuffer(gCountsBuf)
+        const gx = Math.ceil(W / 16)
+        const gy = Math.ceil(H / 16)
+        for (let k = 0; k < looks.length; k++) {
+          const [n, m] = looks[k]!
+          const pm = gEnc.beginComputePass()
+          pm.setPipeline(pMarkGraphic)
+          pm.setBindGroup(0, bind(device, pMarkGraphic, [luma[n]!, luma[m]!, gListBuf, gmUniforms[k]!]))
+          pm.dispatchWorkgroups(gx, gy)
+          pm.end()
+        }
+        const pc = gEnc.beginComputePass()
+        pc.setPipeline(pCountGraphic)
+        pc.setBindGroup(0, bind(device, pCountGraphic, [gListBuf, gCountsBuf, gcUniform]))
+        pc.dispatchWorkgroups(gx, gy)
+        pc.end()
+        gEnc.copyBufferToBuffer(gCountsBuf, 0, gCountsRead, 0, 258 * 4)
+        device.queue.submit([gEnc.finish()])
+        await gCountsRead.mapAsync(GPUMapMode.READ)
+        const gCounts = new Uint32Array(gCountsRead.getMappedRange().slice(0))
+        gCountsRead.unmap()
+
+        const pixels = gCounts[0]!
+        const lasting = gCounts[1]!
+        graphicPixels = pixels
+        if (isGraphic({ pixels, lasting })) {
+          const rawZone = gCounts.slice(2, 258)
+          zone = around(rawZone)
+          for (let w = 0; w < zone.length; w++) {
+            let v = zone[w]!
+            while (v) {
+              v &= v - 1
+              zoneBlocks++
+            }
+          }
+          const inZone540 = (bx: number, by: number) => {
+            for (let oy = 0; oy < 2; oy++) {
+              const gy1 = by * 2 + oy
+              if (gy1 >= 68) continue
+              for (let ox = 0; ox < 2; ox++) {
+                const gx1 = bx * 2 + ox
+                if (gx1 >= 120) continue
+                const at = gy1 * 120 + gx1
+                if ((zone![at >> 5]! >>> (at & 31)) & 1) return true
+              }
+            }
+            return false
+          }
+          const masked = new Uint16Array(WG_X * WG_Y)
+          for (let i = 0; i < gateRes.length; i++) {
+            const src = pairSt3Blocks[i]!
+            for (let by = 0; by < WG_Y; by++) {
+              for (let bx = 0; bx < WG_X; bx++) {
+                const bIdx = by * WG_X + bx
+                masked[bIdx] = inZone540(bx, by) ? 0 : src[bIdx]!
+              }
+            }
+            let st3Win = 0
+            for (let by = 0; by < WG_Y - 1; by++) {
+              for (let bx = 0; bx < WG_X - 1; bx++) {
+                const i00 = by * WG_X + bx
+                const s3 = masked[i00]! + masked[i00 + 1]! + masked[i00 + WG_X]! + masked[i00 + WG_X + 1]!
+                if (s3 > st3Win) st3Win = s3
+              }
+            }
+            gateRes[i]!.st3Win = st3Win
+          }
+        }
+      }
+    }
+
+    const decided = decideFastSummary(count, pairMeta, gateRes, fastest, simPairs, maxStill1080Share, zoneBlocks)
+    decided.diag.graphicPixels = graphicPixels
+    decided.diag.zoneBlocks = zoneBlocks
+
+    if (!decided.refuse && fastest >= SLOW && track.matrices && nPairs >= 4) {
+      const cands: number[] = []
+      for (let p = 1; p < count - 1; p++) {
+        if (pairMeta[p - 1]!.cornerStep1080 >= 1.0 && pairMeta[p]!.cornerStep1080 >= 1.0) cands.push(p)
+      }
+      if (cands.length > 0) {
+        const nPick = Math.min(4, cands.length)
+        const picked: number[] = []
+        const seen = new Set<number>()
+        for (let k = 0; k < nPick; k++) {
+          const p = nPick === 1 ? cands[0]! : cands[Math.round((k * (cands.length - 1)) / (nPick - 1))]!
+          if (!seen.has(p)) {
+            seen.add(p)
+            picked.push(p)
+          }
+        }
+        const thr = Math.min(5 / 255, Math.max(2 / 255, tauNorm))
+        const perThr = Math.max(2 * thr, 0.018)
+        for (let k = 0; k < picked.length; k++) {
+          const p = picked[k]!
+          const toPrev = stepBetween((q) => matrixOf(track, q), p, p - 1)
+          const toNext = stepBetween((q) => matrixOf(track, q), p, p + 1)
+          perF32[0] = toPrev[0]!
+          perF32[1] = toPrev[1]!
+          perF32[2] = toPrev[2]!
+          perF32[3] = thr
+          perF32[4] = toPrev[3]!
+          perF32[5] = toPrev[4]!
+          perF32[6] = toPrev[5]!
+          perF32[7] = perThr
+          perF32[8] = toNext[0]!
+          perF32[9] = toNext[1]!
+          perF32[10] = toNext[2]!
+          perF32[11] = 0
+          perF32[12] = toNext[3]!
+          perF32[13] = toNext[4]!
+          perF32[14] = toNext[5]!
+          perF32[15] = 0
+          perU32[16] = k
+          perU32[17] = 0
+          perU32[18] = 0
+          perU32[19] = 0
+          device.queue.writeBuffer(perUniforms[k]!, 0, perArr)
+        }
+        const pEnc = device.createCommandEncoder()
+        pEnc.clearBuffer(perCountsBuf, 0, 64)
+        for (let k = 0; k < picked.length; k++) {
+          const p = picked[k]!
+          const pp = pEnc.beginComputePass()
+          pp.setPipeline(pPeriodic)
+          pp.setBindGroup(0, bind(device, pPeriodic, [luma[p - 1]!, luma[p]!, luma[p + 1]!, perCountsBuf, perUniforms[k]!]))
+          pp.dispatchWorkgroups(Math.ceil(STILL_1080_W / 16), Math.ceil(STILL_1080_H / 16))
+          pp.end()
+        }
+        pEnc.copyBufferToBuffer(perCountsBuf, 0, perCountsRead, 0, 64)
+        device.queue.submit([pEnc.finish()])
+        await perCountsRead.mapAsync(GPUMapMode.READ)
+        const pCounts = new Uint32Array(perCountsRead.getMappedRange().slice(0))
+        perCountsRead.unmap()
+        const perShares = new Float32Array(picked.length)
+        const statShares = new Float32Array(picked.length)
+        let validSlots = 0
+        for (let k = 0; k < picked.length; k++) {
+          const base = k * 4
+          const valid = pCounts[base + 2]!
+          if (valid > 0) {
+            perShares[validSlots] = pCounts[base]! / valid
+            statShares[validSlots] = pCounts[base + 1]! / valid
+            validSlots++
+          }
+        }
+        const medPer3Share = medianOf(perShares, validSlots)
+        const medStat3Share = medianOf(statShares, validSlots)
+        const perRefuse = periodicRefusal(medPer3Share, medStat3Share, smallSource, zoneBlocks > 0)
+        if (perRefuse) {
+          decided.refuse = perRefuse
+          decided.isLayersRefusal = true
+          decided.diag.refuse = perRefuse
+          decided.independentShare = Math.max(decided.independentShare, medPer3Share + (smallSource && zoneBlocks === 0 ? medStat3Share : 0))
+        }
+      }
+    }
+
+    const [a] = span.frames
+    const instants = instantsOf(a + offset, span.first, span.outputs, span.step)
+    const held: Held[] = []
+    const readingsOut: Reading[] = []
+    for (let k = 0; k < instants.length; k++) {
+      const t = instants[k]!
+      const whole = t === Math.floor(t)
+      if (whole) {
+        readingsOut.push([0])
+      } else {
+        const pi = Math.min(nPairs - 1, Math.max(0, Math.floor(t)))
+        const gr = gateRes[pi]!
+        readingsOut.push([[
+          gr.bothUnsupShare,
+          gr.changedShare,
+          Math.round(gr.bothWin * 4),
+          0,
+          0,
+          Math.round(gr.st3Win * 4),
+          0,
+        ]])
+        if (decided.heldPairSet.has(pi)) {
+          held.push({ k, t, why: 'fast gate flagged pair' })
+        }
+      }
+    }
+    const tauCodes = tauNorm * 255
+    const readings: Readings = { tau: tauCodes, outputs: readingsOut, changes: [] }
+    const stats = {
+      msTotal: performance.now() - t0,
+      fadeFallbacks,
+      simPairs,
+      cuts: decided.diag.cuts,
+      secHits: decided.secHits,
+      activePairs: decided.activePairs,
+      heldPairs: decided.heldPairSet.size,
+    }
+
+    const shot: Shot = {
+      frames: span.frames,
+      first: span.first,
+      outputs: span.outputs,
+      step: span.step,
+      verdict: 'moved',
+      moved: {
+        tracks: [track],
+        lead: 0,
+        tau: tauNorm,
+        held,
+        readings,
+        ...(zone && { zone }),
+      },
+    }
+
+    if (decided.refuse) {
+      if (decided.isLayersRefusal && fastest >= SLOW + 0.1) {
+        return {
+          verdict: 'repeat',
+          why: decided.refuse,
+          shot,
+          independentShare: decided.independentShare,
+          autoRefusal: decided.refuse,
+          pairs: nPairs,
+          track,
+          diag: decided.diag,
+          stats,
+        }
+      }
+      return {
+        verdict: 'repeat',
+        why: decided.refuse,
+        independentShare: decided.independentShare,
+        autoRefusal: decided.refuse,
+        pairs: nPairs,
+        track,
+        diag: decided.diag,
+        stats,
+      }
+    }
+
+    return {
+      verdict: 'moved',
+      why: 'moved',
+      shot,
+      independentShare: decided.independentShare,
+      pairs: nPairs,
+      track,
+      diag: decided.diag,
+      stats,
+    }
+  }
+
+  const destroy = () => {
+    for (const t of [...pyrA, ...pyrB, ...normA, ...normB]) t.destroy()
+    for (const u of pyrUniforms) u.destroy()
+    normUniform.destroy()
+    lkUniform.destroy()
+    cornersBuf.destroy()
+    flowsBuf.destroy()
+    cornersRead.destroy()
+    flowsRead.destroy()
+    tileMeansBuf.destroy()
+    tileMeansRead.destroy()
+    statA.destroy()
+    statB.destroy()
+    unsupA.destroy()
+    unsupB.destroy()
+    blocksBuf.destroy()
+    blocksRead.destroy()
+    gateUniform.destroy()
+    stillOut.destroy()
+    stillRead.destroy()
+    for (const u of stillUniforms) u.destroy()
+    gListBuf.destroy()
+    gCountsBuf.destroy()
+    gCountsRead.destroy()
+    for (const u of gmUniforms) u.destroy()
+    gcUniform.destroy()
+    perCountsBuf.destroy()
+    perCountsRead.destroy()
+    for (const u of perUniforms) u.destroy()
+  }
+
+  return { analyze, destroy }
+}

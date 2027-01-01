@@ -1,12 +1,11 @@
 /** A long shot is measured in overlapping windows. Each core owns a disjoint set of outputs. */
-import { PERSIST } from '../gate/moved.ts'
 import { OFF, stepsBack } from '../gate/policy.ts'
 import { outputsIn, type Shot } from '../record/index.ts'
 import { nearest, onDrawing, STEP, timeOf, type Fraction } from '../record/timeline.ts'
 import { curveOf, inv3, matrixOf, mul, readingOf, sample, type Matrix, type Track } from '../record/track.ts'
 
-export const PIECE = 120
-export const MARGIN = PERSIST
+export const PIECE = 36
+export const MARGIN = 12
 
 /** Frame indices in the current run, inclusive. Only the last core at the true media end gets the extra output. */
 export type Piece = {

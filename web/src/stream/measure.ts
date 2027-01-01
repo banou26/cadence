@@ -11,15 +11,13 @@ import type { Group, Window } from './window.ts'
 import type { Claim } from './planes.ts'
 import type { Checked } from './selection.ts'
 
-import { compileAhead, compileScan } from '../analyse/compile.ts'
+import { compileScan } from '../analyse/compile.ts'
 import { AHEAD, cutScan } from '../analyse/cuts-gpu.ts'
-import { shadowOn, timingFor } from '../analyse/shadow.ts'
+import { shadowOn } from '../analyse/shadow.ts'
+import { fastOn } from '../fast/index.ts'
 import { H, LONGEST, W } from '../host.ts'
-import { exactOf } from '../link/exact.ts'
-import { pacer } from '../pace.ts'
 import { outputsIn } from '../record/index.ts'
 import { checkedAt, instantsOf, STEP, stepAt, takesFiner } from '../record/timeline.ts'
-import { scout } from '../scout/index.ts'
 import { seedPipes } from '../seeds/index.ts'
 import { frameReader } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
@@ -27,8 +25,8 @@ import { i420Layout, sourceSize } from '../source/size.ts'
 import { tapForget, tapHashes, tapOn, tapSha, tapStage } from '../stages.ts'
 import { planeWindow } from './planes.ts'
 import { jointOf, MARGIN, outputSpan, PIECE, pieceAt, type Piece } from './pieces.ts'
-import { FINER, prices } from './price.ts'
-import { independentLimit, selectShot } from './selection.ts'
+import { prices } from './price.ts'
+import { selectShot } from './selection.ts'
 import { displayLead, feedOf, frameOffset, rateNow, timeAt } from './window.ts'
 
 const SUBMIT_MS = 12
@@ -111,27 +109,18 @@ type Hooks = {
  * the true end of the input can close it. Long shots can read the compressed window again. */
 export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const size = sourceSize(stream.track.config)
-  // Finish the arithmetic check's error scopes before returning a setup failure.
-  const [checked, programs] = await Promise.allSettled([exactOf(g, false, hooks.simd || !!stream.planes), compileScan(g.device, size, stream.track.depth)])
-  if (checked.status === 'rejected') throw checked.reason
-  if (!checked.value.exact) throw new Error(checked.value.why ?? 'The motion arithmetic check failed.')
-  if (programs.status === 'rejected') throw programs.reason
-  // Live cut decisions need the data readback only. The scout times its adaptive passes for pacing.
+  await compileScan(g.device, size, stream.track.depth)
   const find = await cutScan({ ...g, timestamps: false }, false, hooks.yield, 'planes', !tapOn())
-  const sc = await scout(g, pacer(SUBMIT_MS, 'refine', 'zoom Q', 'zoom H'), hooks.yield, true).catch((error: unknown) => { find.destroy(); throw error })
+  let fast: Awaited<ReturnType<typeof fastOn>> | undefined
   const readers = stream.planes ? 2 : 1
   const { bytes } = i420Layout(size, stream.track.depth)
-  // Keep one long pan and two scan batches while working. Idle slots
-  // and paused display offers stay within the usual window.
   const saved = planeWindow(bytes, readers * 640 * 1024 * 1024, readers * 120, stream.planes ? undefined : LONG_PAN + 2 * AHEAD)
-  const timing = timingFor(SUBMIT_MS)
   const price = prices(() => performance.now())
-  let warming = false
+  let warming = true
   const visiblePause = () => {
     const { paused, playing, background, ended, mode } = hooks.head()
     return paused && !playing && !background && !ended && mode !== 'original'
   }
-  let compiling: Promise<void> | undefined
   let next = -1
   let discardUntilCut = false
   let frames: GPUBuffer[] = []
@@ -254,28 +243,21 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   /** Search, link and check the shot of these pictures. `free` gives them back once the search has read them. */
   const examine = async (a: number, b: number, luma: GPUBuffer[], free: (base: number) => void, part?: Piece,
     second?: { closer?: Links, revisit: ReturnType<typeof saved.revisit>, hashes?: Map<number, Promise<string>> },
-    scanned?: Map<number, Scanned>): Promise<Decision> => {
+    _scanned?: Map<number, Scanned>): Promise<Decision> => {
     const closer = second?.closer
     const original = (reason: string) => ({ first: a, last: b, reason })
     const late = (reason: string) => ({ ...original(reason), late: true as const })
     const at = limits(a, b, part)
     const source = feedOf(stream, a, b)
     if (!at || !source) return original('outside the buffer')
-    const { start, final, latest } = at
-    let { deadline } = at
+    const { start, final } = at
+    const { deadline } = at
     // Once playback has taken the shot back, a pause or a jump while its work still ends changes nothing: it is late.
     let gone = false
     const wanted = () => {
       const { time, playing, pieces } = hooks.head()
       gone ||= !hooks.active() || !!part && !pieces || playing && time >= deadline
       return !gone
-    }
-    let checking: number | undefined
-    const beginGate = () => {
-      if (!wanted()) return false
-      checking = performance.now()
-      deadline = latest
-      return true
     }
     if (!wanted()) return late('already playing')
     if (!fits(a, b, part, closer)) return late('not enough time')
@@ -295,92 +277,43 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       tapStage('planes', { frames: planes })
       tapStage('luma16', { frames: await tapHashes(g.device, luma) })
     }
-    const s = await sc.run(luma, undefined, { seeds: true, keep: true, deferStill: true, closer })
-    took('pair', s.searchMs ?? 0, s.searched ?? 0)
-    if (tapOn()) {
-      tapStage('noise', s.noise ?? null)
-      tapStage('candidates', { verdict: s.verdict, stride: s.stride ?? null, allows: s.allows ?? null, pairs: s.pairs ?? null })
+    const offset = frameOffset(stream)
+    const outputs = part ? outputSpan(part.frames, offset, final, step) : outputsIn(a + offset, b + offset, stream.next + offset, step)
+    const span = { frames: [a, b] as [number, number], ...outputs, step }
+    if (luma.length < 2) {
+      free(source.base)
+      return original('one frame')
     }
+    const beganFast = performance.now()
+    fast ??= await fastOn(g)
+    const r = await fast.analyze(luma, span, offset, wanted, size.width <= 960 || size.height <= 540)
     free(source.base)
-    if (!wanted() || s.verdict !== 'goes on' || !s.pairs || !s.noise || !s.stride) {
-      for (const cell of s.cells ?? []) cell?.destroy()
-      return s.verdict === 'goes on' && !wanted() ? late('already playing') : original(s.verdict)
+    shutdown.signal.throwIfAborted()
+    const doneFast = performance.now()
+    took('pair', doneFast - beganFast, count)
+    if (tapOn()) {
+      if (r.diag) tapStage('fast-diag', r.diag)
+      if (r.track) {
+        tapStage('tracks', { tracks: [{ model: r.track.model, support: r.track.support, size: r.track.size, frames: r.track.frames, ...(r.track.matrices && { matrices: Array.from(r.track.matrices) }) }] })
+      }
+      if (r.diag) tapStage('plan', { lead: 0, frames: span.frames, first: span.first, outputs: span.outputs })
     }
-    compiling ??= compileAhead(g.device)
-    // On a long shot, read only the missing prefix again. All following pictures have
-    // already passed the scan decoder’s checks and stay in the window until judgment ends.
-    const linking = performance.now()
-    source.feed.planes ??= nativeReader(hooks.simd)
-    const feed = second?.revisit?.source(source.feed, source.base) ?? saved.source(source.feed, source.base, a, b)
-    // Reserve the rotation target and all transferred inputs before
-    // the first fresh upload, including those beyond a gap in the cache.
-    const room = (LONGEST - count - Number(!!scanned?.size)) * LUMA - frames.reduce((sum, f) => sum + f.size, 0)
-    let reserved = 0
-    if (scanned) for (const { raw } of scanned.values()) reserved += raw?.buffer.size ?? 0
-    const sh = await shadowOn(g, feed, hooks.yield, {
-      native: true, local: true, direct: true, timing, spare: part ? spare : undefined, signal: shutdown.signal,
-      scanned, keepInputBytes: part || tapOn() ? 0 : Math.max(0, Math.min(INPUTS, room) - reserved),
-      playing: () => hooks.head().playing,
-      independentLimit: () => independentLimit(hooks.head().mode),
-    }).catch((error: unknown) => {
-      for (const cell of s.cells ?? []) cell?.destroy()
-      throw error
-    })
-    try {
-      const offset = frameOffset(stream)
-      const outputs = part ? outputSpan(part.frames, offset, final, step) : outputsIn(a + offset, b + offset, stream.next + offset, step)
-      const span = { frames: [a, b] as [number, number], ...outputs, step }
-      const instants = instantsOf(a + offset, span.first, span.outputs, step)
-      // Only a later section of this shot can reuse the full precision targets.
-      const j = await sh.judge(a, b, -source.base, s, wanted, 'float32', {
-        span, instants, submitMs: SUBMIT_MS, inTime: beginGate, due: wanted, room: () => () => {},
-      })
-      // The gate packages a cancelled read as a failed attempt.
-      shutdown.signal.throwIfAborted()
-      const done = performance.now()
-      // A shot whose pictures must all be decoded again, as after a pause, does not show what the next one takes.
-      if (feed.holds) {
-        // An order reached, or a check begun, had the whole linking. Any other end but playback's came early.
-        if (checking !== undefined || j.order || j.stage === 'left') {
-          took('linked', (checking ?? done) - linking, count, j.stage !== 'left')
-        }
-        if (checking !== undefined) took('checked', done - checking, count * (finer ? FINER : 1), j.gate?.verdict === 'moved')
-      }
-      if (tapOn()) gateHeld = j.gate?.held
-      if (j.stage === 'failed' || j.gate?.end === 'failed') throw new Error(j.gate?.why ?? j.reason)
-      const entry = j.gate && measuredEntry(j.gate, span, stream.track.depth)
-      if (!wanted()) return late('already playing')
-      const m = entry?.moved ?? entry?.tried
-      const independentShare = j.order?.share
-      if (!entry || !m) {
-        const reason = j.gate?.verdict === 'moved' ? 'incomplete motion check' : j.gate?.why ?? j.reason
-        if (!part && j.deferred && independentShare !== undefined && !j.deferred.tracks.some((t) => t.model === 'homography')) {
-          const deferred = { span, linked: j.deferred, share: independentShare, reason }
-          return { ...original(reason), independentShare, deferred, pictureRate }
-        }
-        // A pan that speeds up, eases out or sways changes too much between pictures some way apart to be followed.
-        return { ...original(reason), independentShare, ...(j.stage === 'none' && s.stride > 1 && { closer: s.pairs }) }
-      }
-      if (m.tracks.some((t) => t.model === 'homography')) return original('unsupported transform')
-      const checked = { ...entry, independentShare, autoRefusal: j.autoRefusal }
-      const shot = selectShot(checked, offset, 'auto')
-      const { playing, time, rate } = hooks.head()
-      // WebCodecs has one shared window. Only lend it to the renderer when uploads can
-      // start now, so an early approval cannot evict the next shot's analysis frames.
-      const nearby = start < time + displayLead(rate, stream.track)
-      const immediate = stream.planes || final || (playing && nearby)
-      // A second look owns its verified pictures until this decision returns.
-      // Only the portable decoder can supply a missing prefix on display.
-      const retry = nearby && second?.revisit
-      const suffix = !!stream.planes && final && nearby
-      const take = retry ? () => retry.take(suffix) : () => saved.take(a, b, suffix && !second)
-      return {
-        first: a, last: b, pictureRate, reason: shot ? 'moved' : j.autoRefusal ?? j.gate?.why ?? j.reason, shot, checked, independentShare,
-        take: !part && immediate ? take : undefined,
-        offer: !part && !immediate && !playing ? () => saved.offer(a, b) : undefined,
-      }
-    } finally {
-      sh.destroy()
+    if (!wanted()) return late('already playing')
+    if (!r.shot) {
+      return { ...original(r.why), independentShare: r.independentShare, ...(r.why === 'already playing' && { late: true as const }) }
+    }
+    const checked: Checked = { ...r.shot, independentShare: r.independentShare, autoRefusal: r.autoRefusal }
+    const shot = selectShot(checked, offset, 'auto')
+    const { playing, time, rate } = hooks.head()
+    const nearby = start < time + displayLead(rate, stream.track)
+    const immediate = stream.planes || final || (playing && nearby)
+    const retry = nearby && second?.revisit
+    const suffix = !!stream.planes && final && nearby
+    const take = retry ? () => retry.take(suffix) : () => saved.take(a, b, suffix && !second)
+    return {
+      first: a, last: b, pictureRate, reason: shot ? 'moved' : r.why, shot, checked, independentShare: r.independentShare,
+      take: !part && immediate ? take : undefined,
+      offer: !part && !immediate && !playing ? () => saved.offer(a, b) : undefined,
     }
   }
   const tapShot = ([a, b]: [number, number], whole: boolean, part?: Piece) => {
@@ -609,8 +542,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
             if (v.finished) await finish(v.finished)
             if (!hooks.active()) return
             const frame = got.luma[taken++]!
-            if (frames.length === LONGEST && !long) {
-              const shot = v.n - LONGEST
+            const microTrigger = hooks.head().pieces ? PIECE + MARGIN : LONGEST
+            if (frames.length === microTrigger && !long) {
+              const shot = v.n - microTrigger
               const shotStart = hooks.head().pieces ? timeAt(stream, shot) : undefined
               if (shotStart !== undefined) {
                 const pictureRate = hooks.unfinished?.shot === shot ? hooks.unfinished.pictureRate : stream.pictureRate
@@ -714,7 +648,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const destroy = async () => {
     pause('dispose')
     await find.idle()
-    await sc.destroy()
+    fast?.destroy()
     release()
     saved.clear()
     find.destroy()

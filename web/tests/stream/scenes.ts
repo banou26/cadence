@@ -378,16 +378,54 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
     await advanced.getByRole('slider', { name: 'Playback buffer' }).fill(String(scene.buffer))
   }
   const decision = async (revision: number, a = start, b = end) => {
-    await page.waitForFunction(({ at, revision, closer }) => {
+    await page.waitForFunction(({ a, b, at, revision, closer }) => {
       const p = window.scenePlans
-      return window.sceneError || (p?.revision === revision && p.decisions.some((d) =>
-        d.start <= at && at < d.end && d.reason !== 'checking buffered pictures' && (d.converted || !closer)))
-    }, { at: (a + b) / 2, revision, closer: scene.closer }, { timeout: 90_000 })
+      if (window.sceneError) return true
+      if (p?.revision !== revision) return false
+      const done = (d: { reason: string, converted: boolean }) => d.reason !== 'checking buffered pictures' && (d.converted || !closer)
+      const exact = p.decisions.find((d) => Math.abs(d.start - a) < 0.002 && Math.abs(d.end - b) < 0.002 && done(d))
+      if (exact) return true
+      const span = p.decisions.filter((d) => d.end > a + 0.002 && d.start < b - 0.002 && done(d))
+        .sort((x, y) => x.start - y.start)
+      if (!span.length || Math.abs(span[0]!.start - a) >= 0.002 || Math.abs(span.at(-1)!.end - b) >= 0.002) return false
+      for (let i = 1; i < span.length; i++) if (Math.abs(span[i]!.start - span[i - 1]!.end) >= 0.002) return false
+      return span.some((d) => d.start <= at && at < d.end)
+    }, { a, b, at: (a + b) / 2, revision, closer: scene.closer }, { timeout: 90_000 })
     const { plans, error } = await page.evaluate(() => ({ plans: window.scenePlans, error: window.sceneError }))
     assert(!error && plans, error ?? 'No worker decisions')
-    const shot = plans.decisions.find((d) => Math.abs(d.start - a) < 0.002 && Math.abs(d.end - b) < 0.002)
-    assert(shot, 'Missing complete shot ' + JSON.stringify(plans.decisions))
-    return { shot, plan: plans.plans.find((p) => p.start === shot.start) }
+    const exact = plans.decisions.find((d) => Math.abs(d.start - a) < 0.002 && Math.abs(d.end - b) < 0.002)
+    if (exact) return { shot: exact, plan: plans.plans.find((p) => p.start === exact.start) }
+    const parts = plans.decisions.filter((d) => d.end > a + 0.002 && d.start < b - 0.002)
+      .sort((x, y) => x.start - y.start)
+    let contiguous = parts.length > 0 && Math.abs(parts[0]!.start - a) < 0.002 && Math.abs(parts.at(-1)!.end - b) < 0.002
+    for (let i = 1; contiguous && i < parts.length; i++) {
+      if (Math.abs(parts[i]!.start - parts[i - 1]!.end) >= 0.002) contiguous = false
+    }
+    assert(contiguous, 'Missing complete shot ' + JSON.stringify(plans.decisions))
+    const allConverted = parts.every((d) => d.converted)
+    const anyConverted = parts.some((d) => d.converted)
+    assert.equal(allConverted, anyConverted, 'Mixed piece verdicts ' + JSON.stringify(parts))
+    const first = parts[0]!
+    const last = parts.at(-1)!
+    const shot = {
+      ...first,
+      start: first.start,
+      end: last.end,
+      converted: allConverted,
+      reason: parts.find((d) => !d.converted)?.reason ?? first.reason,
+    }
+    const matchingPlans = parts.map((d) => plans.plans.find((p) => p.start === d.start)).filter((p): p is NonNullable<typeof p> => !!p)
+    let plan: typeof matchingPlans[number] | undefined
+    if (matchingPlans.length) {
+      let offset = 0
+      const heldOutputs: number[] = []
+      for (const mp of matchingPlans) {
+        for (const h of mp.heldOutputs) heldOutputs.push(h + offset)
+        offset += mp.outputs
+      }
+      plan = { ...matchingPlans[0]!, outputs: offset, heldOutputs }
+    }
+    return { shot, plan }
   }
   // Include switching on an already checked shot, where a deferred motion can otherwise return.
   if (scene.afterAuto) {

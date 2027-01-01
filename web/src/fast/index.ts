@@ -291,6 +291,10 @@ export const fitSimilarity = (
   // The first hypothesis wins ties. A fit needs at least 12 inliers to be refined.
   let bestMisses = n - 11
   let bestM: Affine2x3 | undefined
+  // Test recent misses first. Keep hypothesis selection and both weighted
+  // refits in source order, including ties and floating point summation.
+  const order = new Uint32Array(n)
+  for (let k = 0; k < n; k++) order[k] = k
   const trials = Math.min(160, Math.floor((n * (n - 1)) / 2))
   const strideA = Math.max(1, Math.floor(n / 17))
   const strideB = Math.max(1, Math.floor(n / 2))
@@ -311,11 +315,24 @@ export const fitSimilarity = (
     const tx = p1x[i]! - (a * p0x[i]! - b * p0y[i]!)
     const ty = p1y[i]! - (b * p0x[i]! + a * p0y[i]!)
     let misses = 0
-    for (let k = 0; k < n; k++) {
+    while (misses < bestMisses) {
+      const k = order[misses]!
+      const ex = a * p0x[k]! - b * p0y[k]! + tx - p1x[k]!
+      const ey = b * p0x[k]! + a * p0y[k]! + ty - p1y[k]!
+      if (ex * ex + ey * ey <= thresh2) break
+      misses++
+    }
+    if (misses >= bestMisses) continue
+    // The first match has already been scored. Swap only with visited
+    // points, keeping a permutation even after an early rejection.
+    for (let at = misses + 1; at < n; at++) {
+      const k = order[at]!
       const ex = a * p0x[k]! - b * p0y[k]! + tx - p1x[k]!
       const ey = b * p0x[k]! + a * p0y[k]! + ty - p1y[k]!
       if (ex * ex + ey * ey <= thresh2) continue
       if (++misses >= bestMisses) continue candidates
+      order[at] = order[misses - 1]!
+      order[misses - 1] = k
     }
     bestMisses = misses
     bestM = [a, -b, tx, b, a, ty]

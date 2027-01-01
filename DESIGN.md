@@ -1117,6 +1117,10 @@ it has more misses than the leader. Equal support can still win on
 clipped error. If the whole displacement box fits within both the inlier
 and unit-weight radii, every candidate gives the same first weighted mean.
 For similarity fits the first tie wins and at least 12 inliers are needed.
+When counting misses, test the previous misses first. As soon as the
+count ties the current minimum the fit cannot win. A rejected candidate
+can leave the scoring order partially rearranged. Keep all samples,
+refinement sums, masks and final errors in the original order.
 
 Submit the preceding pair's quality check before overwriting its older
 pyramid with the next drawing. Read its counts and the new corner flow

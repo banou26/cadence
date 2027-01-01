@@ -30,3 +30,33 @@ it('respects a cutoff inside the unit-weight radius and an inclusive boundary', 
   expect(fitTranslation(x, x, moved, x, 6, 0.125).m[2]).toBe(0.25)
   expect(fitTranslation(x, x, moved, x, 6, 0.25).m[2]).toBe(1.25 / 6)
 })
+
+it('checks likely outliers early when each camera guess misses the same final layer', () => {
+  const n = 320
+  const x = Float32Array.from({ length: n }, (_, i) => 32 * (i % 16) + 40)
+  const y = Float32Array.from(x, (_, i) => 12 * Math.floor(i / 16) + 5)
+  const moved = x.map((v, i) => v + (i >= n * 7 / 8 ? -5 : 3))
+  let reads = 0
+  const observed = new Proxy(x, { get(target, key) { reads++; return Reflect.get(target, key) } })
+  const fit = fitSimilarity(observed, y, moved, y, n)
+  expect(fit?.inliers).toBe(280)
+  expect(fit?.m[2]).toBeCloseTo(3, 8)
+  expect(reads).toBeLessThan(40000)
+})
+
+it('preserves sample and refit order when the scoring order changes', () => {
+  const { x, y, moved } = layers(24)
+  moved[12] = moved[12]! - 0.75
+  const fit = fitSimilarity(x, y, moved, y, x.length)
+  expect(fit?.inliers).toBe(12)
+  expect(fit?.m[2]).toBe(-4.057554875534479)
+  expect(fit?.sumSq).toBe(7.231248316354762)
+})
+
+it('counts an exact threshold match in the leading group of likely outliers', () => {
+  const { x, y, moved } = layers(28)
+  moved[2] = moved[2]! + 0.75
+  const fit = fitSimilarity(x, y, moved, y, x.length)
+  expect(fit?.inliers).toBe(14)
+  expect(fit?.m[2]).toBeCloseTo(4.098254358341857, 10)
+})

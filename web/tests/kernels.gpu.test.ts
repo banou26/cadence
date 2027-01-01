@@ -367,6 +367,11 @@ onBoth('the pinned kernels\' words', (power) => {
 })
 
 onBoth('the experimental camera tracker', (power) => {
+  it('normalizes adjacent windows through partial tiles and an odd width', async () => {
+    const r = await call(page, 'contrastTiles', [power])
+    expect(r).toEqual({ pixels: 67 * 35, differences: 0, errors: [] })
+  })
+
   it('counts a whole block and checks every valid three by three mask neighbourhood', async () => {
     const r = await call(page, 'gateWords', [power])
     expect(r).toEqual({ words: 12576, neighbours: 956 * 536, differences: 0, errors: [] })

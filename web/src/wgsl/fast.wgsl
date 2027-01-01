@@ -66,34 +66,46 @@ fn pyrDown(@builtin(global_invocation_id) gid: vec3u) {
 @group(0) @binding(1) var normDst: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(2) var<uniform> normP: PyrParams;
 
-var<workgroup> normTile: array<f32, 900>; // (16+14)x(16+14) = 30x30
+var<workgroup> normTile: array<f32, 1380>;  // 32 by 16 outputs and a seven-pixel halo.
+
+fn contrastCode(center: f32, sum: f32, sumSq: f32) -> vec4f {
+  let mean = sum * (1.0 / 225.0);
+  let sigma = sqrt(max(0.0, sumSq * (1.0 / 225.0) - mean * mean));
+  let v = clamp((center - mean) / max(sigma, 0.015) * 0.22 + 0.5, 0.0, 1.0);
+  return vec4f(v, v, v, 1.0);
+}
 
 @compute @workgroup_size(16, 16)
 fn contrastNorm(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) li: u32) {
   let maxC = vec2i(i32(normP.dstW) - 1, i32(normP.dstH) - 1);
-  let base = vec2i(wid.xy * 16u) - vec2i(7, 7);
-  for (var k = li; k < 900u; k += 256u) {
-    let tx = i32(k % 30u);
-    let ty = i32(k / 30u);
+  let base = vec2i(wid.xy * vec2u(32u, 16u)) - vec2i(7, 7);
+  for (var k = li; k < 1380u; k += 256u) {
+    let tx = i32(k % 46u);
+    let ty = i32(k / 46u);
     normTile[k] = textureLoad(normSrc, clamp(base + vec2i(tx, ty), vec2i(0), maxC), 0).x;
   }
   workgroupBarrier();
-  if (gid.x >= normP.dstW || gid.y >= normP.dstH) { return; }
-  var sum = 0.0;
-  var sumSq = 0.0;
+  let x = lid.x * 2u;
+  let p = vec2u(gid.x * 2u, gid.y);
+  if (p.x >= normP.dstW || p.y >= normP.dstH) { return; }
+  // Two neighbouring windows use 16 samples per row in the original order.
+  var sum = vec2f(0.0);
+  var sumSq = vec2f(0.0);
   for (var dy = 0u; dy < 15u; dy++) {
-    let row = (lid.y + dy) * 30u + lid.x;
+    let row = (lid.y + dy) * 46u + x;
+    var previous = normTile[row];
     for (var dx = 0u; dx < 15u; dx++) {
-      let p = normTile[row + dx];
-      sum += p;
-      sumSq += p * p;
+      let value = vec2f(previous, normTile[row + dx + 1u]);
+      sum += value;
+      sumSq += value * value;
+      previous = value.y;
     }
   }
-  let mean = sum * (1.0 / 225.0);
-  let sigma = sqrt(max(0.0, sumSq * (1.0 / 225.0) - mean * mean));
-  let c = normTile[(lid.y + 7u) * 30u + (lid.x + 7u)];
-  let v = clamp((c - mean) / max(sigma, 0.015) * 0.22 + 0.5, 0.0, 1.0);
-  textureStore(normDst, gid.xy, vec4f(v, v, v, 1.0));
+  let center = (lid.y + 7u) * 46u + x + 7u;
+  textureStore(normDst, p, contrastCode(normTile[center], sum.x, sumSq.x));
+  if (p.x + 1u < normP.dstW) {
+    textureStore(normDst, p + vec2u(1u, 0u), contrastCode(normTile[center + 1u], sum.y, sumSq.y));
+  }
 }
 
 // Bucketed Shi-Tomasi corner extraction: 30x17 tiles of 32x32 px.

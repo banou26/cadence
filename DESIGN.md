@@ -1163,6 +1163,13 @@ contrast searches reuse the shared drawing's normalized pyramid, even
 when the first search kept the unmodified fit. Reset this reuse for each
 section and rebuild both pyramids after a gap.
 
+For local contrast, one workgroup makes 32 by 16 outputs from a
+46 by 30 tile with a seven-pixel border. Neighbouring windows share
+14 of their 15 columns. Keep their sums and sums of squares in
+separate lanes, adding the samples in the original row order.
+Finish each contrast calculation with scalar arithmetic. Finishing
+both together changed a few rounded codes on the integrated Radeon.
+
 Submit the preceding pair's quality check before overwriting its older
 pyramid with the next drawing. Read its counts and the new corner flow
 in one mapping. Consume each check once, even when the new flow needs a

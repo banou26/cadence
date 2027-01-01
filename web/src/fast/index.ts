@@ -842,7 +842,7 @@ export const fastOn = async (g: Gpu) => {
     const p0 = enc.beginComputePass()
     p0.setPipeline(pNorm)
     p0.setBindGroup(0, bind(device, pNorm, [srcView0, dstViews[0]!, normUniform]))
-    p0.dispatchWorkgroups(Math.ceil(W540 / 16), Math.ceil(H540 / 16))
+    p0.dispatchWorkgroups(Math.ceil(W540 / 32), Math.ceil(H540 / 16))
     p0.end()
     encodePyrDown(enc, dstViews)
   }

@@ -45,6 +45,52 @@ export const fastPan = async (power: Power) => {
   }
 }
 
+/** Check the paired 15 by 15 contrast windows against independent pixel sums, including the last unpaired column. */
+export const contrastTiles = async (power: Power) => {
+  const { device, uncaptured } = await open(power)
+  try {
+    const width = 67, height = 35
+    const size: [number, number] = [width, height]
+    const random = lcg(73)
+    const pixels = new Uint8Array(width * height * 4)
+    for (let i = 0; i < width * height; i++) {
+      pixels[i * 4] = (i % width) < 39 ? Math.floor(random() * 256) : 220 + Math.floor(random() * 9)
+    }
+    const src = device.createTexture({ size, format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+    const dst = device.createTexture({ size, format: 'rgba8unorm', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC })
+    device.queue.writeTexture({ texture: src }, pixels, { bytesPerRow: width * 4 }, size)
+    const p = await pipeline(device, 'contrast tiles', fastWgsl, {}, 'contrastNorm')
+    const dimensions = uniform(device, new Uint32Array([...size, ...size]))
+    const group = bind(device, p, [src.createView(), dst.createView(), dimensions])
+    dispatch(device, p, group, [Math.ceil(width / 32), Math.ceil(height / 16)])
+    const bytesPerRow = Math.ceil(width * 4 / 256) * 256
+    const buffer = storage(device, bytesPerRow * height)
+    const enc = device.createCommandEncoder()
+    enc.copyTextureToBuffer({ texture: dst }, { buffer, bytesPerRow }, size)
+    device.queue.submit([enc.finish()])
+    const actual = new Uint8Array(await read(device, buffer))
+    const code = (x: number, y: number) => pixels[4 * (Math.min(height - 1, Math.max(0, y)) * width + Math.min(width - 1, Math.max(0, x)))]!
+    let differences = 0
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      let sum = 0, squares = 0
+      for (let j = y - 7; j <= y + 7; j++) for (let i = x - 7; i <= x + 7; i++) {
+        const v = code(i, j)
+        sum += v
+        squares += v * v
+      }
+      const mean = sum / 225
+      const sigma = Math.sqrt(Math.max(0, squares / 225 - mean * mean))
+      const value = (code(x, y) - mean) / Math.max(sigma, 0.015 * 255) * 0.22 + 0.5
+      const expected = Math.round(255 * Math.min(1, Math.max(0, value)))
+      const at = y * bytesPerRow + 4 * x
+      // The shader accumulates normalized floats. A final code can round either way.
+      if (Math.abs(actual[at]! - expected) > 1 || actual[at] !== actual[at + 1] ||
+        actual[at] !== actual[at + 2] || actual[at + 3] !== 255) differences++
+    }
+    return { pixels: width * height, differences, errors: [...uncaptured] }
+  } finally { device.destroy() }
+}
+
 /** Compare the masks and five counts with direct sums over empty, full, single-pixel and mixed blocks. */
 export const gateWords = async (power: Power) => {
   const { device, uncaptured } = await open(power)

@@ -8,7 +8,7 @@ export const withoutComments = (text: string, file: string) => {
   return text.replace(/\/\/[^\n\v\f\r\x85\u2028\u2029]*/g, '')
 }
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   publicDir: false,
   plugins: [{
     name: 'kernels-without-comments',
@@ -32,7 +32,7 @@ export default defineConfig({
   }],
   build: {
     target: 'esnext',
-    outDir: 'library/dist',
+    outDir: mode === 'fast' ? 'library/fast-dist' : 'library/dist',
     // Vite leaves the blanks in an ES library.
     rolldownOptions: { output: { minify: true } },
     lib: {
@@ -41,4 +41,4 @@ export default defineConfig({
       fileName: (_format, name) => `${name}.js`,
     },
   },
-})
+}))

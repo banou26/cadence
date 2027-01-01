@@ -11,8 +11,8 @@ import { REFERENCE, type Size } from '../source/size.ts'
 import { cutPipes } from './cuts-gpu.ts'
 
 /** Request only programs the live scan needs, using the device's shared compiler limit. */
-export const compileScan = async (device: GPUDevice, size: Size, depth?: 8 | 10) => {
-  await Promise.all([cutPipes(device, 'planes'), scoutPipes(device), cutInputPipe(device, size, depth)])
+export const compileScan = async (device: GPUDevice, size: Size, depth?: 8 | 10, fast = false) => {
+  await Promise.all([cutPipes(device, 'planes'), fast ? undefined : scoutPipes(device), cutInputPipe(device, size, depth)])
 }
 
 /** Ask for all that a live shot runs after its search, one stage after the other in the order it comes to them. Every

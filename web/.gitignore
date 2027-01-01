@@ -2,4 +2,5 @@ node_modules/
 .vitest-attachments/
 __screenshots__/
 library/dist/
+library/fast-dist/
 *.tgz

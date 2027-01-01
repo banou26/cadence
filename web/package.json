@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vp dev --host 127.0.0.1 --port 4560",
+    "build:fast": "vp build -c library/vite.config.ts --mode fast",
     "build:lib": "vp build -c library/vite.config.ts && tsc -p library/tsconfig.json",
     "pack:lib": "npm run build:lib && npm pack ./library --ignore-scripts",
     "stage:alpha": "npm run build:lib && node tools/npm-alpha.mjs",

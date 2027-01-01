@@ -23,6 +23,15 @@ The [optional decoder](./decoder/README.md) supplies native planes for HEVC and 
 give the analyser only RGB. Cadence also prefers it for H.264 pictures above 2,073,600 pixels
 to keep large reads off the browser's playback path. It is distributed separately.
 
+## Build the experimental worker
+
+Run `npm run build:fast` in `web/`. For local comparisons, load the matching
+`index.js` and `worker.js` from `library/fast-dist/`. This build measures
+motion from tracked corners and uses shorter overlapping sections. Its
+decisions, frame holds and device coverage can differ from the regular
+library. The npm archive includes only `library/dist/`. Building either
+version leaves the other directory untouched.
+
 ## Publish an alpha
 
 Keep the source package private. After the local checks, bump the alpha version in the library,

@@ -25,6 +25,7 @@ import { decoderFrom, packetReaders } from './decoder.ts'
 import { measureOn, recheck } from './measure.ts'
 import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
+import { fastScan } from './engine.ts'
 import { coreOf, heldAtJoint, jointOf, MARGIN, pendingAt, PIECE, tailOf } from './pieces.ts'
 import { displayChoice, independentLimit, playbackShot, selectionOf } from './selection.ts'
 import { surfaceGrid, swatchOf } from './swatches.ts'
@@ -1037,7 +1038,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       const signal = discovery?.signal
       if (signal?.aborted) return
       const d = decoder
-      const zeroCopy = d && spawn && !scanned && !tapOn()
+      const zeroCopy = fastScan && d && spawn && !scanned && !tapOn()
         ? !!(await canZeroCopy(s.track.config, sourceSize(s.track.config)))
         : false
       if (closed) return

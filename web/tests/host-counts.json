@@ -53,6 +53,7 @@
     "src/stages.ts": {},
     "src/stream/ahead.ts": {},
     "src/stream/decoder.ts": {},
+    "src/stream/engine.ts": {},
     "src/stream/measure.ts": {},
     "src/stream/messages.ts": {},
     "src/stream/mp4.ts": {},

@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vite-plus/test'
 import { measureOn, type Decision } from '../../src/stream/measure.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
 
+vi.mock('../../src/stream/engine.ts', () => ({ fastScan: true }))
 const mock = vi.hoisted(() => ({ source: vi.fn(), cuts: vi.fn(), open: vi.fn() }))
 vi.mock('../../src/analyse/compile.ts', () => ({ compileScan: async () => {} }))
 vi.mock('../../src/analyse/cuts-gpu.ts', () => ({ AHEAD: 6, cutScan: mock.cuts }))

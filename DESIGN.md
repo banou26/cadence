@@ -1080,6 +1080,14 @@ the stuck patch does not judge them. ep-a518 keeps a 1 px hairline 2 px off a co
 
 ## 7. Live analysis in a host player
 
+The regular library uses the reference live analysis and its 120-frame
+sections with 24-frame margins. The separate experimental build selects
+the sparse tracker, its direct pair checks and 36-frame sections with
+12-frame margins together. The first section can start when the next
+drawing proves that a shot has continued beyond the first 48 pictures.
+Each section owns only its core. A cut or the true end resolves the tail.
+The worker keeps the same engine and section geometry for its lifetime.
+
 In the experimental fast tracker, use the verified corner matches to
 check for a foreground object moving against a pan. Only consider a
 translation of at least 10 pixels on the 1080p grid with at least 75%

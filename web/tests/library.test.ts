@@ -66,8 +66,8 @@ describe('the kernels of the package', () => {
 })
 
 describe('the library build', () => {
-  it('holds each kernel without its comments, and no blanks', async () => {
-    const built = await build({ root: web, configFile: join(web, 'library/vite.config.ts'), logLevel: 'silent', build: { write: false } })
+  const compile = async (mode: 'production' | 'fast') => {
+    const built = await build({ mode, root: web, configFile: join(web, 'library/vite.config.ts'), logLevel: 'silent', build: { write: false } })
     const files = (Array.isArray(built) ? built : [built]).flatMap((b) => 'output' in b ? b.output : [])
     const code = (name: string) => files.flatMap((f) => f.type === 'chunk' && f.fileName === name ? [f.code] : []).join()
     const worker = code('worker.js')
@@ -76,7 +76,17 @@ describe('the library build', () => {
     const comments = kernels.flatMap(({ text }) => text.match(/\/\/.{20,}/g) ?? [])
     expect(comments.length).toBeGreaterThan(500)
     expect(comments.filter((c) => worker.includes(c)).length).toBe(0)
-    expect(kernels.filter(({ name, text }) => !worker.includes(withoutComments(text, name))).map(({ name }) => name)).toEqual([])
     expect(code('index.js').trim()).not.toContain('\n')
+    return worker
+  }
+
+  it('keeps the experimental kernels out of the package and includes every kernel in its own build', async () => {
+    const library = await compile('production'), fast = await compile('fast')
+    for (const { name, text } of kernels) {
+      const source = withoutComments(text, name)
+      const experimental = name === 'fast.wgsl' || name === 'ext-cut.wgsl'
+      expect(library.includes(source), name).toBe(!experimental)
+      if (experimental) expect(fast.includes(source), name).toBe(true)
+    }
   })
 })

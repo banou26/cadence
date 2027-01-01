@@ -535,7 +535,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     clock.time < (warming ? current.plan.end : current.plan.selected?.continues ?? current.plan.end)
   // Extract the codes while the slot is valid. Only a verified range may publish
   // them, and a concurrent scan may already have offered the same sample.
-  const displaySample = (s: Window, epoch: number) => (n: number, bytes: Uint8Array) => {
+  const displaySample = (s: Window) => (n: number, bytes: Uint8Array) => {
+    // A portable reader can outlive a pause. Each read belongs to its own epoch.
+    if (!current || !drawing(true) || clock.colour) return
+    const { epoch } = current
     const time = timeAt(s, n)
     if (time === undefined || !wantsColour(time)) return
     const sample = swatchOf(time, bytes, s.track.depth ?? 8, sourceSize(s.track.config))
@@ -653,12 +656,12 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         // was checked long ago. Prepare the textures before choosing the handoff picture.
         const partial = plan.partial?.epoch === epoch ? plan.partial : undefined
         plan.partial = undefined
-        const sample = fastScan && clock.sampleColour && !clock.colour && !partial?.colour && !clock.measuringColour && sampleAt < plan.end
+        const sample = fastScan && clock.sampleColour && !clock.colour
         const live = sample ? Math.max(time, clock.time) : time
         current = { plan, epoch, source, join: live > plan.start && (!plan.piece || clock.joined !== join), ...partial,
           k: firstDue(s, shot, Math.max(live, partial?.from ?? live)) }
         if (drawing(true) && (sample || plan.start > clock.time || current.join || prepare)) {
-          const priming = sample ? source.prime(current.k, displaySample(s, epoch)) : source.prime(current.k)
+          const priming = sample ? source.prime(current.k, displaySample(s)) : source.prime(current.k)
           if (!await verified(current, priming)) return
         }
         if (clock.epoch === epoch && current.join && !partial) {

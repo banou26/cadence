@@ -1220,7 +1220,9 @@ without sampling the original colour planes. After display opens, start at
 the current drawing and sample the display reader's existing lookahead.
 Take the codes before each slot is reused. Offer them in the current epoch
 as soon as the range verifies, before the first hidden draw. Continue the
-scan's sparse schedule during later reads for the benefit of later pans.
+scan's sparse schedule during later reads for the benefit of later pans,
+including after inconclusive prefix samples. A retained reader takes the
+epoch of each new read. A previous epoch's pending samples stay discarded.
 The page acknowledges the latest sample it has considered, even a grey it
 ignored. Count unexpired offers towards the bounded colour wait only while
 in flight or queued. No additional decode or video copy is needed.

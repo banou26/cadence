@@ -5305,3 +5305,45 @@ it('ends the colour wait when the page has declined every outstanding offer', as
   expect(mock.draw).toHaveBeenCalled()
   fail('end')
 })
+
+it('keeps sampling a resumed portable reader without publishing an obsolete colour offer', async () => {
+  mock.fast = true
+  let take: DisplaySample | undefined
+  mock.prime.mockImplementationOnce(async (_k: number, capture?: DisplaySample) => { take = capture })
+  const { handle, sent, frames, fail } = portablePan()
+  handle({ ...clock(1, 0.01), sampleColour: true })
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  expect(take).toBeDefined()
+  const picture = new Uint8Array(1920 * 1080 * 3 / 2).fill(170)
+  const stale = take!(15, picture)
+  expect(stale).toBeDefined()
+  mock.resume.mockReturnValue(8)
+  handle({ ...clock(2, 0.2, false), sampleColour: true })
+  handle({ ...clock(2, 0.2), sampleColour: true })
+  await vi.waitFor(() => expect(frames().some(p => p.epoch === 2)).toBe(true))
+  expect(mock.begin).toHaveBeenCalledOnce()
+  expect(mock.resume).toHaveBeenCalledOnce()
+  stale!()
+  take!(23, picture)?.()
+  expect(sent.filter(m => m.type === 'swatch').map(m => Math.round(m.time * 24))).toEqual([23])
+  fail('end')
+})
+
+it('collects later display samples when a pending prefix colour check runs out', async () => {
+  mock.fast = true
+  let take: DisplaySample | undefined
+  mock.prime.mockImplementationOnce(async (_k: number, capture?: DisplaySample) => { take = capture })
+  const { handle, sent, fail } = setup()
+  handle({ ...clock(1, 0.1), sampleColour: true, measuringColour: true })
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledOnce())
+  expect(take).toBeDefined()
+  handle({ ...clock(1, 0.2), sampleColour: true, measuringColour: false })
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalled())
+  take!(19, new Uint8Array(1920 * 1080 * 3 / 2).fill(170))?.()
+  expect(sent.filter(m => m.type === 'swatch').map(m => Math.round(m.time * 24))).toEqual([19])
+  handle({ ...clock(1, 0.35), sampleColour: true, colour: 'bt601' })
+  await nextTurn()
+  expect(mock.draw.mock.calls.every(([, colour]) => colour === 'bt709')).toBe(true)
+  fail('end')
+})

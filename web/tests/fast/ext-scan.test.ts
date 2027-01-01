@@ -94,18 +94,21 @@ describe('ext-scan calibration', () => {
     try {
       const avc: VideoDecoderConfig = { codec: 'avc1.640028' }
       const hevc: VideoDecoderConfig = { codec: 'hev1.2.4.L120.90' }
-      expect(await canZeroCopy(avc, { width: 960, height: 540 })).toBeUndefined()
-      expect(await canZeroCopy(avc, { width: 3840, height: 2160 })).toBeUndefined()
-      expect(await canZeroCopy(hevc, { width: 3840, height: 2160 })).toBeUndefined()
-      expect(await canZeroCopy(avc, { width: 1920, height: 1080 })).toEqual(avc)
+      expect(await canZeroCopy(avc, { width: 960, height: 540 }, 'amd', true)).toBeUndefined()
+      expect(await canZeroCopy(avc, { width: 3840, height: 2160 }, 'amd', true)).toBeUndefined()
+      expect(await canZeroCopy(hevc, { width: 3840, height: 2160 }, 'apple', false)).toBeUndefined()
       const full = { width: 1920, height: 1080 }
-      expect(await canZeroCopy(hevc, full, 'apple')).toEqual(hevc)
+      expect(await canZeroCopy(hevc, full, 'apple', false)).toEqual(hevc)
       for (const vendor of ['nvidia', 'amd', '', undefined]) {
-        expect(await canZeroCopy(hevc, full, vendor)).toBeUndefined()
-        expect(await canZeroCopy({ codec: 'hvc1.2.4.L120.90' }, full, vendor)).toBeUndefined()
+        expect(await canZeroCopy(hevc, full, vendor, false)).toBeUndefined()
+        expect(await canZeroCopy({ codec: 'hvc1.2.4.L120.90' }, full, vendor, false)).toBeUndefined()
       }
       expect(await canZeroCopy(avc, full, 'nvidia', true)).toBeUndefined()
-      expect(await canZeroCopy(avc, full, 'nvidia', false)).toEqual(avc)
+      // A decoder can advertise support yet return frames 0, 2 instead of 0, 1.
+      // If the ordered probe picked portable decoding, keep using it.
+      for (const vendor of ['apple', 'amd', 'nvidia', 'intel', '', undefined]) {
+        expect(await canZeroCopy(avc, full, vendor, false)).toBeUndefined()
+      }
       for (const vendor of ['amd', 'apple', 'intel', '', undefined]) {
         expect(await canZeroCopy(avc, full, vendor, true)).toEqual(avc)
       }

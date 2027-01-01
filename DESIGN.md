@@ -1106,6 +1106,11 @@ than half its transitions, Auto retains the original drawings. An
 explicit independent-motion limit can still select the checked plan.
 The corner count supplies no estimate of area. Keep the measured share.
 
+For independent motion, the fast tracker can reject a shot on evidence
+across consecutive pairs even when the reported share is at or below
+Auto's area limit. In that case report motion outside the camera track.
+Only say that the share exceeds the limit when the reported value does.
+
 The experimental tracker fits each translation from the median and then
 the sampled displacements in order. Stop scoring a candidate only after
 it has more misses than the leader. Equal support can still win on

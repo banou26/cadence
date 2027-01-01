@@ -258,7 +258,7 @@ describe('decideFastSummary', () => {
     expect(d.isLayersRefusal).toBe(false)
   })
 
-  it('uses the true median when only 2 moving pairs exist and refuses >= 3% independent motion', () => {
+  it('uses the true median when only two moving pairs exist', () => {
     const meta = Array.from({ length: 10 }, (_, i) => mkMeta({ cornerStep1080: i >= 8 ? 4 : 0 }))
     const refusedGates = Array.from({ length: 10 }, (_, i) =>
       mkGate({ bothUnsupShare: i === 9 ? 0.22 : 0 }),
@@ -273,6 +273,18 @@ describe('decideFastSummary', () => {
     )
     const ok = decideFastSummary(11, meta, okGates, 4, 0, 0.10)
     expect(ok.refuse).toBeUndefined()
+  })
+
+  it('reports sustained independent motion below or at 3% without claiming the share exceeds it', () => {
+    const meta = Array.from({ length: 12 }, () => mkMeta())
+    for (const share of [0.016, 0.022315, 0.029501, 0.03]) {
+      const gates = meta.map(() => mkGate({ bothUnsupShare: share, emShare: share }))
+      const r = decideFastSummary(13, meta, gates, 4, 0)
+      expect(r.refuse).toBe('layers are switched off: motion outside the camera track')
+      expect(r.diag.refuse).toBe(r.refuse)
+      expect(r.isLayersRefusal).toBe(true)
+      expect(r.independentShare).toBe(share)
+    }
   })
 
   it('approves credits once zone masking brings st3Win <= 100 where unmasked refused over half held', () => {
@@ -315,8 +327,10 @@ describe('decideFastSummary', () => {
 
     const secMeta = Array.from({ length: 12 }, () => mkMeta({ cornerStep1080: 4, inl: 0.85 }))
     const refused = decideFastSummary(13, secMeta, fgGates, 4, 0, 0.10, 0)
-    expect(refused.refuse).toBe('layers are switched off: independent motion over 3%')
+    expect(refused.refuse).toBe('layers are switched off: motion outside the camera track')
+    expect(refused.diag.refuse).toBe(refused.refuse)
     expect(refused.isLayersRefusal).toBe(true)
+    expect(refused.independentShare).toBeCloseTo(0.0245)
 
     const credits = decideFastSummary(13, secMeta, fgGates, 4, 0, 0.10, 42)
     expect(credits.refuse).toBeUndefined()

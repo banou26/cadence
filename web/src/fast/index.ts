@@ -10,7 +10,8 @@ import type { Track } from '../record/track.ts'
 import { mapAsync } from '@banou/ponyfill/webgpu'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { around } from '../gate/evidence.ts'
-import { isGraphic, lastingOf, longOf, looksOf, OFF, SLOW, speedOf, stepBetween } from '../gate/order.ts'
+import { limitText } from '../gate/moved.ts'
+import { AUTO_SHARE, isGraphic, lastingOf, longOf, looksOf, OFF, SLOW, speedOf, stepBetween } from '../gate/order.ts'
 import { H, SUPPORT, W } from '../host.ts'
 import { instantsOf } from '../record/timeline.ts'
 import { matrixOf, mul } from '../record/track.ts'
@@ -527,7 +528,7 @@ export const decideFastSummary = (
   const medJumpInl = jumpInls.length ? jumpInls.slice().sort((a, b) => a - b)[jumpInls.length >> 1]! : 1
   const st3BadFrac = nPairs > 0 ? st3Bad / nPairs : 0
   const heldFrac = nPairs > 0 ? heldPairSet.size / nPairs : 0
-  const indepShare = nPairs > 0 ? shareSum / nPairs : 0
+  let independentShare = nPairs > 0 ? shareSum / nPairs : 0
 
   const sortedEm = movingEmShares.slice().sort((x, y) => x - y)
   const medMovingEmShare = sortedEm.length ? sortedEm[sortedEm.length >> 1]! : 0
@@ -568,7 +569,10 @@ export const decideFastSummary = (
     (movingBothShares.length >= 1 && medMovingBothShare >= 0.016) ||
     (zoneBlocks === 0 && movingEmShares.length >= 3 && medMovingEmShare >= 0.022 && medJumpInl < 0.95)
   ) {
-    refuse = 'layers are switched off: independent motion over 3%'
+    independentShare = Math.max(medMovingBothShare, medMovingEmShare)
+    refuse = independentShare > AUTO_SHARE
+      ? `layers are switched off: independent motion over ${limitText(AUTO_SHARE)}`
+      : 'layers are switched off: motion outside the camera track'
     isLayersRefusal = true
   } else if (secHits >= secMinHits && (secHits / Math.max(1, activePairs) >= 0.25 || secHits >= 0.12 * nPairs)) {
     refuse = 'stationary detail contradicts the camera motion'
@@ -610,7 +614,7 @@ export const decideFastSummary = (
     refuse,
     opposed,
     isLayersRefusal: isLayersRefusal || opposed,
-    independentShare: isLayersRefusal ? Math.max(medMovingBothShare, medMovingEmShare) : indepShare,
+    independentShare,
     heldPairSet,
     secHits,
     activePairs,

@@ -76,8 +76,10 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
     let m = displayShot(shot)
     let held = new Set(shot.moved.held?.map((h) => h.k))
     let sourceHolds = shot.sourceHolds
+    let sampling: ((n: number, bytes: Uint8Array) => void) | undefined
     const read = await frameSource(g, data.feed, {
       native: true, luma: false, simd, signal: shutdown.signal,
+      into: (n, bytes) => sampling?.(n + base, bytes),
       display: {
         ...size,
         put: (n, kind, write) => {
@@ -223,10 +225,11 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       pending.push({ k, colour, copy: next.sourceOnly, blurred: !!smear, ready: issue(k, n, next.sourceOnly, colour, smear) })
       return true
     }
-    const prime = async (k: number) => {
+    const prime = async (k: number, sample?: (n: number, bytes: Uint8Array) => void) => {
       if (read !== src || !drawing(true) || k < shot.first || k >= shot.first + shot.outputs) return
       const n = nearest(at(k), m.count)
-      await supply(n, false)
+      sampling = sample
+      try { await supply(n, false) } finally { sampling = undefined }
       if (!cold || read !== src || !drawing(true)) return
       // A whole instant can skip the motion kernels. At the lower rates
       // the next output may already belong to the next drawing.

@@ -1,6 +1,6 @@
 import type { Gpu } from '../device.ts'
 import type { Shot } from '../record/index.ts'
-import type { Clock, DisplayColour, Input, Output, Picture } from './messages.ts'
+import type { Clock, DisplayColour, Input, Output, Picture, Swatch } from './messages.ts'
 import type { Group, Window } from './window.ts'
 import type { Feed, FrameReader } from '../source/decode.ts'
 import type { Portable } from './decoder.ts'
@@ -60,6 +60,7 @@ const skipTail = (p: Plan, k: number, { step }: Shot) => p.tail === 'wait' || (p
 const cycleOf = ({ step: [p, q] = STEP }: Shot) => q * Math.ceil(2 / p)
 type Current = {
   plan: Plan, epoch: number, k: number, join: boolean, colour?: DisplayColour, colourBy?: number, offeredUntil?: number,
+  colourOfferedUntil?: number,
   retryLead?: number,
   /** The seconds left at the last whole drawing, and at how many in a row they were few and fewer than before. */
   lead?: number, falling?: number, reduceAt?: number,
@@ -242,6 +243,16 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let scanning: Gpu | undefined
   let display: Gpu | undefined
   let sampleAt = 0, samples = 0
+  // A visible pause can use the next drawing. During playback leave time
+  // for the sample to reach the page before presentation.
+  const wantsColour = (time: number) => !closed && !clock.colour && clock.sampleColour !== false &&
+    time >= sampleAt && time >= clock.time + (clock.paused ? 0.5 / 24 : 0.1)
+  const offerColour = (s: Window, time: number, sample?: Swatch) => {
+    const frames = SWATCH_STEPS[samples % SWATCH_STEPS.length]! + (samples < 48 ? 0 : 8)
+    samples++
+    sampleAt = time + (frames - 0.5) / 24
+    if (sample) post({ ...sample, matrix: matrixOf(s) }, [sample.codes.buffer])
+  }
   let ahead: ReturnType<typeof decodeAhead> | undefined
   let triedAt = -1, evictedAt = -1
   let prefixPackets: number | undefined
@@ -632,7 +643,22 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         plan.partial = undefined
         current = { plan, epoch, source, join: time > plan.start && (!plan.piece || clock.joined !== join), ...partial,
           k: firstDue(s, shot, Math.max(time, partial?.from ?? time)) }
-        if (drawing(true) && (plan.start > clock.time || current.join || prepare) && !await verified(current, source.prime(current.k))) return
+        const colour = fastScan && clock.sampleColour && !clock.colour && !current.colour && !clock.measuringColour && sampleAt < plan.end
+        if (drawing(true) && colour) {
+          // Texture scans can have no native planes to sample. Use the display
+          // reader's existing lookahead, publishing only after it verifies.
+          const pending: [number, Swatch | undefined][] = []
+          const ready = await verified(current, source.prime(current.k, (n, bytes) => {
+            const t = timeAt(s, n)
+            if (t !== undefined && wantsColour(t)) pending.push([t, swatchOf(t, bytes, s.track.depth ?? 8, sourceSize(s.track.config))])
+          }))
+          if (!ready || !drawing(true)) return
+          for (const [t, sample] of pending) {
+            if (!wantsColour(t)) continue
+            offerColour(s, t, sample)
+            if (sample) current.colourOfferedUntil = t
+          }
+        } else if (drawing(true) && (plan.start > clock.time || current.join || prepare) && !await verified(current, source.prime(current.k))) return
         if (clock.epoch === epoch && current.join && !partial) {
           current.k = preparedWhole(s, plan, shot, clock, time)
         }
@@ -640,7 +666,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (!clock.playing || clock.epoch !== epoch) return
       // A short clip can start inside a checked pan. Give two samples a chance to agree
       // before committing to its colour. At slow speeds, cap the wait in playback time too.
-      if (!current.colour && !clock.colour && clock.measuringColour) {
+      if (!current.colour && !clock.colour && (clock.measuringColour || (clock.sampleColour && (current.colourOfferedUntil ?? 0) > clock.time))) {
         current.colourBy ??= time + 0.8 * Math.min(1, rate)
         if (clock.time < current.colourBy) return
       }
@@ -1077,17 +1103,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         head: () => clock,
         yield: yieldToDisplay,
         sample: (time, bytes) => {
-          // A visible pause can use the next drawing. During playback
-          // leave time for the sample to reach the page before presentation.
-          const lead = clock.paused ? 0.5 / 24 : 0.1
-          if (closed || clock.colour || clock.sampleColour === false || time < sampleAt || time < clock.time + lead) return
-          // Cover the initial three seconds of preparation and the colour
-          // wait. At high speeds the browser can skip several source frames.
-          const frames = SWATCH_STEPS[samples % SWATCH_STEPS.length]! + (samples < 48 ? 0 : 8)
-          samples++
-          sampleAt = time + (frames - 0.5) / 24
-          const sample = swatchOf(time, bytes, s.track.depth ?? 8, sourceSize(s.track.config))
-          if (sample) post({ ...sample, matrix: matrixOf(s) }, [sample.codes.buffer])
+          if (wantsColour(time)) offerColour(s, time, swatchOf(time, bytes, s.track.depth ?? 8, sourceSize(s.track.config)))
         },
         decision: (d) => {
           const base = firstReadable(s)

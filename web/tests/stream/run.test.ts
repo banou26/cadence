@@ -5164,3 +5164,86 @@ it.for(['hidden', 'stalled', 'original', 'later', 'low-power', 'ended'])('keeps 
     fail('end')
   } finally { tapStop() }
 })
+
+const samplePrimedFrames = (reject = false) => {
+  const pixels = 1920 * 1080
+  const bytes = new Uint8Array(pixels * 3 / 2).fill(130)
+  bytes.fill(88, pixels, pixels * 5 / 4)
+  bytes.fill(168, pixels * 5 / 4)
+  mock.prime.mockImplementationOnce(async (_k: number, take?: (n: number, bytes: Uint8Array) => void) => {
+    for (let n = 0; n <= 12; n++) take?.(n, bytes)
+    // The display reader can reuse its slot as soon as the callback returns.
+    bytes.fill(0)
+    if (reject) throw new UnverifiedPictures('unverified display')
+  })
+}
+
+it('matches colour from the first display read when a texture scan supplied no samples', async () => {
+  mock.fast = true
+  samplePrimedFrames()
+  const { handle, sent, frames } = setup()
+  handle({ ...pausedAt(1, 0), sampleColour: true })
+  handle(fragment(0, 73))
+  await nextTurn()
+  const swatches = sent.filter(m => m.type === 'swatch')
+  expect(swatches.map(m => Math.round(m.time * 24))).toEqual([1, 3, 6, 7, 10, 12])
+  expect(Array.from(swatches[0]!.codes.subarray(1, 4))).toEqual([130, 88, 168])
+  handle({ ...clock(1, 0), sampleColour: true })
+  await nextTurn()
+  expect(frames()).toHaveLength(0)
+  handle({ ...clock(1, 0.13), sampleColour: true, colour: 'bt709-srgb' })
+  await nextTurn()
+  expect(frames().length).toBeGreaterThan(0)
+  expect(mock.draw.mock.calls.every(([, colour]) => colour === 'bt709-srgb')).toBe(true)
+})
+
+it.for(['refused', 'disabled', 'ordinary', 'measured'])('does not publish colour from a %s display read', async reason => {
+  mock.fast = reason !== 'ordinary'
+  samplePrimedFrames(reason === 'refused')
+  const { handle, sent, fail } = setup()
+  handle({ ...clock(1, 0.1), sampleColour: reason !== 'disabled', colour: reason === 'measured' ? 'bt601' : undefined })
+  handle(fragment(0, 73))
+  await nextTurn()
+  expect(mock.prime).toHaveBeenCalledOnce()
+  expect(sent.filter(m => m.type === 'swatch')).toHaveLength(0)
+  fail('end')
+})
+
+it.for(['seek', 'hide', 'original', 'dispose'])('drops display samples after a %s while priming', async reason => {
+  mock.fast = true
+  const ready = Promise.withResolvers<void>()
+  let sampled = false
+  mock.prime.mockImplementationOnce(async (_k: number, take?: (n: number, bytes: Uint8Array) => void) => {
+    const bytes = new Uint8Array(1920 * 1080 * 3 / 2).fill(170)
+    take!(5, bytes)
+    sampled = true
+    await ready.promise
+  })
+  const { handle, sent, fail } = setup()
+  handle({ ...pausedAt(1, 0), sampleColour: true })
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledOnce())
+  expect(sampled).toBe(true)
+  if (reason === 'dispose') fail('end')
+  else handle({ ...pausedAt(reason === 'seek' ? 2 : 1, 0), sampleColour: true,
+    background: reason === 'hide', mode: reason === 'original' ? 'original' : 'auto' })
+  ready.resolve()
+  await nextTurn()
+  expect(sent.filter(m => m.type === 'swatch')).toHaveLength(0)
+  expect(mock.draw).not.toHaveBeenCalled()
+  fail('end')
+})
+
+it('lets the colour offer expire if the page never answers', async () => {
+  mock.fast = true
+  samplePrimedFrames()
+  const { handle, sent } = setup()
+  const tick = (time: number) => handle({ ...clock(1, time), sampleColour: true })
+  tick(0.1)
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(sent.some(m => m.type === 'swatch')).toBe(true))
+  expect(mock.draw).not.toHaveBeenCalled()
+  tick(0.55)
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalled())
+  expect(mock.draw.mock.calls[0]![1]).toBe('bt709')
+})

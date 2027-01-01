@@ -1208,6 +1208,14 @@ first drawing of the film and only the default display adapter for
 this early preparation. Do not send a picture before playback.
 The existing large-picture lookahead remains independent.
 
+When the fast scan imported video textures, it can reach an approved pan
+without sampling the original colour planes. Use the display reader's
+initial lookahead as a second source for the same colour comparisons.
+Read the codes before each slot is reused. Offer them in the current epoch
+only after the range verifies, using the scan's existing sample schedule.
+Until the page acknowledges them, count unexpired offers towards the
+ordinary bounded colour wait. No additional decode or video copy is needed.
+
 After the first batch of at least four verified inputs, the experimental
 worker can start compiling the motion programs alongside the remaining
 reads. Share the device's compiler limit and retry failed preparation

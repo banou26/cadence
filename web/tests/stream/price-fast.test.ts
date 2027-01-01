@@ -14,11 +14,12 @@ vi.mock('../../src/source/ext-scan.ts', () => ({ canZeroCopy: async () => undefi
 vi.mock('../../src/source/index.ts', () => ({ frameSource: mock.source }))
 
 const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028', codedWidth: 1920, codedHeight: 1080 }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
-const trial = async (lead: number, rate: number, first: 'normal' | 'partial' | 'interrupted') => {
+type Opening = { at: number, done: number, seek?: boolean, second?: boolean, speedUp?: boolean }
+const trial = async (lead: number, rate: number, first: 'normal' | 'partial' | 'interrupted', opening?: Opening) => {
   let wall = 0, pos = 0, start = 0
   const timer = vi.spyOn(performance, 'now').mockImplementation(() => wall)
-  const stream = windowOf(track, 0)
-  const clock = { epoch: 1, time: -1.5, playing: true, mode: 'auto' as const, rate }
+  const stream = windowOf(track, opening?.seek ? 1 : 0)
+  const clock = { epoch: 1, time: opening?.at ?? -1.5, playing: true, pieces: !!opening, mode: 'auto' as const, rate }
   const decisions: Decision[] = []
   append(stream, Array.from({ length: 102 }, (_, n) => ({ time: n / 24, key: n === 0, data: Uint8Array.of(n) })), true)
   const finish = (last: number) => ({ frames: [start, last], whole: true })
@@ -27,7 +28,7 @@ const trial = async (lead: number, rate: number, first: 'normal' | 'partial' | '
     idle: async () => {}, destroy() {}, end: finish,
     push: () => {
       const n = pos++
-      const finished = n === 48 || n === 96 ? finish(n - 1) : undefined
+      const finished = !opening && (n === 48 || n === 96) ? finish(n - 1) : undefined
       if (finished) start = n
       return Promise.resolve({ n, finished })
     },
@@ -53,6 +54,10 @@ const trial = async (lead: number, rate: number, first: 'normal' | 'partial' | '
         const partial = initial && first === 'partial'
         const msTotal = initial && first !== 'normal' ? 2000 : frames.length * 5
         wall += msTotal
+        if (initial && opening) {
+          clock.time = opening.done
+          if (opening.speedUp) clock.rate = 2
+        }
         if (initial && first === 'interrupted') clock.epoch++
         return { why: partial ? 'already playing' : 'still camera', pairs: partial ? 15 : frames.length - 1, stats: { msTotal } }
       },
@@ -68,7 +73,7 @@ const trial = async (lead: number, rate: number, first: 'normal' | 'partial' | '
     })
     try {
       await reader.scan(stream.groups[0]!)
-      return decisions[1]?.reason
+      return decisions[opening && !opening.second ? 0 : 1]?.reason
     } finally { await reader.destroy() }
   } finally { timer.mockRestore() }
 }
@@ -82,4 +87,17 @@ it.for([
   [100, 1, 'partial', 'still camera'],
 ] as const)('prices the next window with %i ms left at %ix after a %s first attempt', async ([lead, rate, first, expected]) => {
   expect(await trial(lead, rate, first)).toBe(expected)
+})
+
+it('can finish the first core after its start when a full second remains', async () => {
+  // The stub returns a stationary camera only if the solver ran and its result was accepted.
+  const run = (opening: Opening, rate = 1) => trial(440, rate, 'normal', opening)
+  const entry = { at: 0.14, done: 0.44 }
+  expect(await run(entry)).toBe('still camera')
+  expect(await run({ ...entry, done: 0.46 })).toBe('already playing')
+  expect(await run({ at: 0.46, done: 0.46 })).toBe('already playing')
+  expect(await run({ ...entry, seek: true })).toBe('long shot')
+  expect(await run(entry, 2)).toBe('already playing')
+  expect(await run({ ...entry, speedUp: true })).toBe('already playing')
+  expect(await run({ ...entry, second: true })).toBe('already playing')
 })

@@ -212,12 +212,12 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const limits = (a: number, b: number, part?: Piece) => {
     const start = timeAt(stream, part?.core[0] ?? a), last = timeAt(stream, part?.core[1] ?? b)
     if (start === undefined || last === undefined) return
-    // The last shot can already be on screen when the worker sees the end of the stream.
     const final = part ? part.end : stream.complete && b === stream.next - 1
-    const deadline = final ? Math.max(start, last - 1) : start
-    // Only the last stage can run into playback. Keep at least half the pan and a second
-    // of video for the handoff, and never spend over two extra seconds before the next shot.
-    const latest = final ? deadline : Math.max(start, Math.min(start + 2, (start + last) / 2, last - 1))
+    // A combined fast pass can join the opening pan on a later drawing.
+    // Keep at least half the core and a full second for the handoff.
+    const opening = fastScan && stream.fromStart && part?.core[0] === 0 && hooks.head().rate <= 1
+    const latest = final ? Math.max(start, last - 1) : Math.max(start, Math.min(start + 2, (start + last) / 2, last - 1))
+    const deadline = final || opening ? latest : start
     return { start, last, final, deadline, latest }
   }
   // Work on a pan that playback reaches first is lost, and the pans behind it lose their time too.
@@ -276,8 +276,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     // Once playback has taken the shot back, a pause or a jump while its work still ends changes nothing: it is late.
     let gone = false
     const wanted = () => {
-      const { time, playing, pieces } = hooks.head()
-      gone ||= !hooks.active() || !!part && !pieces || playing && time >= deadline
+      const { time, playing, pieces, rate } = hooks.head()
+      const due = fastScan && !final && rate > 1 ? start : deadline
+      gone ||= !hooks.active() || !!part && !pieces || playing && time >= due
       return !gone
     }
     if (!wanted()) return late('already playing')

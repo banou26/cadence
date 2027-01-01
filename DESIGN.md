@@ -1177,8 +1177,12 @@ both roles. The normal player leaves both preferences at the default.
 The fast tracker measures a combined search and quality check on each
 window, including both margins. Exclude the initial program setup from
 the estimate for later windows. Charge the measured pass once and
-require it to fit before playback reaches the section. Interrupted
-passes can only raise an existing estimate. Ignore measurements that
+require it to fit before playback reaches the section. On the first
+core of a continuous run from the beginning, at normal speed or slower,
+the pass may finish in the opening pan. Leave at least one second
+and half of the core for display. Speeding up removes this allowance.
+The renderer still joins at a verified drawing. Interrupted passes can
+only raise an existing estimate. Ignore measurements that
 span a clock change or come from a second attempt.
 
 After the first batch of at least four verified inputs, the experimental

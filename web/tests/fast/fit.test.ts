@@ -1,4 +1,4 @@
-import { expect, it } from 'vite-plus/test'
+import { expect, it, vi } from 'vite-plus/test'
 import { fitSimilarity, fitTranslation } from '../../src/fast/index.ts'
 
 const layers = (n: number) => {
@@ -59,4 +59,22 @@ it('counts an exact threshold match in the leading group of likely outliers', ()
   const fit = fitSimilarity(x, y, moved, y, x.length)
   expect(fit?.inliers).toBe(14)
   expect(fit?.m[2]).toBeCloseTo(4.098254358341857, 10)
+})
+
+it('keeps tied translations and exact cutoff matches among the first votes checked', () => {
+  const moved = new Float32Array([-0.875, -0.625, 0, 0, 0, 0.875, 0.125])
+  const zero = new Float32Array(moved.length)
+  const fit = fitTranslation(zero, zero, moved, zero, moved.length)
+  expect(fit.mask).toEqual(new Uint8Array([0, 1, 1, 1, 1, 0, 1]))
+  expect(fit.m[2]).toBeCloseTo(-0.054666853018906274, 12)
+})
+
+it('rejects translations that miss the final point before summing all residuals', () => {
+  const n = 320
+  const moved = Float32Array.from({ length: n }, (_, i) => i === n - 1 ? -0.625 : i % 4 === 0 ? 0.25 : 0)
+  const zero = new Float32Array(n)
+  using roots = vi.spyOn(Math, 'sqrt')
+  const fit = fitTranslation(zero, zero, moved, zero, n)
+  expect(fit.inliers).toBe(n)
+  expect(roots.mock.calls.length).toBeLessThan(n * 8)
 })

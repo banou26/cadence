@@ -174,10 +174,29 @@ export const fitTranslation = (
   let bestClip = Infinity
   let tx = tight ? dx[0]! : medianOf(dx, n)
   let ty = tight ? dy[0]! : medianOf(dy, n)
+  // Each distinct point outside the central cluster can prove one miss.
+  // Use the subset only to reject a fit. Ties need the original summation order.
+  const edge = new Uint32Array(Math.ceil(n / 4))
+  let count = 0
+  if (!tight) {
+    for (let i = 0; i < n && count < edge.length; i++) {
+      const x = dx[i]! - tx, y = dy[i]! - ty
+      if (x * x + y * y > 0.5 * thresh2) edge[count++] = i
+    }
+  }
   // Equal support still competes on total clipped residual. Visit the median first.
   candidates: for (let c = tight ? n : -step; c < n; c += step) {
     const cx = c < 0 ? tx : dx[c]!
     const cy = c < 0 ? ty : dy[c]!
+    if (bestMisses < count) {
+      let probeMisses = 0
+      for (let z = 0; z < count; z++) {
+        const i = edge[z]!
+        const x = dx[i]! - cx, y = dy[i]! - cy
+        if (x * x + y * y <= thresh2) continue
+        if (++probeMisses > bestMisses) continue candidates
+      }
+    }
     let misses = 0
     let clip = 0
     for (let i = 0; i < n; i++) {
@@ -748,18 +767,21 @@ export const fastOn = async (g: Gpu) => {
     encodePyrDown(enc, dstViews)
   }
 
-  const encodeCornersAndLK = (enc: GPUCommandEncoder, pViews: GPUTextureView[], cViews: GPUTextureView[], initDx = 0, initDy = 0) => {
+  const encodeCorners = (enc: GPUCommandEncoder, view: GPUTextureView) => {
+    const ph = enc.beginComputePass()
+    ph.setPipeline(pHarris)
+    ph.setBindGroup(0, bind(device, pHarris, [view, cornersBuf]))
+    ph.dispatchWorkgroups(TILES_X, TILES_Y)
+    ph.end()
+  }
+
+  const encodeFlow = (enc: GPUCommandEncoder, pViews: GPUTextureView[], cViews: GPUTextureView[], initDx = 0, initDy = 0) => {
     lkArr[0] = initDx
     lkArr[1] = initDy
     lkArr[2] = 0
     lkArr[3] = 0
     device.queue.writeBuffer(lkUniform, 0, lkArr)
 
-    const ph = enc.beginComputePass()
-    ph.setPipeline(pHarris)
-    ph.setBindGroup(0, bind(device, pHarris, [pViews[0]!, cornersBuf]))
-    ph.dispatchWorkgroups(TILES_X, TILES_Y)
-    ph.end()
     const pl = enc.beginComputePass()
     pl.setPipeline(pLk)
     pl.setBindGroup(0, bind(device, pLk, [
@@ -951,6 +973,7 @@ export const fastOn = async (g: Gpu) => {
     const limit = shared ? Math.min(shared.mats.length, nPairs - 1) : 0
 
     let fadeFallbacks = 0
+    let normalizedFrame = -1
     let simPairs = 0
     let tauNorm = 1.5 / 255
     let prevOk = 0
@@ -1003,14 +1026,15 @@ export const fastOn = async (g: Gpu) => {
       const initDy = useWarm ? prevTy540 : 0
 
       encodeBuildFrame(batch, luma[i + 1]!, cViews)
-      encodeCornersAndLK(batch, pViews, cViews, initDx, initDy)
+      encodeCorners(batch, pViews[0]!)
+      encodeFlow(batch, pViews, cViews, initDx, initDy)
       let { init, ok } = await readPair(batch, gateRes.length < i)
       let normalized = false
 
       // If whip-pan warm start yielded too few corners, retry once from zero offset.
       if (useWarm && ok < 60) {
         const enc = device.createCommandEncoder()
-        encodeCornersAndLK(enc, pViews, cViews, 0, 0)
+        encodeFlow(enc, pViews, cViews)
         const { init: zInit, ok: zOk } = await readPair(enc, false, true)
         if (zOk > ok) {
           p0x.set(np0x.subarray(0, zOk))
@@ -1027,9 +1051,12 @@ export const fastOn = async (g: Gpu) => {
       // Proactive fade/flash fallback via Z-score local-contrast normalization.
       if (init < 120 || ok < Math.max(40, Math.floor(0.45 * Math.max(1, init))) || (preTr !== undefined && preTr.medErr > 0.25)) {
         const enc = device.createCommandEncoder()
-        encodeNormFrame(enc, pViews[0]!, pnViews)
+        // The previous target is now the source, even if the first fit won.
+        if (normalizedFrame !== i) encodeNormFrame(enc, pViews[0]!, pnViews)
         encodeNormFrame(enc, cViews[0]!, cnViews)
-        encodeCornersAndLK(enc, pnViews, cnViews, 0, 0)
+        normalizedFrame = i + 1
+        encodeCorners(enc, pnViews[0]!)
+        encodeFlow(enc, pnViews, cnViews)
         const { init: nInit, ok: nOk } = await readPair(enc, false, true)
         const nTr = nOk >= 6 ? fitTranslation(np0x, np0y, np1x, np1y, nOk, 0.75) : undefined
         if ((nOk > ok * 1.15 && nOk >= 20) || (nOk >= 30 && preTr !== undefined && nTr !== undefined && nTr.medErr < preTr.medErr * 0.75)) {

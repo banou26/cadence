@@ -14,7 +14,7 @@ afterEach(() => vi.unstubAllGlobals())
 // A command trace can check both dependencies without requiring an adapter.
 // Distinct gate readings exercise offsets at the first join and final flush.
 type Overlap = 'same' | 'changed' | 'shifted' | 'tail' | 'diverged'
-const run = async (count: number, stop = Infinity, fail = Infinity, retry = false, overlap?: Overlap) => {
+const run = async (count: number, stop = Infinity, fail = Infinity, retry: boolean | 'contrast' = false, overlap?: Overlap) => {
   vi.stubGlobal('GPUBufferUsage', { UNIFORM: 1, COPY_DST: 2, COPY_SRC: 4, STORAGE: 8, MAP_READ: 16 })
   vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 1, STORAGE_BINDING: 2 })
   vi.stubGlobal('GPUMapMode', { READ: 1 })
@@ -70,9 +70,9 @@ const run = async (count: number, stop = Infinity, fail = Infinity, retry = fals
           if (size === 1020 * 16 && labels.includes('fast pyrlkFB')) {
             // There are two equal buffers. Shift all verified points right.
             const flow = labels.includes('corners copied')
-            if (flow && retry && [2, 3].includes(++flows)) return
+            if (flow && retry && (retry === 'contrast' ? [1, 3, 6] : [2, 3]).includes(++flows)) return
             for (let n = 0; n < 1020; n++) {
-              const dx = second && overlap === 'diverged' ? 8 : retry ? 7 : 2
+              const dx = second && overlap === 'diverged' ? 8 : retry === true ? 7 : 2
               word[n * 4] = flow ? dx : 35 + n % 28 * 30
               word[n * 4 + 1] = flow ? 0 : 35 + Math.floor(n / 28) * 12
               word[n * 4 + 3] = 1
@@ -145,9 +145,20 @@ it('reads each gate with the following flow and flushes the last one exactly onc
 it('retries from zero and then normalizes without reading the preceding gate twice', async () => {
   const { r, submissions, thresholds } = await run(5, Infinity, Infinity, true)
   expect(submissions.filter(s => s.includes('fast pyrlkFB'))).toHaveLength(6)
+  expect(submissions.filter(s => s.includes('fast harrisBuckets'))).toHaveLength(5)
+  expect(submissions[2]).not.toContain('fast harrisBuckets')
+  expect(submissions[3]).toContain('fast harrisBuckets')
   expect(r.stats.fadeFallbacks).toBe(1)
   expect(r.diag?.maxChangedShare).toBe(0.04)
   expect(thresholds).toEqual([1.5 / 255, 5 * 2.5 / 1024, 6 * 2.5 / 1024, 7 * 2.5 / 1024].map(Math.fround))
+})
+
+it('reuses a normalized drawing only on consecutive contrast searches', async () => {
+  const { r, submissions } = await run(5, Infinity, Infinity, 'contrast')
+  const counts = submissions.map(s => s.filter(p => p === 'fast contrastNorm').length)
+  expect(counts.filter(Boolean)).toEqual([2, 1, 2])
+  expect(r.stats.fadeFallbacks).toBe(3)
+  expect(r.pairs).toBe(4)
 })
 
 it('stops after the last requested flow without submitting its unused gate', async () => {

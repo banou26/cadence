@@ -1112,9 +1112,11 @@ Auto's area limit. In that case report motion outside the camera track.
 Only say that the share exceeds the limit when the reported value does.
 
 The experimental tracker fits each translation from the median and then
-the sampled displacements in order. Stop scoring a candidate only after
-it has more misses than the leader. Equal support can still win on
-clipped error. If the whole displacement box fits within both the inlier
+the sampled displacements in order. Check up to a quarter of the points
+whose squared distance from the median exceeds half the squared cutoff.
+Stop scoring a candidate only after it has more misses than the leader.
+Otherwise score the full set in source order. Equal support can still win
+on clipped error. If the whole displacement box fits within both the inlier
 and unit-weight radii, every candidate gives the same first weighted mean.
 For similarity fits the first tie wins and at least 12 inliers are needed.
 When counting misses, test the previous misses first. As soon as the
@@ -1133,6 +1135,12 @@ and its derivatives are fixed for that level. Keep the original tree
 order for each sum. All lanes can skip refinement at this level when
 the determinant would prevent every update. Continue at the next level
 with the previous position.
+
+Retrying a poor travel estimate from zero uses the same source corners.
+A contrast search finds new corners on normalized images. Consecutive
+contrast searches reuse the shared drawing's normalized pyramid, even
+when the first search kept the unmodified fit. Reset this reuse for each
+section and rebuild both pyramids after a gap.
 
 Submit the preceding pair's quality check before overwriting its older
 pyramid with the next drawing. Read its counts and the new corner flow

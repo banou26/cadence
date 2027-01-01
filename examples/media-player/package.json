@@ -11,7 +11,7 @@
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
-    "@banou/cadence": "0.1.0-alpha.34",
+    "@banou/cadence": "0.1.0-alpha.35",
     "@banou/media-player": "0.10.86",
     "@emotion/react": "11.14.0",
     "jassub": "2.5.38",

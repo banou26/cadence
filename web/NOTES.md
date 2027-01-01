@@ -17898,3 +17898,102 @@ was 13.215x against 13.124x, +0.69%. On Ryzen AI 9 HX 370 it was
 7.165x against 7.141x, +0.33%. Both 95% intervals resampling the nine
 series included zero. Keep the measured prediction change alone for
 the next release.
+
+## Separate WebGPU tracker, 2 January 2027
+
+The fast worker estimates motion from adjacent pairs of drawings. It can
+complete a 36-frame section after seeing its right margin of 12 frames.
+The regular worker still uses the reference search. Keep both URLs
+separate. In the example, `npm run test:workers` builds both modes and
+compares the emitted assets with the two installed workers.
+
+### Integrated graphics
+
+On the Ryzen 7 9800X3D's integrated Radeon, Chrome 158, compare
+597775b9 with 596fd511 (alpha.34) on 12 buffered 1080p H.264 clips.
+Run each twice in opposite orders with a fresh browser per pair.
+Each worker processed 3578 source drawings in all. From worker start
+to settled plans the times were 41.49 s and 509.87 s for 149.23 s
+of video (3.60x and 0.29x realtime). The first decision took a median
+537 ms and 19500 ms. The faster tracker beat realtime in all 24 tests.
+It selected 8912 of the 8952 possible output positions for smoothing,
+against 8316. The decisions and holds can differ between the workers.
+
+The machine was shared. In the 14 pairs with at least 25% CPU idle
+in both arms and at most 15 percentage points between them, the
+same comparison gave 4.09x and 0.29x. Do not compare machines using
+measurements taken under different loads.
+
+For actual playback on that desktop, use the low-power adapter for
+analysis and the default RTX 5090 for display in the private diagnostic.
+Chrome lost its device on a shared texture when the integrated chip
+owned both. In 12 paired live trials over three clips with a second
+of preparation, the median first visible picture was 327 ms into
+playback at 542148aa and 491 ms at 807fdba8. On the laptop's Radeon
+890M one device handled both jobs. With 6c95b8f5, the overlay was
+visible for 62% of playback with an immediate start and 67% with a
+second of preparation. With alpha.34 the video stayed original on
+these short clips. Chrome dropped 10 of 2400 source frames with the
+experiment, 25 with alpha.34 and zero in a playback-only control.
+
+### Decisions, redraws and motion checks
+
+Two of the 51 reviewed disagreements with alpha.34 showed a visible
+reversal. The ball and the vehicle stayed original across their 137
+drawings at 597775b9. On the desktop Radeon, rechecking ambiguous
+redraws at that commit restored 62 of 110 reviewed drawings in another
+pan compared with f7b67705. Eight more in-between poses needed source
+copies. All other 67 clips retained their plans. On M6 Chromium 159
+the same two workers matched on all 427 plans and 875 holds across
+315 clips. One reason changed on a section that stayed original.
+
+The 37 reported clips reached a decision on 336f4e19 in both Chromium
+159 and WebKit 26.5 on the Mac. Both selected parts of the same 34
+reported intervals. Seven clips had different plans or holds. In
+the slow tilt at 355.063 s, the reference's two brief sideways jumps
+had justified leaving the shot original. The fast tracker measured
+steps (+0.025, +0.691) and (+0.035, +0.717) pixels instead. Check
+all 82 steps against the original luma. Subtract a 5 by 5 local
+mean, use a Hann window in each of 24 tiles and compare phase peaks.
+The median four-frame displacement was (0, +3) in all 79 windows.
+For every step the mean absolute residual at the measured displacement
+beat zero and all four quarter-pixel neighbours. The 207 planned
+positions progress downward. Injecting the old jumps gives four
+reversals. In the installed example in Keep, Chromium 151 showed 184
+of the planned pictures and WebKit 204, each in a single uninterrupted
+interval. Each reported one dropped source frame.
+
+Two other differences from the reference are conservative. The fast
+worker kept a turn original for its many holds. In a second pan in
+Keep, at 1284.034 s, at least 16 of 24 tiles peaked at zero on every
+one of 131 steps. The fast worker kept the original throughout.
+
+At 0ab5c83d retain the portable decoder after a failed native AVC probe.
+In the installed WebKit example the reopened texture reader supplied
+frame 0 then frame 2 while the scan needed 1. With the fix, WebKit and
+Chromium both showed the expected pans on both seeks, replayed a
+checked pan and played the original without WebGPU.
+
+### CPU fitting and local contrast
+
+At 18f593a6, skip the rest of a tied translation score only when
+a lower bound on its remaining distance already loses. Against
+597775b9, 2021 recorded fits on M6 Node 26.13.1 took median thread
+user times of 79.02 and 105.13 ms in 12 alternating trials. The
+bound avoided 47008 full scans. All 10404 checked fits matched.
+
+An integer two-pass variance estimator shortened the contrast kernel
+but changed rounding and lost one section on each of the Mac and
+desktop Radeon in separate 68-clip replays. Against 597775b9 the
+desktop replay took 228.59 vs 227.61 s. The earlier corner-sharing
+trials also changed which corner won on repeated patterns.
+
+At ddd181d9 two adjacent contrast windows share 14 of 15 samples
+per row. Keep the ordered sums and evaluate each final value
+separately. In one trial, ending with a vector calculation instead
+changed three of 5702400 codes on the integrated Radeon. The final
+shader matched every byte in the eleven images on the M6, desktop
+Radeon and RTX 5090. On the desktop Radeon the contrast pass alone
+took a median 1.005 ms against 1.734 ms on b39e680a over 24 paired
+timings. The M6 gave 0.098 and 0.137 ms. These numbers exclude the
+rest of the motion search, decoding and presentation.

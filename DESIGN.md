@@ -1154,6 +1154,14 @@ background reads. The desktop decoder can return stale HEVC surfaces
 on both texture reads even when the timestamps match. A successful
 configuration probe alone cannot establish that the drawings agree.
 
+The private adapter test can pair a low-power scan with the default
+display adapter. In this mode use verified planes instead of importing
+decoded textures into the scan. Never offer that device to the painter.
+Send a presented video frame only to the display device. While it is
+absent, close the frame and report no GPU grid so the page can use its
+2D colour sample. A test that specifies only one adapter keeps it for
+both roles. The normal player leaves both preferences at the default.
+
 The fast tracker measures a combined search and quality check on each
 window, including both margins. Exclude the initial program setup from
 the estimate for later windows. Charge the measured pass once and

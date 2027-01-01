@@ -5076,3 +5076,57 @@ it.for(['stop', 'resume'] as const)('rechecks the clock before a second adapter 
   expect(mock.device).toHaveBeenCalledTimes(action === 'stop' ? 1 : 2)
   expect(mock.open).toHaveBeenCalledTimes(action === 'stop' ? 0 : 1)
 })
+
+it('opens the default display instead of offering it a finished low-power scan', async () => {
+  askTap({ type: 'diagnostic-stages', on: false, power: 'low-power', displayPower: 'default' }, () => {})
+  try {
+    const { handle, frames, sent } = setup(-9.5)
+    handle(pausedAt(1, 0))
+    handle(fragment(0, 24))
+    handle({ type: 'end' })
+    await nextTurn()
+    expect(mock.release).toHaveBeenCalledOnce()
+    expect(mock.destroyed).toHaveBeenCalledExactlyOnceWith(1)
+    expect(mock.paint).not.toHaveBeenCalled()
+    handle(clock(1, 0.3))
+    await nextTurn()
+    expect(mock.device.mock.calls).toEqual([['low-power'], ['default']])
+    expect(mock.paint.mock.calls[0]![0]).not.toBe(mock.open.mock.calls[0]![0])
+    expect(frames().length).toBeGreaterThan(0)
+    expect(sent.some((m) => m.type === 'original')).toBe(false)
+  } finally { tapStop() }
+})
+
+it('keeps the presented video off the analysis device when the display has a different preference', async () => {
+  askTap({ type: 'diagnostic-stages', on: false, power: 'low-power', displayPower: 'default' }, () => {})
+  try {
+    const { handle, sent } = setup()
+    const block = Promise.withResolvers<void>()
+    mock.scan.mockReturnValueOnce(block.promise)
+    handle(pausedAt(1, 0))
+    handle(fragment(0, 24))
+    handle({ type: 'end' })
+    await nextTurn()
+    const scan = mock.open.mock.calls[0]![0].device
+    scan.pushErrorScope = vi.fn()
+    const frame = () => ({ close: vi.fn(), displayWidth: 1920, displayHeight: 1080 })
+    const early = frame()
+    handle({ type: 'surface', time: 0, frame: early as unknown as VideoFrame })
+    await nextTurn()
+    expect(early.close).toHaveBeenCalledOnce()
+    expect(scan.pushErrorScope).not.toHaveBeenCalled()
+    expect(sent).toContainEqual({ type: 'surface', time: 0, grid: undefined })
+    block.resolve()
+    await nextTurn()
+    handle(clock(1, 0))
+    await nextTurn()
+    const display = mock.paint.mock.calls[0]![0].device
+    display.pushErrorScope = vi.fn()
+    const shown = frame()
+    handle({ type: 'surface', time: 0.1, frame: shown as unknown as VideoFrame })
+    await nextTurn()
+    expect(shown.close).toHaveBeenCalledOnce()
+    expect(display.pushErrorScope).toHaveBeenCalledWith('validation')
+    expect(scan.pushErrorScope).not.toHaveBeenCalled()
+  } finally { tapStop() }
+})

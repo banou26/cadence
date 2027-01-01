@@ -13,19 +13,22 @@ import type { Track } from './record/track.ts'
 import { mapAsync } from '@banou/ponyfill/webgpu'
 
 type Power = 'default' | 'low-power'
-type State = { on: boolean, power: Power, post: (m: Diagnostic) => void, stage: number, submit: number, notes: Map<string, unknown[]> }
+type State = { on: boolean, power: Power, displayPower: Power, post: (m: Diagnostic) => void, stage: number, submit: number, notes: Map<string, unknown[]> }
 
 let state: State | undefined
 
 /** Takes the page's ask (in the worker: before the session's first message). `post` sends what the tap makes. */
 export const askTap = (ask: DiagnosticAsk, post: (m: Diagnostic) => void) => {
-  state = { on: ask.on === true, power: ask.power === 'low-power' ? 'low-power' : 'default', post, stage: 0, submit: 0, notes: new Map() }
+  const power = ask.power === 'low-power' ? 'low-power' : 'default'
+  const displayPower = ask.displayPower === 'default' ? 'default' : power
+  state = { on: ask.on === true, power, displayPower, post, stage: 0, submit: 0, notes: new Map() }
 }
 /** (tests) Back to no ask of the tap. */
 export const tapStop = () => { state = undefined }
 export const tapOn = () => state?.on === true
-/** The adapter the session opens: the one asked, else 'default' (what it opened before the tap). */
-export const tapPower = (): Power => state?.power ?? 'default'
+/** The requested adapter for analysis or display. Both default to the same device preference. */
+export const tapPower = (role: 'scan' | 'display' = 'scan'): Power =>
+  (role === 'display' ? state?.displayPower : state?.power) ?? 'default'
 
 const hex = (b: ArrayBuffer) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('')
 /** The SHA-256 of bytes, in hex. The bytes are read when it is called (a view of shared memory is copied first, as

@@ -26,7 +26,7 @@ import { canZeroCopy, extScanSource } from '../source/ext-scan.ts'
 import { frameReader } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
 import { i420Layout, sourceSize } from '../source/size.ts'
-import { tapForget, tapHashes, tapOn, tapSha, tapStage } from '../stages.ts'
+import { tapForget, tapHashes, tapOn, tapPower, tapSha, tapStage } from '../stages.ts'
 import { fastScan } from './engine.ts'
 import { planeWindow } from './planes.ts'
 import { jointOf, MARGIN, outputSpan, PIECE, pieceAt, type Piece } from './pieces.ts'
@@ -118,7 +118,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const [checked, programs, external] = await Promise.allSettled([
     fastScan ? undefined : exactOf(g, false, hooks.simd || !!stream.planes),
     compileScan(g.device, size, stream.track.depth, fastScan),
-    fastScan && !tapOn() ? canZeroCopy(stream.track.config, size, g.adapter?.info.vendor) : undefined,
+    fastScan && !tapOn() && tapPower() === tapPower('display')
+      ? canZeroCopy(stream.track.config, size, g.adapter?.info.vendor)
+      : undefined,
   ])
   if (checked.status === 'rejected') throw checked.reason
   if (checked.value && !checked.value.exact) throw new Error(checked.value.why ?? 'The motion arithmetic check failed.')

@@ -2,6 +2,7 @@ import type { Gpu } from '../../src/device.ts'
 import type { ExtScanOptions } from '../../src/source/ext-scan.ts'
 import type { VideoTrack } from '../../src/stream/mp4.ts'
 import { expect, it, vi } from 'vite-plus/test'
+import { askTap, tapStop } from '../../src/stages.ts'
 import { measureOn, type Decision } from '../../src/stream/measure.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
 
@@ -191,4 +192,16 @@ it('starts compiling motion once before the first decision and can recover from 
   expect(mock.prepare).toHaveBeenCalledOnce()
   expect(mock.prepare.mock.invocationCallOrder[0]).toBeLessThan(mock.analyze.mock.invocationCallOrder[0]!)
   expect(r.decisions).toEqual([2, 11])
+})
+
+it('uses verified planes when analysis is on a separate adapter', async () => {
+  askTap({ type: 'diagnostic-stages', on: false, power: 'low-power', displayPower: 'default' }, () => {})
+  try {
+    const r = await rig('plain')
+    await r.scan()
+    expect(r.opened).toEqual([false])
+    expect(r.frames).toEqual(Array.from({ length: 12 }, (_, i) => i))
+    expect(r.closed).toEqual([false])
+    expect(r.live()).toBe(0)
+  } finally { tapStop() }
 })

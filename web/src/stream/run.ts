@@ -236,6 +236,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let clockAt = 0
   let analyst: Awaited<ReturnType<typeof measureOn>> | undefined
   const shutdown = new AbortController()
+  const scanPower = tapPower()
+  const displayPower = tapPower('display')
+  const separate = displayPower !== scanPower
   let scanning: Gpu | undefined
   let display: Gpu | undefined
   let sampleAt = 0, samples = 0
@@ -419,7 +422,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     const reason = String(error instanceof Error ? error.message : error).split('\n')[0]!.slice(0, 240)
     post({ type: 'original', reason, ...(final && { final }) })
   }
-  const device = async (discovery?: Discovery) => {
+  const device = async (discovery?: Discovery, power = scanPower) => {
     releaseOffer()
     finishRetirement()
     let adapter: GPUAdapter | null | undefined
@@ -428,11 +431,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       const wait = untilAbort(signal)
       adapter = await wait(request)
       // Keep the single retry under the same cancellation as the first request.
-      if (adapter === null && !signal.aborted) adapter = await wait(adapterFor(tapPower()))
+      if (adapter === null && !signal.aborted) adapter = await wait(adapterFor(power))
       signal.throwIfAborted()
     }
-    const g = await (adapter === undefined ? open(tapPower()) : open(tapPower(), [], adapter))
-    if (tapOn()) tapStage('adapter', { asked: tapPower(), info: g.info, features: g.features, timestamps: g.timestamps, limits: g.limits })
+    const g = await (adapter === undefined ? open(power) : open(power, [], adapter))
+    if (tapOn()) tapStage('adapter', { asked: power, info: g.info, features: g.features, timestamps: g.timestamps, limits: g.limits })
     if (closed || discovery?.signal.aborted) { g.device.destroy(); throw new Error('Closed') }
     devices.add(g)
     void g.device.lost.then(() => { if (devices.has(g)) fail('The graphics device was lost.') })
@@ -605,7 +608,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         painter = undefined
       }
       if (!painter) {
-        display ??= releaseOffer(plan) ?? await device()
+        display ??= releaseOffer(plan) ?? await device(undefined, displayPower)
         if (closed) return
         const size = displaySize(s.track.config)
         void compileCells(display.device, sourceSize(s.track.config), size, s.track.depth).catch(() => { /* The reader tries again on demand. */ })
@@ -794,7 +797,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     scanning = undefined
     if (!closed && gpu && scanned && stream && epoch === clock.epoch && !clock.ended && !clock.background && clock.mode !== 'original') {
       // A display request owns its slot before its await assigns display.
-      if (clock.paused && !display && !urgent && !gpu.uncaptured.length && !largePicture(displaySize(stream.track.config))) {
+      if (!separate && clock.paused && !display && !urgent && !gpu.uncaptured.length && !largePicture(displaySize(stream.track.config))) {
         const plan = upcoming(firstReadable(stream), displayLead(clock.rate, stream.track))
         if (plan) {
           const ttl = 1000 * displayLead(1, stream.track)
@@ -923,7 +926,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     return initial
   }
   const discover = (signal: AbortSignal): Discovery => {
-    const request = adapterFor(tapPower())
+    const request = adapterFor(scanPower)
     // Even a failed discovery belongs to the scan, after the decoder choice.
     void request.catch(() => {})
     return { signal, request }
@@ -1209,7 +1212,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     if (message.type === 'surface') {
       const { frame, time } = message
       if (closed) { frame.close(); return }
-      void surfaceGrid(scanning?.device ?? display?.device, frame).then((grid) => {
+      // A frame from the compositor can lose the device on a different GPU.
+      // Until display opens, a missing grid keeps the page's 2D colour sample.
+      const owner = separate ? display : scanning ?? display
+      void surfaceGrid(owner?.device, frame).then((grid) => {
         if (!closed) post({ type: 'surface', time, grid }, grid ? [grid.buffer] : [])
       })
       return

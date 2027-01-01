@@ -21,6 +21,13 @@ H.264 MKV with a slow camera pan. SD, HD, UHD and portrait video all use the sam
 The video stays on this computer. The browser needs WebGPU, and the player
 must be able to play the original file. To test the production build, use `npm run build` and `npm run preview`.
 
+To try the experimental WebGPU tracker, use `npm run dev -- --mode fast`.
+If your installed version lacks `fast-worker.js`, [install the local build](#try-a-local-build) first.
+For a built copy, run `npm run build -- --mode fast` and then `npm run preview`.
+Run `npm run build` again to return to the regular worker. Each build includes
+only the selected Cadence worker. `npm run test:workers` checks both choices
+against the installed package.
+
 A green segment on the strip marks a shot selected by the current settings. Grey marks one that stays original.
 The white bar is the current playback time. A checked shot can still start with the original if the generated
 pictures arrive late. Shots checked and frames shown are cumulative. The other two counts describe the

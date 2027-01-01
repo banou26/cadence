@@ -226,9 +226,9 @@ const groupAt = (s: Window, n: number) => {
 
 /** Amortise WebCodecs startup over adjacent groups already ready to scan. Never wait for the next group.
  * The portable readers decode independent groups concurrently. */
-export const scanEnd = (s: Window, g: Group) => {
+export const scanEnd = (s: Window, g: Group, batch = !s.planes) => {
   let end = g.last
-  if (!s.planes) {
+  if (batch) {
     for (const other of s.groups) {
       if (other.first <= end) continue
       if (other.last - g.first >= 120 || !ready(s, other)) break

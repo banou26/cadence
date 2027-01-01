@@ -17,6 +17,7 @@ import { onDrawing, STEP, stepAt, timeOf, type Fraction, type PictureRate } from
 import { curveOf } from '../record/track.ts'
 import { tapOn, tapPower, tapStage } from '../stages.ts'
 import { LEAD, nativeFeed, untilAbort } from '../source/decode.ts'
+import { canZeroCopy } from '../source/ext-scan.ts'
 import { compileCells } from '../source/i420.ts'
 import { displaySize, largePicture, sourceSize } from '../source/size.ts'
 import { decodeAhead } from './ahead.ts'
@@ -1036,7 +1037,12 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       const signal = discovery?.signal
       if (signal?.aborted) return
       const d = decoder
-      if (d && spawn && !scanned) {
+      const zeroCopy = d && spawn && !scanned && !tapOn()
+        ? !!(await canZeroCopy(s.track.config, sourceSize(s.track.config)))
+        : false
+      if (closed) return
+      if (clock.ended || signal?.aborted) return finishScan()
+      if (d && spawn && !scanned && !zeroCopy) {
         ahead = decodeAhead(s, () => spawn(d), navigator.hardwareConcurrency >= 6 ? 2 : 1)
         ahead.advance(next)
       }
@@ -1165,7 +1171,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         break
       }
       ahead?.advance(next, analyst.loans)
-      const end = scanEnd(s, group)
+      const end = scanEnd(s, group, !s.planes || analyst.extActive)
       await analyst.scan(group, ahead?.forGroup(group), end)
       if (interrupting) break
       prefixPackets = undefined

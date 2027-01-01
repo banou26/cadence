@@ -43,6 +43,7 @@
     "src/seeds/index.ts": {},
     "src/seeds/transform.ts": {},
     "src/source/decode.ts": {},
+    "src/source/ext-scan.ts": {"Math.pow": 4},
     "src/source/host.ts": {},
     "src/source/i420.ts": {},
     "src/source/index.ts": {},

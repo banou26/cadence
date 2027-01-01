@@ -1,6 +1,6 @@
 import type { Gpu } from '../device.ts'
 import type { Feed, FrameReader } from '../source/decode.ts'
-import type { Capture, Scanned } from '../source/i420.ts'
+import type { Capture, CutWriter, Scanned } from '../source/i420.ts'
 import type { FrameSource } from '../source/index.ts'
 import type { Shot } from '../record/index.ts'
 import type { Verdict } from '../analyse/cuts-gpu.ts'
@@ -19,6 +19,7 @@ import { H, LONGEST, W } from '../host.ts'
 import { outputsIn } from '../record/index.ts'
 import { checkedAt, instantsOf, STEP, stepAt, takesFiner } from '../record/timeline.ts'
 import { seedPipes } from '../seeds/index.ts'
+import { canZeroCopy, extScanSource } from '../source/ext-scan.ts'
 import { frameReader } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
 import { i420Layout, sourceSize } from '../source/size.ts'
@@ -109,9 +110,13 @@ type Hooks = {
  * the true end of the input can close it. Long shots can read the compressed window again. */
 export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const size = sourceSize(stream.track.config)
-  await compileScan(g.device, size, stream.track.depth)
-  const find = await cutScan({ ...g, timestamps: false }, false, hooks.yield, 'planes', !tapOn())
+  const [, find, zeroCopyConfig] = await Promise.all([
+    compileScan(g.device, size, stream.track.depth),
+    cutScan({ ...g, timestamps: false }, false, hooks.yield, 'planes', !tapOn()),
+    tapOn() ? undefined : canZeroCopy(stream.track.config, size),
+  ])
   let fast: Awaited<ReturnType<typeof fastOn>> | undefined
+  let zeroCopyDisabled = false
   const readers = stream.planes ? 2 : 1
   const { bytes } = i420Layout(size, stream.track.depth)
   const saved = planeWindow(bytes, readers * 640 * 1024 * 1024, readers * 120, stream.planes ? undefined : LONG_PAN + 2 * AHEAD)
@@ -424,6 +429,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   let base = 0
   let pending: Promise<Verdict>[] = []
   let idle: FrameSource | undefined
+  let idleExt = false
   let paused = false
   const shutdown = new AbortController()
   const claim = (src: FrameSource) => {
@@ -439,7 +445,17 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     clearSpare()
     idle?.close()
     idle = undefined
+    idleExt = false
     saved.trim()
+  }
+  const onCut = (n: number, encode: CutWriter, kind: { native?: true, depth?: 8 | 10 }) => {
+    if (n + base !== next || !kind.native || (kind.depth ?? 8) !== (stream.track.depth ?? 8)) {
+      throw new Error('The decoder did not supply consecutive native frames of the expected depth.')
+    }
+    next++
+    const verdict = find.push({ kind: 'planes', encode })
+    void verdict.catch(() => undefined)
+    pending.push(verdict)
   }
   const open = (feed: Feed) => frameSource(g, feed, {
     native: true, ordered: true, simd: hooks.simd, gate: hooks.yield, signal: shutdown.signal,
@@ -450,15 +466,10 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       if (time !== undefined) hooks.sample?.(time, bytes)
     },
     capture, groupCuts: tapOn() ? undefined : find.frameGroup,
-    onCut: (n, encode, kind) => {
-      if (n + base !== next || !kind.native || (kind.depth ?? 8) !== (stream.track.depth ?? 8)) {
-        throw new Error('The decoder did not supply consecutive native frames of the expected depth.')
-      }
-      next++
-      const verdict = find.push({ kind: 'planes', encode })
-      void verdict.catch(() => undefined)
-      pending.push(verdict)
-    },
+    onCut,
+  })
+  const openExt = (feed: Feed) => extScanSource(g, feed, zeroCopyConfig!, {
+    gate: hooks.yield, signal: shutdown.signal, ordered: true, onCut,
   })
 
   type Refusal = { first: number, last: number, cut?: Verdict }
@@ -477,7 +488,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   let prefix: { epoch: number, reading: number, refusal?: Refusal } | undefined
   const scan = async (group: Group, prepared?: Feed['planes'], end = group.last, early = false) => {
     shutdown.signal.throwIfAborted()
-    const rolling = !stream.planes && !prepared
+    const useExt = !!zeroCopyConfig && !zeroCopyDisabled && !tapOn() && !prepared && !early
+    const rolling = (!stream.planes || useExt) && !prepared
     const resume = group.first === 0 ? prefix : undefined
     if (early && resume?.refusal) return
     prefix = undefined
@@ -485,7 +497,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     const source = feedOf(stream, group.first, end, early ? 'prefix' : rolling)
     if (!source) return pause()
     if (prepared) source.feed.planes = prepared
-    if (idle && (!rolling || !resume && next !== group.first)) pause()
+    if (idle && (idleExt !== useExt || !rolling || !resume && next !== group.first)) pause()
     paused = false
     if (!resume && next !== group.first) {
       release()
@@ -497,14 +509,28 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       discardUntilCut = !whole
       if (tapOn()) { verdicts.clear(); planeHashes.clear() }
     }
-    const reader = rolling && !idle && hooks.probe?.(group, source.feed)
+    const reader = rolling && !idle && !useExt && hooks.probe?.(group, source.feed)
     if (reader) source.feed.planes = () => reader
-    const src = claim(idle ?? await open(source.feed))
+    let src: FrameSource
+    try {
+      src = claim(idle ?? await (useExt ? openExt(source.feed) : open(source.feed)))
+    } catch (error) {
+      if (useExt && !shutdown.signal.aborted && hooks.active()) {
+        zeroCopyDisabled = true
+        idle = undefined
+        idleExt = false
+        release()
+        next = -1
+        return await scan(group, prepared, end, early)
+      }
+      throw error
+    }
     const epoch = resume?.epoch ?? hooks.head().epoch
     let reading = resume?.reading ?? 0
     try {
       if (idle) {
         idle = undefined
+        idleExt = false
         src.slide!(source.feed, source.base - base)
       }
       base = source.base
@@ -516,6 +542,15 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
         const began = performance.now()
         const got = await src.range(first - base, last - base)
         if (got.verdict !== 'frames') {
+          if (useExt && got.failed.length > 0 && !shutdown.signal.aborted) {
+            await Promise.allSettled(pending)
+            await find.idle()
+            zeroCopyDisabled = true
+            src.close()
+            release()
+            next = -1
+            return await scan(group, prepared, end, early)
+          }
           forgetInputs()
           const settled = await Promise.allSettled(pending)
           await find.idle()
@@ -576,7 +611,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       }
       if (early) {
         prefix = { epoch, reading }
-        if (!paused && hooks.active()) idle = src
+        if (!paused && hooks.active()) { idle = src; idleExt = useExt }
         // A later pause can use batches already in this feed. Only
         // wait for more packets if the decoder reached its limit.
         if (!visiblePause()) return 'interrupted' as const
@@ -587,9 +622,18 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       if (stream.complete && next === stream.next && hooks.active()) {
         const final = find.end(next - 1)
         if (final) await finish(final)
-      } else if (rolling && !paused && hooks.active()) idle = src
+      } else if (rolling && !paused && hooks.active()) { idle = src; idleExt = useExt }
     } catch (error) {
       forgetInputs()
+      if (useExt && !shutdown.signal.aborted && hooks.active()) {
+        await Promise.allSettled(pending)
+        await find.idle()
+        zeroCopyDisabled = true
+        src.close()
+        release()
+        next = -1
+        return await scan(group, prepared, end, early)
+      }
       throw error
     } finally {
       if (!hooks.active()) forgetInputs()
@@ -655,6 +699,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   }
   return {
     scan, lead, ready, again, pause, trimSpare: saved.trimSpare, loans: saved, destroy,
+    get extActive() { return !!zeroCopyConfig && !zeroCopyDisabled && !tapOn() },
     // A replay can extend an earlier section even without its luma or first key.
     get verifiedRange() {
       if (!verified || verified.first > verified.through) return

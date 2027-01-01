@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vite-plus/test'
 import { packedRelease, releasePlan } from '../tools/npm-release.ts'
 
@@ -8,6 +9,12 @@ const integrity = 'sha512-' + 'a'.repeat(86) + '=='
 const report = { name, version, integrity, filename: 'banou-cadence-' + version + '.tgz' }
 
 describe('the npm release archive', () => {
+  it('keeps the regular worker URL and makes the fast worker separately selectable', () => {
+    const manifest = JSON.parse(readFileSync(new URL('../library/package.json', import.meta.url), 'utf8'))
+    expect(manifest.exports['./worker.js']).toBe('./dist/worker.js')
+    expect(manifest.exports['./fast-worker.js']).toBe('./dist/fast-worker.js')
+  })
+
   it('checks npm 11 and npm 12 reports against the local version', () => {
     for (const value of [[report], { [name]: report }]) {
       expect(packedRelease(JSON.stringify(value), report)).toEqual(report)

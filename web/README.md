@@ -25,12 +25,14 @@ to keep large reads off the browser's playback path. It is distributed separatel
 
 ## Build the experimental worker
 
-Run `npm run build:fast` in `web/`. For local comparisons, load the matching
-`index.js` and `worker.js` from `library/fast-dist/`. This build measures
-motion from tracked corners and uses shorter overlapping sections. Its
-decisions, frame holds and device coverage can differ from the regular
-library. The npm archive includes only `library/dist/`. Building either
-version leaves the other directory untouched.
+`npm run build:lib` packages both `@banou/cadence/worker.js` (default)
+and `@banou/cadence/fast-worker.js` (experimental) in `library/dist/`.
+The build requires identical host code and two distinct standalone workers.
+For local comparisons, `npm run build:fast` builds the experimental pair
+as `index.js` and `worker.js` in `library/fast-dist/`. Each command leaves
+the other directory untouched. The fast worker measures motion from tracked
+corners and uses shorter overlapping sections. Its decisions, frame holds
+and device coverage can differ from the default.
 
 The experimental HEVC texture path is limited to Apple adapters.
 Other adapters use the optional decoder for HEVC. A worker's ready
@@ -45,7 +47,7 @@ Keep the source package private. After the local checks, bump the alpha version 
 example and their installation instructions. Run **Publish Cadence** on `main` from GitHub
 Actions with the exact version in `web/library/package.json`.
 
-The check job uses `npm run stage:alpha` to pack the public client, worker, types and README,
+The check job uses `npm run stage:alpha` to pack the public client, workers, types and README,
 then installs and tests that archive. Only the publish job has an OIDC identity. The trusted
 publisher on npm must name `banou26/cadence` and `publish-lib.yml` with publish and dist-tag
 permissions. The job checks the archive before and after publishing. If npm delays the download,

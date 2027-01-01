@@ -1,10 +1,10 @@
 /// <reference types="node" />
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { build } from 'vite-plus'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { withoutComments } from '../library/vite.config.ts'
+import { compileLibrary, fastWorkerFor } from '../tools/fast-worker.ts'
 import { tokenize } from './wgsl/lint.ts'
 
 const web = join(import.meta.dirname, '..')
@@ -67,26 +67,31 @@ describe('the kernels of the package', () => {
 
 describe('the library build', () => {
   const compile = async (mode: 'production' | 'fast') => {
-    const built = await build({ mode, root: web, configFile: join(web, 'library/vite.config.ts'), logLevel: 'silent', build: { write: false } })
-    const files = (Array.isArray(built) ? built : [built]).flatMap((b) => 'output' in b ? b.output : [])
-    const code = (name: string) => files.flatMap((f) => f.type === 'chunk' && f.fileName === name ? [f.code] : []).join()
-    const worker = code('worker.js')
+    const { host, worker } = await compileLibrary(mode)
     const license = readFileSync(new URL('../LICENSE', import.meta.resolve('@banou/ponyfill/webgpu')), 'utf8')
     expect(worker.includes(license.trim())).toBe(true)
     const comments = kernels.flatMap(({ text }) => text.match(/\/\/.{20,}/g) ?? [])
     expect(comments.length).toBeGreaterThan(500)
     expect(comments.filter((c) => worker.includes(c)).length).toBe(0)
-    expect(code('index.js').trim()).not.toContain('\n')
-    return worker
+    expect(host.trim()).not.toContain('\n')
+    return { host, worker }
   }
 
-  it('keeps the experimental kernels out of the package and includes every kernel in its own build', async () => {
-    const library = await compile('production'), fast = await compile('fast')
+  it('rejects a different host, a missing worker or a duplicate of the regular worker', () => {
+    const regular = { host: 'shared', worker: 'regular' }
+    expect(() => fastWorkerFor(regular, { host: 'other', worker: 'fast' })).toThrow(/hosts differ/)
+    expect(() => fastWorkerFor(regular, { host: 'shared', worker: '' })).toThrow(/distinct workers/)
+    expect(() => fastWorkerFor(regular, regular)).toThrow(/distinct workers/)
+  })
+
+  it('shares one host and keeps experimental kernels exclusive to the fast worker', async () => {
+    const regular = await compile('production'), fast = await compile('fast')
+    expect(fastWorkerFor(regular, fast) === fast.worker).toBe(true)
     for (const { name, text } of kernels) {
       const source = withoutComments(text, name)
       const experimental = name === 'fast.wgsl' || name === 'ext-cut.wgsl'
-      expect(library.includes(source), name).toBe(!experimental)
-      if (experimental) expect(fast.includes(source), name).toBe(true)
+      expect(regular.worker.includes(source), name).toBe(!experimental)
+      if (experimental) expect(fast.worker.includes(source), name).toBe(true)
     }
   })
 })

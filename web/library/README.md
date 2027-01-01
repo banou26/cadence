@@ -5,6 +5,9 @@ already receives. On a checked pan, tilt or zoom, it repositions the source draw
 [selected picture rate](#picture-rate), 60 pictures per second by default.
 The video element supplies every other picture, the playback clock and the sound.
 
+The examples and analysis details below describe the default worker.
+An [experimental fast worker](#experimental-fast-worker) is available separately.
+
 There is no analysis file, filename match, media URL, upload or persistent analysis cache. The first run
 starts with an empty timeline. Analysis looks ahead in buffered video. It needs the next cut or the end of
 the stream to check a complete shot, so playback can reach a shot before it is ready.
@@ -58,7 +61,7 @@ When upgrading, replace both the package and its worker. Use `@banou/media-playe
 an older WebAssembly decoder, supply a rebuilt decoder for non-1080p HEVC and for
 browsers that need it for H.264.
 
-The package contains a browser ESM entry, TypeScript declarations and a bundled module worker. Serve the
+The package contains a browser ESM entry, TypeScript declarations and two standalone module workers. Serve the selected
 worker as a real JavaScript file on the page's origin, using HTTPS or localhost. In Vite, import it with
 `?no-inline&url`. If your TypeScript setup only declares `?url`, add this to a declaration file.
 
@@ -72,6 +75,26 @@ declare module '*?no-inline&url' {
 Other bundlers can copy `dist/worker.js` from the installed package to a public asset directory and pass
 its URL to `attachCadence`. Give the worker a new URL whenever the library changes so the browser loads
 both files from the same build. The worker can start additional workers at that URL for portable decoding.
+
+### Experimental fast worker
+
+Keep `@banou/cadence/worker.js` for the default analysis. To try the fast worker,
+replace the worker import in either example with this one.
+
+```ts
+import workerUrl from '@banou/cadence/fast-worker.js?no-inline&url'
+```
+
+Other bundlers can serve `dist/fast-worker.js`. Pass its URL to the same
+`attachCadence` function. Use one worker per attachment. Switching engines requires a
+fresh attachment and the original input events. The player's built-in hook keeps its own worker.
+
+The fast worker tracks corners and checks motion between adjacent drawings. With
+`longShots` enabled, it can decide the first 36 drawings once it has seen the shot
+continue past 48. Sections overlap by 12 drawings on each side. It can also read
+video textures directly on supported devices. Which shots are smoothed and which
+pictures stay original can differ from the default. If analysis fails, the original
+video continues. Cadence never loads the other worker automatically.
 
 ## Use the existing player engine
 

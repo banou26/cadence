@@ -29,7 +29,7 @@ try {
   cpSync(join(library, 'dist'), join(stage, 'dist'), { recursive: true })
   writeFileSync(join(stage, 'package.json'), JSON.stringify(pkg, null, 2) + '\n')
   const packed = packedRelease(npm(stage, 'pack', '--json', '--pack-destination', scratch), pkg)
-  const files = ['README.md', 'package.json', 'dist/index.js', 'dist/worker.js', 'dist/index.d.ts', 'dist/messages.d.ts', 'dist/colour.d.ts']
+  const files = ['README.md', 'package.json', 'dist/index.js', 'dist/worker.js', 'dist/fast-worker.js', 'dist/index.d.ts', 'dist/messages.d.ts', 'dist/colour.d.ts']
   assert.deepEqual(packed.files.map((f) => f.path).sort(), files.sort())
   const tarball = join(scratch, packed.filename)
   const dry = JSON.parse(npm(stage, 'publish', tarball, '--dry-run', '--tag=alpha', '--access=public', '--json'))
@@ -41,24 +41,30 @@ try {
   const installed = join(consumer, 'node_modules', pkg.name)
   for (const file of files) assert(readFileSync(join(installed, file)).equals(readFileSync(join(stage, file))), file)
   const workerSource = readFileSync(join(installed, 'dist/worker.js'), 'utf8')
+  const fastSource = readFileSync(join(installed, 'dist/fast-worker.js'), 'utf8')
+  assert(fastSource && fastSource !== workerSource, 'Expected a distinct fast worker')
   for (const name of ['source/check', 'link/places']) {
     const bytes = readFileSync(join(web, 'src', name + '.wasm'))
     assert(WebAssembly.validate(bytes), 'Invalid module ' + name)
-    assert(workerSource.includes(bytes.toString('base64')), 'Missing inline module ' + name)
+    const encoded = bytes.toString('base64')
+    assert(workerSource.includes(encoded) && fastSource.includes(encoded), 'Missing inline module ' + name)
   }
   execFileSync(process.execPath, ['--input-type=module', '--eval', `
     import assert from 'node:assert/strict'
     import { attachCadence } from '@banou/cadence'
     assert.equal(typeof attachCadence, 'function')
-    assert.equal(import.meta.resolve('@banou/cadence/worker.js'), new URL('worker.js', import.meta.resolve('@banou/cadence')).href)
+    for (const name of ['worker.js', 'fast-worker.js']) {
+      assert.equal(import.meta.resolve('@banou/cadence/' + name), new URL(name, import.meta.resolve('@banou/cadence')).href)
+    }
   `], { cwd: consumer, stdio: 'inherit' })
   const entry = join(consumer, 'main.ts')
   writeFileSync(join(consumer, 'asset.d.ts'), "declare module '*?no-inline&url' { const url: string; export default url }\n")
   writeFileSync(entry, `import { attachCadence, type CadenceOptions, type PlaybackOutput } from '@banou/cadence'
 import workerUrl from '@banou/cadence/worker.js?no-inline&url'
-export { attachCadence, workerUrl }
-export function attach(options: Omit<CadenceOptions, 'workerUrl'>, output: PlaybackOutput) {
-  const cadence = attachCadence({ ...options, workerUrl })
+import fastWorkerUrl from '@banou/cadence/fast-worker.js?no-inline&url'
+export { attachCadence, workerUrl, fastWorkerUrl }
+export function attach(options: Omit<CadenceOptions, 'workerUrl'>, output: PlaybackOutput, fast = false) {
+  const cadence = attachCadence({ ...options, workerUrl: fast ? fastWorkerUrl : workerUrl })
   cadence.onOutput(output)
   return cadence
 }
@@ -73,15 +79,17 @@ export function attach(options: Omit<CadenceOptions, 'workerUrl'>, output: Playb
   assert(main, 'Vite did not build the consumer entry')
   const module = await import(pathToFileURL(join(consumer, 'dist', main.fileName)))
   assert.equal(typeof module.attachCadence, 'function')
-  const worker = output.find((o) => o.type === 'asset' && '/demo/' + o.fileName === module.workerUrl)
-  assert(worker, 'Vite must emit the same-origin worker as a separate file')
-  assert(readFileSync(join(consumer, 'dist', worker.fileName)).equals(readFileSync(join(stage, 'dist/worker.js'))), 'Worker bytes changed')
+  for (const [name, url] of [['worker.js', module.workerUrl], ['fast-worker.js', module.fastWorkerUrl]]) {
+    const worker = output.find((o) => o.type === 'asset' && '/demo/' + o.fileName === url)
+    assert(worker, 'Vite must emit a separate same-origin file for ' + name)
+    assert(readFileSync(join(consumer, 'dist', worker.fileName)).equals(readFileSync(join(stage, 'dist', name))), 'Worker bytes changed for ' + name)
+  }
   if (destination) {
     mkdirSync(destination)
     cpSync(stage, join(destination, 'package'), { recursive: true })
     copyFileSync(tarball, join(destination, packed.filename))
   }
-  console.log('Verified alpha dry run, installed types, ESM and worker', packed.id, packed.integrity, destination ?? '')
+  console.log('Verified alpha dry run, installed types, ESM and workers', packed.id, packed.integrity, destination ?? '')
 } finally {
   rmSync(scratch, { recursive: true, force: true })
 }

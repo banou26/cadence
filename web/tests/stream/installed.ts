@@ -52,7 +52,7 @@ const check = async (page: Page, origin: string, fallback: boolean) => {
     assert.match(await details.locator('p').innerText(), /original player/)
     assert.equal(await layer.isHidden(), true)
     assert(await original.isVisible())
-    assert(![...files].some((f) => /cadence-video|\/worker-/.test(f)))
+    assert(![...files].some((f) => /cadence-video|\/(?:fast-)?worker-/.test(f)))
   } else {
     await page.waitForFunction(() => (document.querySelector('video')?.currentTime ?? 0) > 0.5)
     const advanced = page.locator('details.advanced')

@@ -1080,6 +1080,11 @@ the stuck patch does not judge them. ep-a518 keeps a 1 px hairline 2 px off a co
 
 ## 7. Live analysis in a host player
 
+The package exports two standalone workers with one shared host. The
+player supplies the URL for `worker.js` by default. A host can opt into
+`fast-worker.js` when it attaches. A failure leaves the original video
+playing. Never switch between workers within a running analysis.
+
 The regular library uses the reference live analysis and its 120-frame
 sections with 24-frame margins. The separate experimental build selects
 the sparse tracker, its direct pair checks and 36-frame sections with

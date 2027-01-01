@@ -1098,6 +1098,19 @@ than half its transitions, Auto retains the original drawings. An
 explicit independent-motion limit can still select the checked plan.
 The corner count supplies no estimate of area. Keep the measured share.
 
+The experimental tracker fits each translation from the median and then
+the sampled displacements in order. Stop scoring a candidate only after
+it has more misses than the leader. Equal support can still win on
+clipped error. If the whole displacement box fits within both the inlier
+and unit-weight radii, every candidate gives the same first weighted mean.
+For similarity fits the first tie wins and at least 12 inliers are needed.
+
+Submit the preceding pair's quality check before overwriting its older
+pyramid with the next drawing. Read its counts and the new corner flow
+in one mapping. Consume each check once, even when the new flow needs a
+second search. Combine the last check with the still-detail samples.
+No mapped view may survive the read.
+
 The library in `web/src/stream/` starts from a MediaSource initialization segment, the remuxer's time offset
 and the fragments it appends. A new run replaces the worker and starts fresh analysis.
 If the same initialization and timestamp offset still apply, the host can announce a final

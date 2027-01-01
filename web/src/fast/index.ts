@@ -32,6 +32,8 @@ const STAT_WORDS = WG_X * WG_Y * 8 // 16,320 u32s (65 KiB)
 const TILE_MEANS_BYTES = TILES_X * TILES_Y * 32
 const BLOCKS_BYTES = WG_X * WG_Y * 32 // 8 u32s per 16x16 workgroup
 const CORNER_BYTES = MAX_CORNERS * 16
+const GATE_OFFSET = 2 * CORNER_BYTES
+const PAIR_BYTES = GATE_OFFSET + BLOCKS_BYTES + TILE_MEANS_BYTES
 
 const SIN_015 = 0.1494
 
@@ -157,46 +159,50 @@ export const fitTranslation = (
 ) => {
   const dx = new Float32Array(n)
   const dy = new Float32Array(n)
+  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity
   for (let i = 0; i < n; i++) {
     dx[i] = p1x[i]! - p0x[i]!
     dy[i] = p1y[i]! - p0y[i]!
+    left = Math.min(left, dx[i]!)
+    right = Math.max(right, dx[i]!)
+    top = Math.min(top, dy[i]!)
+    bottom = Math.max(bottom, dy[i]!)
   }
   const thresh2 = thresh * thresh
-  const candsX: number[] = [medianOf(dx, n)]
-  const candsY: number[] = [medianOf(dy, n)]
   const step = Math.max(1, Math.floor(n / 80))
-  for (let i = 0; i < n; i += step) {
-    candsX.push(dx[i]!)
-    candsY.push(dy[i]!)
-  }
-  let bestInl = -1
+  // The median and all hypotheses lie inside this box. If even its diagonal
+  // has unit Huber weight and passes the cutoff, the first refit is identical.
+  const width = right - left, height = bottom - top
+  const diameter2 = width * width + height * height
+  const tight = diameter2 <= 0.35 * 0.35 && diameter2 <= thresh2
+  let bestMisses = n + 1
   let bestClip = Infinity
-  let tx = candsX[0]!
-  let ty = candsY[0]!
-  for (let c = 0; c < candsX.length; c++) {
-    const cx = candsX[c]!
-    const cy = candsY[c]!
-    let inl = 0
+  let tx = tight ? dx[0]! : medianOf(dx, n)
+  let ty = tight ? dy[0]! : medianOf(dy, n)
+  // Equal support still competes on total clipped residual. Visit the median first.
+  candidates: for (let c = tight ? n : -step; c < n; c += step) {
+    const cx = c < 0 ? tx : dx[c]!
+    const cy = c < 0 ? ty : dy[c]!
+    let misses = 0
     let clip = 0
     for (let i = 0; i < n; i++) {
       const ex = dx[i]! - cx
       const ey = dy[i]! - cy
       const d2 = ex * ex + ey * ey
       if (d2 <= thresh2) {
-        inl++
         clip += Math.sqrt(d2)
       } else {
+        if (++misses > bestMisses) continue candidates
         clip += thresh
       }
     }
-    if (inl > bestInl || (inl === bestInl && clip < bestClip)) {
-      bestInl = inl
+    if (misses < bestMisses || (misses === bestMisses && clip < bestClip)) {
+      bestMisses = misses
       bestClip = clip
       tx = cx
       ty = cy
     }
   }
-  const mask = new Uint8Array(n)
   for (let it = 0; it < 3; it++) {
     let sx = 0
     let sy = 0
@@ -206,14 +212,11 @@ export const fitTranslation = (
       const ey = dy[i]! - ty
       const d2 = ex * ex + ey * ey
       if (d2 <= thresh2) {
-        mask[i] = 1
         const r = Math.sqrt(d2)
         const w = r <= 0.35 ? 1 : 0.35 / r
         sx += dx[i]! * w
         sy += dy[i]! * w
         sw += w
-      } else {
-        mask[i] = 0
       }
     }
     if (sw > 0) {
@@ -221,6 +224,7 @@ export const fitTranslation = (
       ty = sy / sw
     }
   }
+  const mask = new Uint8Array(n)
   const errs = new Float32Array(n)
   let inlCnt = 0
   let sumSq = 0
@@ -282,12 +286,13 @@ export const fitSimilarity = (
 ) => {
   if (n < 12) return undefined
   const thresh2 = thresh * thresh
-  let bestInl = -1
+  // The first hypothesis wins ties. A fit needs at least 12 inliers to be refined.
+  let bestMisses = n - 11
   let bestM: Affine2x3 | undefined
   const trials = Math.min(160, Math.floor((n * (n - 1)) / 2))
   const strideA = Math.max(1, Math.floor(n / 17))
   const strideB = Math.max(1, Math.floor(n / 2))
-  for (let t = 0; t < trials; t++) {
+  candidates: for (let t = 0; t < trials && bestMisses > 0; t++) {
     const i = (t * strideA) % n
     const j = (i + strideB + (t * 7) % Math.max(1, n - 1)) % n
     if (i === j) continue
@@ -303,20 +308,18 @@ export const fitSimilarity = (
     if (Math.abs(scale - 1) > 0.15 || a < 0 || Math.abs(b) > scale * SIN_015) continue
     const tx = p1x[i]! - (a * p0x[i]! - b * p0y[i]!)
     const ty = p1y[i]! - (b * p0x[i]! + a * p0y[i]!)
-    let inl = 0
+    let misses = 0
     for (let k = 0; k < n; k++) {
       const ex = a * p0x[k]! - b * p0y[k]! + tx - p1x[k]!
       const ey = b * p0x[k]! + a * p0y[k]! + ty - p1y[k]!
-      if (ex * ex + ey * ey <= thresh2) inl++
+      if (ex * ex + ey * ey <= thresh2) continue
+      if (++misses >= bestMisses) continue candidates
     }
-    if (inl > bestInl) {
-      bestInl = inl
-      bestM = [a, -b, tx, b, a, ty]
-    }
+    bestMisses = misses
+    bestM = [a, -b, tx, b, a, ty]
   }
-  if (!bestM || bestInl < 12) return undefined
+  if (!bestM) return undefined
   let m = bestM
-  const mask = new Uint8Array(n)
   const A = new Float64Array(16)
   const rhs = new Float64Array(4)
   const cx = W540 * 0.5
@@ -342,7 +345,6 @@ export const fitSimilarity = (
       const ey = m[3] * x + m[4] * y + m[5] - p1y[k]!
       const d2 = ex * ex + ey * ey
       if (d2 <= thresh2) {
-        mask[k] = 1
         inl++
         const r = Math.sqrt(d2)
         const w = r <= 0.35 ? 1 : 0.35 / r
@@ -363,8 +365,6 @@ export const fitSimilarity = (
         b1 += w * (-yc * xpc + xc * ypc)
         b2 += w * xpc
         b3 += w * ypc
-      } else {
-        mask[k] = 0
       }
     }
     if (inl < 12) return undefined
@@ -383,6 +383,7 @@ export const fitSimilarity = (
   }
   const scale = Math.sqrt(m[0] * m[0] + m[3] * m[3])
   if (Math.abs(scale - 1) > 0.15 || m[0] < 0 || Math.abs(m[3]) > scale * SIN_015) return undefined
+  const mask = new Uint8Array(n)
   const errs = new Float32Array(n)
   let inlCnt = 0
   let sumSq = 0
@@ -668,24 +669,19 @@ export const fastOn = async (g: Gpu) => {
 
   const cornersBuf = storage(device, CORNER_BYTES)
   const flowsBuf = storage(device, CORNER_BYTES)
-  const cornersRead = device.createBuffer({ size: CORNER_BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-  const flowsRead = device.createBuffer({ size: CORNER_BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-
+  const pairRead = device.createBuffer({ size: PAIR_BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
   const tileMeansBuf = storage(device, TILE_MEANS_BYTES)
-  const tileMeansRead = device.createBuffer({ size: TILE_MEANS_BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
   const statA = storage(device, STAT_WORDS * 4)
   const statB = storage(device, STAT_WORDS * 4)
   const unsupA = storage(device, STAT_WORDS * 4)
   const unsupB = storage(device, STAT_WORDS * 4)
   const blocksBuf = storage(device, BLOCKS_BYTES)
-  const blocksRead = device.createBuffer({ size: BLOCKS_BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
   const gateUniform = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const gateUArr = new ArrayBuffer(48)
   const gateUF32 = new Float32Array(gateUArr)
   const gateUU32 = new Uint32Array(gateUArr)
 
   const stillOut = device.createBuffer({ size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST })
-  const stillRead = device.createBuffer({ size: 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
   const stillUniforms = Array.from({ length: 8 }, (_, k) => uniform(device, new Uint32Array([k, 0, 0, 0])))
 
   const gListBuf = device.createBuffer({ size: W * H * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
@@ -754,8 +750,8 @@ export const fastOn = async (g: Gpu) => {
     ]))
     pl.dispatchWorkgroups(MAX_CORNERS)
     pl.end()
-    enc.copyBufferToBuffer(cornersBuf, 0, cornersRead, 0, CORNER_BYTES)
-    enc.copyBufferToBuffer(flowsBuf, 0, flowsRead, 0, CORNER_BYTES)
+    enc.copyBufferToBuffer(cornersBuf, 0, pairRead, 0, CORNER_BYTES)
+    enc.copyBufferToBuffer(flowsBuf, 0, pairRead, CORNER_BYTES, CORNER_BYTES)
   }
 
   const encodeGate = (
@@ -799,25 +795,13 @@ export const fastOn = async (g: Gpu) => {
     ]))
     pg.dispatchWorkgroups(WG_X, WG_Y)
     pg.end()
-    enc.copyBufferToBuffer(blocksBuf, 0, blocksRead, 0, BLOCKS_BYTES)
-    enc.copyBufferToBuffer(tileMeansBuf, 0, tileMeansRead, 0, TILE_MEANS_BYTES)
+    enc.copyBufferToBuffer(blocksBuf, 0, pairRead, GATE_OFFSET, BLOCKS_BYTES)
+    enc.copyBufferToBuffer(tileMeansBuf, 0, pairRead, GATE_OFFSET + BLOCKS_BYTES, TILE_MEANS_BYTES)
   }
 
-  const readPairCorners = async () => {
-    await Promise.all([cornersRead.mapAsync(GPUMapMode.READ), flowsRead.mapAsync(GPUMapMode.READ)])
-    const pts = new Float32Array(cornersRead.getMappedRange().slice(0))
-    const flw = new Float32Array(flowsRead.getMappedRange().slice(0))
-    cornersRead.unmap()
-    flowsRead.unmap()
-    return { pts, flw }
-  }
-
-  const readGateStats = async (): Promise<GateRes & { tauNext: number, st3Blocks: Uint16Array }> => {
-    await Promise.all([blocksRead.mapAsync(GPUMapMode.READ), tileMeansRead.mapAsync(GPUMapMode.READ)])
-    const blk = new Uint32Array(blocksRead.getMappedRange().slice(0))
-    const tm = new Float32Array(tileMeansRead.getMappedRange().slice(0))
-    blocksRead.unmap()
-    tileMeansRead.unmap()
+  const gateStats = (data: ArrayBuffer) => {
+    const blk = new Uint32Array(data, GATE_OFFSET, BLOCKS_BYTES / 4)
+    const tm = new Float32Array(data, GATE_OFFSET + BLOCKS_BYTES, TILE_MEANS_BYTES / 4)
 
     // Aggregate 2x2 adjacent 16x16 blocks into exact 32x32 window max (zero GPU write race).
     const st3Blocks = new Uint16Array(WG_X * WG_Y)
@@ -937,17 +921,36 @@ export const fastOn = async (g: Gpu) => {
     let prevCenterStep1080 = 0
     let prevTx540 = 0
     let prevTy540 = 0
-    let pendingGate: Promise<GateRes & { tauNext: number, st3Blocks: Uint16Array }> | undefined
-
-    {
-      const enc = device.createCommandEncoder()
-      encodeBuildFrame(enc, luma[0]!, viewsA)
-      device.queue.submit([enc.finish()])
+    const takeGate = (data: ArrayBuffer) => {
+      const { tauNext, st3Blocks, ...stats } = gateStats(data)
+      gateRes.push(stats)
+      pairSt3Blocks.push(st3Blocks)
+      tauNorm = tauNext
     }
+    // The gate for pair i needs its fitted motion, but the next optical flow
+    // does not need that gate. Submit them together before reusing the older pyramid.
+    const readPair = async (encoder: GPUCommandEncoder, gate: boolean, retry = false) => {
+      device.queue.submit([encoder.finish()])
+      const size = gate ? PAIR_BYTES : GATE_OFFSET
+      await pairRead.mapAsync(GPUMapMode.READ, 0, size)
+      try {
+        const data = pairRead.getMappedRange(0, size)
+        if (gate) takeGate(data)
+        const pts = new Float32Array(data, 0, CORNER_BYTES / 4)
+        const flw = new Float32Array(data, CORNER_BYTES, CORNER_BYTES / 4)
+        return retry
+          ? collectInto(pts, flw, np0x, np0y, np1x, np1y)
+          : collectInto(pts, flw, p0x, p0y, p1x, p1y)
+      } finally {
+        pairRead.unmap()
+      }
+    }
+
+    let batch = device.createCommandEncoder()
+    encodeBuildFrame(batch, luma[0]!, viewsA)
 
     for (let i = 0; i < nPairs; i++) {
       if (!wanted()) {
-        if (pendingGate) await pendingGate.catch(() => undefined)
         return { verdict: 'repeat', why: 'already playing', independentShare: 0, pairs: i, stats: { msTotal: performance.now() - t0, fadeFallbacks, simPairs, cuts: 0, secHits: 0, activePairs: 0, heldPairs: 0 } }
       }
       const pViews = (i & 1) === 0 ? viewsA : viewsB
@@ -959,48 +962,24 @@ export const fastOn = async (g: Gpu) => {
       const prevUnsup = (i & 1) === 0 ? unsupA : unsupB
       const currUnsup = (i & 1) === 0 ? unsupB : unsupA
 
-      // Flush previous gate read before writing uniform for the next LK pass only if needed;
-      // lkUniform is separate from gateUniform so overlap stays intact.
       const useWarm = prevOk >= 80 && prevInl >= 0.45 && prevCenterStep1080 >= 12
       const initDx = useWarm ? prevTx540 : 0
       const initDy = useWarm ? prevTy540 : 0
 
-      {
-        const enc = device.createCommandEncoder()
-        encodeBuildFrame(enc, luma[i + 1]!, cViews)
-        encodeCornersAndLK(enc, pViews, cViews, initDx, initDy)
-        device.queue.submit([enc.finish()])
-      }
-      const prevG = pendingGate ? await pendingGate : undefined
-      if (prevG) {
-        gateRes.push({
-          st3Win: prevG.st3Win,
-          emWin: prevG.emWin,
-          bothWin: prevG.bothWin,
-          emShare: prevG.emShare,
-          bothUnsupShare: prevG.bothUnsupShare,
-          changedShare: prevG.changedShare,
-        })
-        pairSt3Blocks.push(prevG.st3Blocks)
-        tauNorm = prevG.tauNext
-      }
-      let { pts, flw } = await readPairCorners()
-      let { init, ok } = collectInto(pts, flw, p0x, p0y, p1x, p1y)
+      encodeBuildFrame(batch, luma[i + 1]!, cViews)
+      encodeCornersAndLK(batch, pViews, cViews, initDx, initDy)
+      let { init, ok } = await readPair(batch, i > 0)
 
       // If whip-pan warm start yielded too few corners, retry once from zero offset.
       if (useWarm && ok < 60) {
         const enc = device.createCommandEncoder()
         encodeCornersAndLK(enc, pViews, cViews, 0, 0)
-        device.queue.submit([enc.finish()])
-        const zData = await readPairCorners()
-        const { init: zInit, ok: zOk } = collectInto(zData.pts, zData.flw, np0x, np0y, np1x, np1y)
+        const { init: zInit, ok: zOk } = await readPair(enc, false, true)
         if (zOk > ok) {
           p0x.set(np0x.subarray(0, zOk))
           p0y.set(np0y.subarray(0, zOk))
           p1x.set(np1x.subarray(0, zOk))
           p1y.set(np1y.subarray(0, zOk))
-          pts = zData.pts
-          flw = zData.flw
           init = zInit
           ok = zOk
         }
@@ -1014,17 +993,13 @@ export const fastOn = async (g: Gpu) => {
         encodeNormFrame(enc, pViews[0]!, pnViews)
         encodeNormFrame(enc, cViews[0]!, cnViews)
         encodeCornersAndLK(enc, pnViews, cnViews, 0, 0)
-        device.queue.submit([enc.finish()])
-        const nData = await readPairCorners()
-        const { init: nInit, ok: nOk } = collectInto(nData.pts, nData.flw, np0x, np0y, np1x, np1y)
+        const { init: nInit, ok: nOk } = await readPair(enc, false, true)
         const nTr = nOk >= 6 ? fitTranslation(np0x, np0y, np1x, np1y, nOk, 0.75) : undefined
         if ((nOk > ok * 1.15 && nOk >= 20) || (nOk >= 30 && preTr !== undefined && nTr !== undefined && nTr.medErr < preTr.medErr * 0.75)) {
           p0x.set(np0x.subarray(0, nOk))
           p0y.set(np0y.subarray(0, nOk))
           p1x.set(np1x.subarray(0, nOk))
           p1y.set(np1y.subarray(0, nOk))
-          pts = nData.pts
-          flw = nData.flw
           init = nInit
           ok = nOk
           preTr = nTr
@@ -1136,27 +1111,8 @@ export const fastOn = async (g: Gpu) => {
       meta.opposed = opposesPan(meta, nOut, op0x, op0y, op1x, op1y)
       pairMeta.push(meta)
 
-      // Submit Track 3 gate pass for pair i (overlaps CPU work of pair i+1).
-      {
-        const enc = device.createCommandEncoder()
-        encodeGate(enc, pViews[0]!, cViews[0]!, inv2x3(m), movedFlag, tauNorm, prevStat, currStat, prevUnsup, currUnsup, i > 0)
-        device.queue.submit([enc.finish()])
-        pendingGate = readGateStats()
-      }
-    }
-
-    if (pendingGate) {
-      const lastG = await pendingGate
-      gateRes.push({
-        st3Win: lastG.st3Win,
-        emWin: lastG.emWin,
-        bothWin: lastG.bothWin,
-        emShare: lastG.emShare,
-        bothUnsupShare: lastG.bothUnsupShare,
-        changedShare: lastG.changedShare,
-      })
-      pairSt3Blocks.push(lastG.st3Blocks)
-      tauNorm = lastG.tauNext
+      batch = device.createCommandEncoder()
+      encodeGate(batch, pViews[0]!, cViews[0]!, inv2x3(m), movedFlag, tauNorm, prevStat, currStat, prevUnsup, currUnsup, i > 0)
     }
 
     // Accumulate 3x3 track matrices in 1920x1080 coordinates (matching Cadence record/track.ts convention).
@@ -1196,7 +1152,8 @@ export const fastOn = async (g: Gpu) => {
           picked.push(p)
         }
       }
-      const sEnc = device.createCommandEncoder()
+      // The final gate has no following pair. Include the still-detail check in its submission.
+      const sEnc = batch
       sEnc.clearBuffer(stillOut, 0, 32)
       for (let k = 0; k < picked.length; k++) {
         const p = picked[k]!
@@ -1206,16 +1163,19 @@ export const fastOn = async (g: Gpu) => {
         ps.dispatchWorkgroups(Math.ceil(STILL_1080_W / 16), Math.ceil(STILL_1080_H / 16))
         ps.end()
       }
-      sEnc.copyBufferToBuffer(stillOut, 0, stillRead, 0, 32)
+      sEnc.copyBufferToBuffer(stillOut, 0, pairRead, 0, 32)
       device.queue.submit([sEnc.finish()])
-      await stillRead.mapAsync(GPUMapMode.READ)
-      const sCounts = new Uint32Array(stillRead.getMappedRange().slice(0))
-      stillRead.unmap()
-      let maxCnt = 0
-      for (let k = 0; k < picked.length; k++) {
-        if (sCounts[k]! > maxCnt) maxCnt = sCounts[k]!
+      await pairRead.mapAsync(GPUMapMode.READ)
+      try {
+        const data = pairRead.getMappedRange()
+        takeGate(data)
+        const sCounts = new Uint32Array(data, 0, picked.length)
+        let maxCnt = 0
+        for (const n of sCounts) maxCnt = Math.max(maxCnt, n)
+        maxStill1080Share = maxCnt / (STILL_1080_W * STILL_1080_H)
+      } finally {
+        pairRead.unmap()
       }
-      maxStill1080Share = maxCnt / (STILL_1080_W * STILL_1080_H)
     }
 
     let graphicPixels = 0
@@ -1517,19 +1477,15 @@ export const fastOn = async (g: Gpu) => {
     lkUniform.destroy()
     cornersBuf.destroy()
     flowsBuf.destroy()
-    cornersRead.destroy()
-    flowsRead.destroy()
+    pairRead.destroy()
     tileMeansBuf.destroy()
-    tileMeansRead.destroy()
     statA.destroy()
     statB.destroy()
     unsupA.destroy()
     unsupB.destroy()
     blocksBuf.destroy()
-    blocksRead.destroy()
     gateUniform.destroy()
     stillOut.destroy()
-    stillRead.destroy()
     for (const u of stillUniforms) u.destroy()
     gListBuf.destroy()
     gCountsBuf.destroy()

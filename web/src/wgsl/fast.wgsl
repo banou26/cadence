@@ -214,9 +214,9 @@ struct LkParams {
 @group(0) @binding(10) var<storage, read_write> lkFlows: array<vec4f>;
 @group(0) @binding(11) var<uniform> lkP: LkParams;
 
-var<workgroup> lkSum0: array<vec4f, 32>; // gxx, gyy, gxy, bx
-var<workgroup> lkSum1: array<f32, 32>;   // by
-var<workgroup> lkMean: array<f32, 32>;   // zero-mean patch luma reduction
+var<workgroup> lkPatch: array<vec4f, 32>;
+var<workgroup> lkMean: array<f32, 32>;
+var<workgroup> lkResidual: array<vec2f, 32>;
 var<workgroup> lkCurP: vec2f;
 var<workgroup> lkFwdP: vec2f;
 var<workgroup> lkValid: f32;
@@ -272,14 +272,18 @@ fn runDir(pStart: vec2f, pInit: vec2f, forward: bool, li: u32) -> vec2f {
       gyy = iy * iy;
       gxy = ix * iy;
     }
-    lkMean[li] = select(0.0, i0, isActive);
+    // Only the target samples change while refining this level. Sum
+    // the source gradient products once, in the same tree as its mean.
+    lkPatch[li] = vec4f(gxx, gyy, gxy, i0);
     workgroupBarrier();
     for (var stride = 16u; stride > 0u; stride >>= 1u) {
-      if (li < stride) { lkMean[li] += lkMean[li + stride]; }
+      if (li < stride) { lkPatch[li] += lkPatch[li + stride]; }
       workgroupBarrier();
     }
-    let mean0 = lkMean[0] * (1.0 / 25.0);
-    workgroupBarrier();
+    let h = workgroupUniformLoad(&lkPatch[0]);
+    let mean0 = h.w * (1.0 / 25.0);
+    let det = h.x * h.y - h.z * h.z;
+    if (!(det > 1e-6)) { continue; }
     let iters = select(6, 7, lv == 0u);
     for (var it = 0; it < iters; it++) {
       let q1 = lkCurP * invS;
@@ -301,26 +305,18 @@ fn runDir(pStart: vec2f, pInit: vec2f, forward: bool, li: u32) -> vec2f {
         bx = ix * dt;
         by = iy * dt;
       }
-      lkSum0[li] = vec4f(gxx, gyy, gxy, bx);
-      lkSum1[li] = by;
+      lkResidual[li] = vec2f(bx, by);
       workgroupBarrier();
       for (var stride = 16u; stride > 0u; stride >>= 1u) {
-        if (li < stride) {
-          lkSum0[li] += lkSum0[li + stride];
-          lkSum1[li] += lkSum1[li + stride];
-        }
+        if (li < stride) { lkResidual[li] += lkResidual[li + stride]; }
         workgroupBarrier();
       }
       if (li == 0u) {
-        let s0 = lkSum0[0];
-        let sby = lkSum1[0];
-        let det = s0.x * s0.y - s0.z * s0.z;
-        if (det > 1e-6) {
-          let ux = (s0.y * s0.w - s0.z * sby) / det;
-          let uy = (-s0.z * s0.w + s0.x * sby) / det;
-          let step = clamp(vec2f(ux, uy), vec2f(-4.0), vec2f(4.0)) * scale;
-          lkCurP = clamp(lkCurP + step, vec2f(0.0), vec2f(959.0, 539.0));
-        }
+        let b = lkResidual[0];
+        let ux = (h.y * b.x - h.z * b.y) / det;
+        let uy = (-h.z * b.x + h.x * b.y) / det;
+        let step = clamp(vec2f(ux, uy), vec2f(-4.0), vec2f(4.0)) * scale;
+        lkCurP = clamp(lkCurP + step, vec2f(0.0), vec2f(959.0, 539.0));
       }
       workgroupBarrier();
     }

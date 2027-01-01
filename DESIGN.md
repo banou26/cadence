@@ -1127,6 +1127,13 @@ upper middle value. For an even count, average it with the largest value
 in the lower partition in double precision. Only the active prefix
 counts. Preserve the typed sort order for negative zero and NaN.
 
+In each direction of the experimental optical flow, reduce the source
+gradient products and mean once per pyramid level. The 5 by 5 patch
+and its derivatives are fixed for that level. Keep the original tree
+order for each sum. All lanes can skip refinement at this level when
+the determinant would prevent every update. Continue at the next level
+with the previous position.
+
 Submit the preceding pair's quality check before overwriting its older
 pyramid with the next drawing. Read its counts and the new corner flow
 in one mapping. Consume each check once, even when the new flow needs a

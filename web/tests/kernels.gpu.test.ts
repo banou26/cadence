@@ -365,3 +365,18 @@ onBoth('the pinned kernels\' words', (power) => {
     expect(r.turned).toBe(135 * 256 / 32400)
   })
 })
+
+onBoth('the experimental camera tracker', (power) => {
+  it('follows a four-pixel pan and rejects a featureless repeat', async () => {
+    const r = await call(page, 'fastPan', [power])
+    expect(r.errors).toEqual([])
+    expect(r.blank).toBe('repeat')
+    expect(r.model).toBe('translation')
+    expect(r.pairs).toBe(5)
+    expect(r.path).toHaveLength(6)
+    for (const [i, point] of r.path.entries()) {
+      expect(Math.abs(point[0]! - i * 4)).toBeLessThan(0.25)
+      expect(Math.abs(point[1]!)).toBeLessThan(0.25)
+    }
+  })
+})

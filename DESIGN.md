@@ -1126,6 +1126,13 @@ picture cannot be used. A failed verification invalidates every cut
 from that batch, including the cut immediately before a flush-only tail.
 Disposal interrupts opening and releases queued and retained frames.
 
+The fast tracker measures a combined search and quality check on each
+window, including both margins. Exclude the initial program setup from
+the estimate for later windows. Charge the measured pass once and
+require it to fit before playback reaches the section. Interrupted
+passes can only raise an existing estimate. Ignore measurements that
+span a clock change or come from a second attempt.
+
 The library in `web/src/stream/` starts from a MediaSource initialization segment, the remuxer's time offset
 and the fragments it appends. A new run replaces the worker and starts fresh analysis.
 If the same initialization and timestamp offset still apply, the host can announce a final

@@ -4,7 +4,7 @@ import { median, noisePicks, strideOf } from '../host.ts'
 import { restingIn } from '../seeds/index.ts'
 
 // The search costs by the pair of frames, everything else by the frame.
-type Stage = 'read' | 'pair' | 'linked' | 'checked'
+type Stage = 'read' | 'pair' | 'linked' | 'checked' | 'fast'
 
 const KEEP = 3
 // While everything looks too expensive nothing is begun, so nothing is measured either. A price that another
@@ -32,20 +32,22 @@ const closerIn = (count: number, pairs: Linked[]) => {
 
 /** What the stages of a shot take on this device, waits and the display's turns included, as the last shots showed. */
 export const prices = (now: () => number) => {
-  const readings: Record<Stage, { at: number, each: number }[]> = { read: [], pair: [], linked: [], checked: [] }
+  const readings: Record<Stage, { at: number, each: number }[]> = { read: [], pair: [], linked: [], checked: [], fast: [] }
   // The first whole linking and checks also make their programs. The search is timed without its own.
   const cold = new Set<Stage>(['linked', 'checked'])
   const each = (stage: Stage): number | undefined => {
     const fresh = readings[stage].filter((r) => now() - r.at < LIFE)
     if (fresh.length) return median(fresh.map((r) => r.each))
-    if (stage === 'read' || stage === 'pair') return
+    if (stage !== 'linked' && stage !== 'checked') return
     const pair = each('pair')
     return pair === undefined ? undefined : pair * FROM_PAIR[stage]
   }
   return {
     /** A stage took `ms` for `count` pairs or frames. One cut short (`whole` false) can only show that it costs more. */
     took: (stage: Stage, ms: number, count: number, whole = true) => {
-      if (count < (stage === 'read' || stage === 'pair' ? TELLING : 1) || !(ms > 0) || (whole ? cold.delete(stage) : cold.has(stage))) return
+      const minimum = stage === 'linked' || stage === 'checked' ? 1 : TELLING
+      if (!(count >= minimum) || !Number.isFinite(count) || !(ms > 0) || !Number.isFinite(ms) ||
+        (whole ? cold.delete(stage) : cold.has(stage))) return
       const reading = { at: now(), each: ms / count }
       if (whole || reading.each > (each(stage) ?? Infinity)) readings[stage] = [...readings[stage], reading].slice(-KEEP)
     },
@@ -53,6 +55,12 @@ export const prices = (now: () => number) => {
      * `closer`: a second search of it, from picture to picture, after these pairs of the first. The next pan must not lose
      * its time to that, so one as long as this has to fit behind it. `finer`: checked for 120 pictures a second. */
     pan: (count: number, closer?: Linked[], finer = false) => {
+      // The fast pass includes the checks for all output rates. It must finish by the first deadline.
+      const fast = each('fast')
+      if (fast !== undefined) {
+        const cost = fast * count * (closer ? 2 : 1)
+        return { linked: cost, checked: cost }
+      }
       const pair = each('pair'), frame = each('linked'), check = each('checked')
       if (pair === undefined || frame === undefined || check === undefined) return
       const look = closer ? pair * closerIn(count, closer) + (frame + check) * count : 0
@@ -64,6 +72,8 @@ export const prices = (now: () => number) => {
     lead: (count: number) => {
       const read = each('read')
       if (read === undefined) return
+      const fast = each('fast')
+      if (fast !== undefined) return { read, pan: (read + fast) * count }
       const pair = each('pair') ?? 0, frame = each('linked') ?? pair * FROM_PAIR.linked
       return { read, pan: (read + frame) * count + pair * pairsIn(count) }
     },

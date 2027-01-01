@@ -290,13 +290,13 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       free(source.base)
       return original('one frame')
     }
-    const beganFast = performance.now()
     fast ??= await fastOn(g)
+    const beganFast = performance.now()
     const r = await fast.analyze(luma, span, offset, wanted, size.width <= 960 || size.height <= 540, part?.core)
+    const doneFast = performance.now()
     free(source.base)
     shutdown.signal.throwIfAborted()
-    const doneFast = performance.now()
-    took('pair', doneFast - beganFast, count)
+    took('fast', doneFast - beganFast, count, r.pairs === count - 1)
     if (tapOn()) {
       if (r.diag) tapStage('fast-diag', r.diag)
       if (r.track) {

@@ -1184,8 +1184,14 @@ core of a continuous run from the beginning, at normal speed or slower,
 the pass may finish in the opening pan. Leave at least one second
 and half of the core for display. Speeding up removes this allowance.
 The renderer still joins at a verified drawing. Interrupted passes can
-only raise an existing estimate. Ignore measurements that
-span a clock change or come from a second attempt.
+only raise an existing estimate. Ignore measurements that span a clock
+change or come from a second attempt.
+
+The fast worker can prepare the first approved drawing before playback
+on a visible pause at time zero. Use only a plan that starts at the
+first drawing of the film and only the default display adapter for
+this early preparation. Do not send a picture before playback.
+The existing large-picture lookahead remains independent.
 
 After the first batch of at least four verified inputs, the experimental
 worker can start compiling the motion programs alongside the remaining

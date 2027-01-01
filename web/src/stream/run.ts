@@ -553,10 +553,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     const lead = displayLead(rate, s.track)
     const away = clock.background || clock.ended
     const large = largePicture(displaySize(s.track.config))
-    const prepare = clock.paused && large
+    // The opening can already be approved while the player is still paused.
+    // A low-power diagnostic may have no canvas on its selected device.
+    const opening = fastScan && displayPower === 'default' && s.fromStart && time === 0
+    const prepare = clock.paused && (large || opening)
     const next = (clock.playing || prepare || displayOffer) && !away && mode !== 'original' ? upcoming(base, lead) : undefined
     if (displayOffer && displayOffer.plan !== next) releaseOffer()
-    const plan = next && (clock.playing || (prepare && next.start >= time)) ? next : undefined
+    const plan = next && (clock.playing || (prepare && next.start >= time && (large || next.first === 0))) ? next : undefined
     if (current && (current.epoch !== epoch || current.plan !== plan)) {
       const before = current.plan
       const unsent = current.prepared?.[0]?.start ?? (before.selected && intervalOf(s, current.k, before.selected.step)?.from) ?? Infinity

@@ -22,6 +22,7 @@ import { selectShot, type PlaybackShot } from '../../src/stream/selection.ts'
 import { displayInterval, feedOf, frameOffset, intervalOf, MAX_BYTES } from '../../src/stream/window.ts'
 
 const mock = vi.hoisted(() => ({
+  fast: false,
   codec: 'avc1.640028',
   gop: 24,
   size: {} as { codedWidth?: number, codedHeight?: number },
@@ -31,6 +32,7 @@ const mock = vi.hoisted(() => ({
   recheck: vi.fn(), exact: vi.fn(), completion: vi.fn(), portable: vi.fn(), lead: vi.fn(), openKeys: [] as number[],
 }))
 
+vi.mock('../../src/stream/engine.ts', () => ({ get fastScan() { return mock.fast } }))
 vi.mock('../../src/device.ts', async (original) => ({ ...await original<typeof import('../../src/device.ts')>(), open: mock.device }))
 vi.mock('../../src/completion.ts', () => ({ checkCompletion: mock.completion }))
 vi.mock('../../src/source/decode.ts', async (original) => ({ ...await original<typeof import('../../src/source/decode.ts')>(), nativeFeed: mock.native }))
@@ -67,6 +69,7 @@ const setup = (pts = start.pts, decoderUrl?: string, pictureRate?: PictureRate) 
 
 beforeEach(() => {
   vi.resetAllMocks()
+  mock.fast = false
   mock.codec = 'avc1.640028'
   mock.gop = 24
   mock.size = {}
@@ -5128,5 +5131,36 @@ it('keeps the presented video off the analysis device when the display has a dif
     expect(shown.close).toHaveBeenCalledOnce()
     expect(display.pushErrorScope).toHaveBeenCalledWith('validation')
     expect(scan.pushErrorScope).not.toHaveBeenCalled()
+  } finally { tapStop() }
+})
+
+it('primes a checked opening in the fast worker but keeps its pictures off the paused page', async () => {
+  mock.fast = true
+  const { handle, frames } = setup()
+  handle(pausedAt(1, 0))
+  handle(fragment(0, 73))
+  await nextTurn()
+  expect(mock.prime).toHaveBeenCalledExactlyOnceWith(0)
+  expect(mock.draw).not.toHaveBeenCalled()
+  expect(frames()).toHaveLength(0)
+  handle(clock(1, 0))
+  await nextTurn()
+  expect(mock.prime).toHaveBeenCalledOnce()
+  expect(frames().length).toBeGreaterThan(0)
+})
+
+it.for(['hidden', 'stalled', 'original', 'later', 'low-power', 'ended'])('keeps a %s startup out of fast display preparation', async reason => {
+  mock.fast = true
+  if (reason === 'low-power') askTap({ type: 'diagnostic-stages', on: false, power: 'low-power' }, () => {})
+  try {
+    const { handle, frames, fail } = setup()
+    handle({ ...pausedAt(1, reason === 'later' ? 0.01 : 0), paused: reason !== 'stalled',
+      background: reason === 'hidden', ended: reason === 'ended', mode: reason === 'original' ? 'original' : 'auto' })
+    handle(fragment(0, 73))
+    await nextTurn()
+    expect(mock.prime).not.toHaveBeenCalled()
+    expect(mock.paint).not.toHaveBeenCalled()
+    expect(frames()).toHaveLength(0)
+    fail('end')
   } finally { tapStop() }
 })

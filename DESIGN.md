@@ -1155,6 +1155,11 @@ picture cannot be used. A failed verification invalidates every cut
 from that batch, including the cut immediately before a flush-only tail.
 Disposal interrupts opening and releases queued and retained frames.
 
+On AMD and NVIDIA, when the AVC probe has established a native plane
+reader, use it for the fast scan. Avoid reopening the stream to import
+RGB textures. If the chosen plane reader is portable, the usual external
+texture eligibility checks still apply.
+
 Use the experimental HEVC texture scan only on an Apple adapter.
 With other or unknown adapters keep the portable decoder and its
 background reads. The desktop decoder can return stale HEVC surfaces

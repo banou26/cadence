@@ -119,7 +119,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     fastScan ? undefined : exactOf(g, false, hooks.simd || !!stream.planes),
     compileScan(g.device, size, stream.track.depth, fastScan),
     fastScan && !tapOn() && tapPower() === tapPower('display')
-      ? canZeroCopy(stream.track.config, size, g.adapter?.info.vendor)
+      ? canZeroCopy(stream.track.config, size, g.adapter?.info.vendor, !stream.planes)
       : undefined,
   ])
   if (checked.status === 'rejected') throw checked.reason

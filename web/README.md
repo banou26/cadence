@@ -35,7 +35,8 @@ version leaves the other directory untouched.
 The experimental HEVC texture path is limited to Apple adapters.
 Other adapters use the optional decoder for HEVC. A worker's ready
 message identifies the available plane reader. The experimental
-analysis can also use textures from WebCodecs.
+analysis can also use textures from WebCodecs. On AMD and NVIDIA,
+the fast H.264 scan keeps the native plane reader when its probe passes.
 
 ## Publish an alpha
 

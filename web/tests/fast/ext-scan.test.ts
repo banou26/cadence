@@ -104,7 +104,13 @@ describe('ext-scan calibration', () => {
         expect(await canZeroCopy(hevc, full, vendor)).toBeUndefined()
         expect(await canZeroCopy({ codec: 'hvc1.2.4.L120.90' }, full, vendor)).toBeUndefined()
       }
-      expect(await canZeroCopy(avc, full, 'nvidia')).toEqual(avc)
+      for (const vendor of ['amd', 'nvidia']) {
+        expect(await canZeroCopy(avc, full, vendor, true)).toBeUndefined()
+        expect(await canZeroCopy(avc, full, vendor, false)).toEqual(avc)
+      }
+      for (const vendor of ['apple', 'intel', '', undefined]) {
+        expect(await canZeroCopy(avc, full, vendor, true)).toEqual(avc)
+      }
     } finally {
       if (orig === undefined) delete (globalThis as { VideoDecoder?: unknown }).VideoDecoder
       else (globalThis as { VideoDecoder?: unknown }).VideoDecoder = orig

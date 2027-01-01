@@ -13,7 +13,8 @@ afterEach(() => vi.unstubAllGlobals())
 
 // A command trace can check both dependencies without requiring an adapter.
 // Distinct gate readings exercise offsets at the first join and final flush.
-const run = async (count: number, stop = Infinity, fail = Infinity, retry = false) => {
+type Overlap = 'same' | 'changed' | 'shifted' | 'tail' | 'diverged'
+const run = async (count: number, stop = Infinity, fail = Infinity, retry = false, overlap?: Overlap) => {
   vi.stubGlobal('GPUBufferUsage', { UNIFORM: 1, COPY_DST: 2, COPY_SRC: 4, STORAGE: 8, MAP_READ: 16 })
   vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 1, STORAGE_BINDING: 2 })
   vi.stubGlobal('GPUMapMode', { READ: 1 })
@@ -23,6 +24,7 @@ const run = async (count: number, stop = Infinity, fail = Infinity, retry = fals
   const buffers: Copy[] = []
   const thresholds: number[] = []
   let flows = 0
+  let second = false
   let gates = 0
   const device = {
     createTexture: () => ({ createView() { return {} }, destroy() {} }),
@@ -70,7 +72,8 @@ const run = async (count: number, stop = Infinity, fail = Infinity, retry = fals
             const flow = labels.includes('corners copied')
             if (flow && retry && [2, 3].includes(++flows)) return
             for (let n = 0; n < 1020; n++) {
-              word[n * 4] = flow ? (retry ? 7 : 2) : 35 + n % 28 * 30
+              const dx = second && overlap === 'diverged' ? 8 : retry ? 7 : 2
+              word[n * 4] = flow ? dx : 35 + n % 28 * 30
               word[n * 4 + 1] = flow ? 0 : 35 + Math.floor(n / 28) * 12
               word[n * 4 + 3] = 1
             }
@@ -81,7 +84,8 @@ const run = async (count: number, stop = Infinity, fail = Infinity, retry = fals
           }
           if (size === 60 * 34 * 32) {
             const block = new Uint32Array(dest.bytes, at, size / 4)
-            block[3] = ++gates
+            gates++
+            block[3] = overlap ? 9 : gates
             block[4] = 100
           }
         },
@@ -91,15 +95,37 @@ const run = async (count: number, stop = Infinity, fail = Infinity, retry = fals
   }
   const fast = await fastOn({ device } as unknown as Gpu)
   let calls = 0
-  const luma = Array.from({ length: count }, () => ({} as GPUBuffer))
+  const luma = Array.from({ length: overlap ? 84 : count }, () => ({} as GPUBuffer))
+  const pass = (samples: GPUBuffer[], a: number, core: [number, number]) =>
+    fast.analyze(samples, { frames: [a, a + samples.length - 1], first: a * 2.5,
+      outputs: Math.ceil(samples.length * 2.5), step: [2, 5] }, 0, () => ++calls <= stop, false, core)
   try {
-    const r = await fast.analyze(luma, { frames: [0, count - 1], first: 0, outputs: Math.ceil(count * 2.5), step: [2, 5] }, 0, () => ++calls <= stop)
+    if (overlap) {
+      await pass(luma.slice(0, 48), 0, [0, 35])
+      second = true
+      submissions.length = 0
+      mapped.length = 0
+      if (overlap === 'changed') luma[43] = {} as GPUBuffer
+    }
+    const from = overlap === 'shifted' ? 26 : overlap ? 24 : 0
+    const r = await pass(luma.slice(overlap ? 24 : 0, (overlap ? 24 : 0) + count), from,
+      overlap ? [from + 12, from + (overlap === 'tail' ? count - 1 : 47)] : [0, count - 1])
     return { r, submissions, mapped, gates, thresholds }
   } finally {
     expect(buffers.every(b => !b.mapped)).toBe(true)
     fast.destroy()
   }
 }
+
+it.for(['same', 'tail', 'changed', 'shifted', 'diverged'] as const)('only reuses a verified overlap (%s)', async kind => {
+  const count = kind === 'tail' ? 24 : 60
+  const { r, submissions } = await run(count, Infinity, Infinity, false, kind)
+  const saved = kind === 'same' ? 20 : kind === 'tail' ? 19 : 0
+  expect(submissions.filter(s => s.includes('fast pyrlkFB'))).toHaveLength(count - 1 - saved)
+  expect(r.pairs).toBe(count - 1)
+  expect(r.diag?.maxChangedShare).toBe(0.09)
+  expect(r.track?.matrices?.at(-7)).toBe((count - 1) * (kind === 'diverged' ? 16 : 4))
+})
 
 it('reads each gate with the following flow and flushes the last one exactly once', async () => {
   const { r, submissions, mapped, gates } = await run(8)

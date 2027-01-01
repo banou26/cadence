@@ -1153,6 +1153,20 @@ reads. Share the device's compiler limit and retry failed preparation
 only on demand. Use the library's WebGPU completion helpers when waiting
 for motion and external-texture readings.
 
+Adjacent experimental sections can reuse results where their 12-frame
+margins overlap. Require the same frame numbers and immutable luma
+buffers across the overlap. First solve at least three pairs in the new
+section. The last three transforms must match exactly, as must the
+latest corner count and inlier ratio used to start the next search.
+These checks cover the three-step travel test, the noise estimate from
+the previous pair and both masks from its predecessor's estimate.
+
+Retain only the previous section's overlapping numeric results and weak
+buffer identities. Copy counts before applying the new section's graphics
+mask. Rebuild the last pair's outgoing masks from its original threshold
+and leave the final pair of the new section to the ordinary check.
+Never share a shot decision, hold or rendering plan between sections.
+
 The library in `web/src/stream/` starts from a MediaSource initialization segment, the remuxer's time offset
 and the fragments it appends. A new run replaces the worker and starts fresh analysis.
 If the same initialization and timestamp offset still apply, the host can announce a final

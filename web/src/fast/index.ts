@@ -885,6 +885,15 @@ export const fastOn = async (g: Gpu) => {
     return { init, ok }
   }
 
+  type Fit = PairMeta & { ok: number, normalized: boolean }
+  type Counts = ReturnType<typeof gateStats>
+  // Only an immediately adjacent section can see the same luma buffers. Keep the
+  // numeric results before any shot-specific masking, without holding the textures.
+  let overlap: {
+    first: number, next: number, frames: WeakMap<GPUBuffer, number>,
+    mats: Affine2x3[], fits: Fit[], counts: Counts[],
+  } | undefined
+
   const analyze = async (
     luma: GPUBuffer[],
     span: GateAsk['span'],
@@ -896,6 +905,8 @@ export const fastOn = async (g: Gpu) => {
     const t0 = performance.now()
     const count = luma.length
     const nPairs = count - 1
+    const previous = overlap
+    overlap = undefined
     if (nPairs < 1) {
       return { verdict: 'repeat', why: 'too short', independentShare: 0, pairs: 0, stats: { msTotal: 0, fadeFallbacks: 0, simPairs: 0, cuts: 0, secHits: 0, activePairs: 0, heldPairs: 0 } }
     }
@@ -914,9 +925,16 @@ export const fastOn = async (g: Gpu) => {
     const op1y = new Float32Array(MAX_CORNERS)
 
     const pairMats: Affine2x3[] = []
-    const pairMeta: PairMeta[] = []
-    const gateRes: GateRes[] = []
-    const pairSt3Blocks: Uint16Array[] = []
+    const pairMeta: Fit[] = []
+    const gateRes: Counts[] = []
+    const margin = span.frames[1] - core[1]
+    const keepFrom = count - 2 * margin
+    const shared = previous && previous.first === span.frames[0] && previous.next === core[0]
+      && previous.mats.length <= nPairs && previous.mats.length < keepFrom
+      && luma.slice(0, previous.mats.length + 1).every((frame, i) => previous.frames.get(frame) === i)
+      ? previous : undefined
+    // Leave the last pair to the normal final submission, even on a short tail.
+    const limit = shared ? Math.min(shared.mats.length, nPairs - 1) : 0
 
     let fadeFallbacks = 0
     let simPairs = 0
@@ -927,10 +945,9 @@ export const fastOn = async (g: Gpu) => {
     let prevTx540 = 0
     let prevTy540 = 0
     const takeGate = (data: ArrayBuffer) => {
-      const { tauNext, st3Blocks, ...stats } = gateStats(data)
-      gateRes.push(stats)
-      pairSt3Blocks.push(st3Blocks)
-      tauNorm = tauNext
+      const counts = gateStats(data)
+      gateRes.push(counts)
+      tauNorm = counts.tauNext
     }
     // The gate for pair i needs its fitted motion, but the next optical flow
     // does not need that gate. Submit them together before reusing the older pyramid.
@@ -973,7 +990,8 @@ export const fastOn = async (g: Gpu) => {
 
       encodeBuildFrame(batch, luma[i + 1]!, cViews)
       encodeCornersAndLK(batch, pViews, cViews, initDx, initDy)
-      let { init, ok } = await readPair(batch, i > 0)
+      let { init, ok } = await readPair(batch, gateRes.length < i)
+      let normalized = false
 
       // If whip-pan warm start yielded too few corners, retry once from zero offset.
       if (useWarm && ok < 60) {
@@ -1008,6 +1026,7 @@ export const fastOn = async (g: Gpu) => {
           init = nInit
           ok = nOk
           preTr = nTr
+          normalized = true
           fadeFallbacks++
         }
       }
@@ -1112,11 +1131,44 @@ export const fastOn = async (g: Gpu) => {
       const movedFlag = cornerStep1080 >= 1.2 || cornerDisp(cumM) >= 0.70
 
       pairMats.push(m)
-      const meta: PairMeta = { dx1080, dy1080, step1080, cornerStep1080, inl: inlRatio, dragRatio, dragJudged, lowCorners, isSim, secRigid }
+      const meta: Fit = { ok, normalized, dx1080, dy1080, step1080, cornerStep1080, inl: inlRatio, dragRatio, dragJudged, lowCorners, isSim, secRigid }
       meta.opposed = opposesPan(meta, nOut, op0x, op0y, op1x, op1y)
       pairMeta.push(meta)
 
       batch = device.createCommandEncoder()
+      // The motion seed depends only on this fit and its support. The gate reads
+      // three motions and the previous mask. That mask uses the preceding pair's
+      // threshold, which comes from the tile means one pair further back.
+      if (shared && i >= 2 && i + 1 < limit && ok === shared.fits[i]!.ok && inlRatio === shared.fits[i]!.inl &&
+          [i - 2, i - 1, i].every(k => pairMats[k]!.every((v, j) => Object.is(v, shared.mats[k]![j])))) {
+        gateRes.push(shared.counts[i]!)
+        while (i + 1 < limit) {
+          i++
+          const fit = shared.fits[i]!
+          pairMats.push(shared.mats[i]!)
+          pairMeta.push(fit)
+          gateRes.push(shared.counts[i]!)
+          if (fit.isSim) simPairs++
+          if (fit.normalized) fadeFallbacks++
+        }
+        const last = pairMeta[i]!
+        prevOk = last.ok
+        prevInl = last.inl
+        prevCenterStep1080 = last.step1080
+        prevTx540 = last.dx1080 / 2
+        prevTy540 = last.dy1080 / 2
+        tauNorm = gateRes[i]!.tauNext
+
+        // Rebuild only the two outgoing masks. They use neither the earlier
+        // masks nor movedFlag. Ignore this dispatch's history-dependent counts.
+        const even = (i & 1) === 0
+        const left = even ? viewsA : viewsB, right = even ? viewsB : viewsA
+        encodeBuildFrame(batch, luma[i]!, left)
+        encodeBuildFrame(batch, luma[i + 1]!, right)
+        encodeGate(batch, left[0]!, right[0]!, inv2x3(pairMats[i]!), false, gateRes[i - 1]!.tauNext,
+          even ? statA : statB, even ? statB : statA, even ? unsupA : unsupB, even ? unsupB : unsupA, false)
+        continue
+      }
       encodeGate(batch, pViews[0]!, cViews[0]!, inv2x3(m), movedFlag, tauNorm, prevStat, currStat, prevUnsup, currUnsup, i > 0)
     }
 
@@ -1180,6 +1232,15 @@ export const fastOn = async (g: Gpu) => {
         maxStill1080Share = maxCnt / (STILL_1080_W * STILL_1080_H)
       } finally {
         pairRead.unmap()
+      }
+    }
+
+    if (margin > 0 && keepFrom >= 0 && wanted()) {
+      const frames = new WeakMap<GPUBuffer, number>()
+      for (let k = keepFrom; k < count; k++) frames.set(luma[k]!, k - keepFrom)
+      overlap = {
+        first: span.frames[0] + keepFrom, next: core[1] + 1, frames,
+        mats: pairMats.slice(keepFrom), fits: pairMeta.slice(keepFrom), counts: gateRes.slice(keepFrom),
       }
     }
 
@@ -1274,7 +1335,7 @@ export const fastOn = async (g: Gpu) => {
           }
           const masked = new Uint16Array(WG_X * WG_Y)
           for (let i = 0; i < gateRes.length; i++) {
-            const src = pairSt3Blocks[i]!
+            const src = gateRes[i]!.st3Blocks
             for (let by = 0; by < WG_Y; by++) {
               for (let bx = 0; bx < WG_X; bx++) {
                 const bIdx = by * WG_X + bx
@@ -1289,7 +1350,7 @@ export const fastOn = async (g: Gpu) => {
                 if (s3 > st3Win) st3Win = s3
               }
             }
-            gateRes[i]!.st3Win = st3Win
+            gateRes[i] = { ...gateRes[i]!, st3Win }
           }
         }
       }
@@ -1476,6 +1537,7 @@ export const fastOn = async (g: Gpu) => {
   }
 
   const destroy = () => {
+    overlap = undefined
     for (const t of [...pyrA, ...pyrB, ...normA, ...normB]) t.destroy()
     for (const u of pyrUniforms) u.destroy()
     normUniform.destroy()

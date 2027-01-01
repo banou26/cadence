@@ -291,7 +291,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     }
     const beganFast = performance.now()
     fast ??= await fastOn(g)
-    const r = await fast.analyze(luma, span, offset, wanted, size.width <= 960 || size.height <= 540)
+    const r = await fast.analyze(luma, span, offset, wanted, size.width <= 960 || size.height <= 540, part?.core)
     free(source.base)
     shutdown.signal.throwIfAborted()
     const doneFast = performance.now()

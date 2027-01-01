@@ -1080,6 +1080,24 @@ the stuck patch does not judge them. ep-a518 keeps a 1 px hairline 2 px off a co
 
 ## 7. Live analysis in a host player
 
+In the experimental fast tracker, use the verified corner matches to
+check for a foreground object moving against a pan. Only consider a
+translation of at least 10 pixels on the 1080p grid with at least 75%
+support. Of the outliers moving at least two pixels and at most half
+the pan speed, a strict majority and at least six must see the camera
+projected against their motion by at least 7.5 pixels. At constant speed,
+an unheld 2/5 step on the default 60 fps grid would move the object
+backwards by at least three analysis pixels within one drawing. On each
+axis discard the lowest and highest coordinate, then require the
+remaining points to span at least 128 pixels on the 1080p grid.
+
+Count a reversal only when the preceding pair also qualifies and the
+two camera steps point into the same half-plane. Both pairs must lie
+inside the selected core. If at least six such reversals cover more
+than half its transitions, Auto retains the original drawings. An
+explicit independent-motion limit can still select the checked plan.
+The corner count supplies no estimate of area. Keep the measured share.
+
 The library in `web/src/stream/` starts from a MediaSource initialization segment, the remuxer's time offset
 and the fragments it appends. A new run replaces the worker and starts fresh analysis.
 If the same initialization and timestamp offset still apply, the host can announce a final

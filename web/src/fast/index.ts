@@ -94,6 +94,7 @@ export type PairMeta = {
   lowCorners: boolean
   isSim: boolean
   secRigid: boolean
+  opposed?: boolean
 }
 
 export type GateRes = {
@@ -413,6 +414,37 @@ export const periodicRefusal = (
     ? 'layers are switched off: stationary detail holds still over one moving track'
     : undefined
 
+/** True for a broad set of slower features that would visibly travel backwards under this pan.
+ * Camera motion uses full resolution. The point coordinates and displacements use the half-size grid. */
+export const opposesPan = (p: PairMeta, count: number, x0: Float32Array, y0: Float32Array, x1: Float32Array, y1: Float32Array) => {
+  if (p.lowCorners || p.isSim || p.inl < 0.75 || p.step1080 < 10 || count < 6) return false
+  let slow = 0, opposed = 0
+  let left = W540, right = 0, top = H540, bottom = 0
+  let left2 = W540, right2 = 0, top2 = H540, bottom2 = 0
+  for (let k = 0; k < count; k++) {
+    const x = x0[k]!, y = y0[k]!
+    const u = x1[k]! - x, v = y1[k]! - y
+    const speed2 = u * u + v * v
+    // Ignore subpixel noise and features moving faster than half the camera speed.
+    if (!(speed2 >= 1 && 16 * speed2 <= p.step1080 * p.step1080)) continue
+    slow++
+    const against = -(u * p.dx1080 + v * p.dy1080)
+    // At constant speed, 7.5 projects to 3 analysis pixels per unheld 2/5 step.
+    if (!(against > 0 && against * against >= 7.5 * 7.5 * speed2)) continue
+    opposed++
+    // Each edge needs a second witness. One stray match cannot establish the extent.
+    left2 = Math.min(left2, Math.max(left, x))
+    right2 = Math.max(right2, Math.min(right, x))
+    top2 = Math.min(top2, Math.max(top, y))
+    bottom2 = Math.max(bottom2, Math.min(bottom, y))
+    left = Math.min(left, x)
+    right = Math.max(right, x)
+    top = Math.min(top, y)
+    bottom = Math.max(bottom, y)
+  }
+  return opposed >= 6 && opposed * 2 > slow && right2 - left2 >= 64 && bottom2 - top2 >= 64
+}
+
 /** Decide shot-level verdict, holds, and diagnostics from per-pair motion and gate summaries. */
 export const decideFastSummary = (
   count: number,
@@ -422,8 +454,10 @@ export const decideFastSummary = (
   simPairs: number,
   maxStill1080Share?: number,
   zoneBlocks = 0,
+  core: readonly [number, number] = [0, pairMeta.length],
 ) => {
   const nPairs = pairMeta.length
+  let reversals = 0
   let realCuts = 0
   let rawLowCorners = 0
   let secHits = 0
@@ -444,6 +478,10 @@ export const decideFastSummary = (
   for (let i = 0; i < nPairs; i++) {
     const pm = pairMeta[i]!
     const gr = gateRes[i]!
+    if (pm.opposed && i > core[0] && i < core[1]) {
+      const prev = pairMeta[i - 1]!
+      if (prev.opposed && prev.dx1080 * pm.dx1080 + prev.dy1080 * pm.dy1080 > 0) reversals++
+    }
     if (pm.lowCorners) rawLowCorners++
     const isRealCut = pm.lowCorners && gr.changedShare >= 0.35
     if (isRealCut) realCuts++
@@ -536,6 +574,10 @@ export const decideFastSummary = (
     refuse = 'over half held'
   }
 
+  // A directional vote must leave the independent area estimate unchanged.
+  const opposed = !refuse && reversals >= 6 && 2 * reversals > core[1] - core[0]
+  if (opposed) refuse = 'foreground moves against the camera'
+
   const diag: FastDiag = {
     count,
     nPairs,
@@ -564,7 +606,8 @@ export const decideFastSummary = (
 
   return {
     refuse,
-    isLayersRefusal,
+    opposed,
+    isLayersRefusal: isLayersRefusal || opposed,
     independentShare: isLayersRefusal ? Math.max(medMovingBothShare, medMovingEmShare) : indepShare,
     heldPairSet,
     secHits,
@@ -859,6 +902,7 @@ export const fastOn = async (g: Gpu) => {
     offset: number,
     wanted: () => boolean,
     smallSource = false,
+    core: readonly [number, number] = span.frames,
   ): Promise<FastResult> => {
     const t0 = performance.now()
     const count = luma.length
@@ -1035,8 +1079,8 @@ export const fastOn = async (g: Gpu) => {
 
       // Tighter 2-pass RANSAC secondary rigid layer detector on moving pairs (0.45 px @ 540p outlier cutoff).
       let secRigid = false
+      let nOut = 0
       if (!lowCorners && ok >= 6 && cornerStep1080 >= 0.8) {
-        let nOut = 0
         for (let k = 0; k < ok; k++) {
           const ex = m[0] * p0x[k]! + m[1] * p0y[k]! + m[2] - p1x[k]!
           const ey = m[3] * p0x[k]! + m[4] * p0y[k]! + m[5] - p1y[k]!
@@ -1088,7 +1132,9 @@ export const fastOn = async (g: Gpu) => {
       const movedFlag = cornerStep1080 >= 1.2 || cornerDisp(cumM) >= 0.70
 
       pairMats.push(m)
-      pairMeta.push({ dx1080, dy1080, step1080, cornerStep1080, inl: inlRatio, dragRatio, dragJudged, lowCorners, isSim, secRigid })
+      const meta: PairMeta = { dx1080, dy1080, step1080, cornerStep1080, inl: inlRatio, dragRatio, dragJudged, lowCorners, isSim, secRigid }
+      meta.opposed = opposesPan(meta, nOut, op0x, op0y, op1x, op1y)
+      pairMeta.push(meta)
 
       // Submit Track 3 gate pass for pair i (overlaps CPU work of pair i+1).
       {
@@ -1284,11 +1330,12 @@ export const fastOn = async (g: Gpu) => {
       }
     }
 
-    const decided = decideFastSummary(count, pairMeta, gateRes, fastest, simPairs, maxStill1080Share, zoneBlocks)
+    const localCore: [number, number] = [core[0] - span.frames[0], core[1] - span.frames[0]]
+    const decided = decideFastSummary(count, pairMeta, gateRes, fastest, simPairs, maxStill1080Share, zoneBlocks, localCore)
     decided.diag.graphicPixels = graphicPixels
     decided.diag.zoneBlocks = zoneBlocks
 
-    if (!decided.refuse && fastest >= SLOW && track.matrices && nPairs >= 4) {
+    if ((!decided.refuse || decided.opposed) && fastest >= SLOW && track.matrices && nPairs >= 4) {
       const cands: number[] = []
       for (let p = 1; p < count - 1; p++) {
         if (pairMeta[p - 1]!.cornerStep1080 >= 1.0 && pairMeta[p]!.cornerStep1080 >= 1.0) cands.push(p)

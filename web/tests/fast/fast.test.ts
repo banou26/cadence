@@ -7,6 +7,7 @@ import {
   fitSimilarity,
   fitTranslation,
   periodicRefusal,
+  opposesPan,
   type Affine2x3,
   type GateRes,
   type PairMeta,
@@ -106,6 +107,77 @@ describe('fast math helpers', () => {
     const y3 = m2[3] * x2 + m2[4] * y2 + m2[5]
     expect(m3[0] * px + m3[1] * py + m3[2]).toBeCloseTo(x3, 6)
     expect(m3[3] * px + m3[4] * py + m3[5]).toBeCloseTo(y3, 6)
+  })
+})
+
+describe('opposing foreground motion', () => {
+  const pan = (dx = 20, dy = 0) => mkMeta({ dx1080: dx, dy1080: dy, step1080: Math.hypot(dx, dy), cornerStep1080: Math.hypot(dx, dy) })
+  const points = (vx: number, vy: number, n = 8) => Array.from({ length: n }, (_, i) => [100 + 40 * (i % 4), 200 + 90 * (i >> 2), vx, vy])
+  const opposite = (p: PairMeta, rows: number[][]) => {
+    const x = Float32Array.from(rows, r => r[0]!), y = Float32Array.from(rows, r => r[1]!)
+    return opposesPan(p, rows.length, x, y, Float32Array.from(rows, r => r[0]! + r[2]!), Float32Array.from(rows, r => r[1]! + r[3]!))
+  }
+  const piece = (votes: boolean[], start = 0, stop = votes.length, alternating = false) => {
+    const pairs = votes.map((opposed, i) => ({ ...pan(alternating && (i & 1) ? -20 : 20), opposed }))
+    return decideFastSummary(pairs.length + 1, pairs, votes.map(() => mkGate()), 20, 0, 0.20, 24, [start, stop])
+  }
+
+  it('keeps a sustained reversal original, even near a graphic', () => {
+    const result = piece(Array<boolean>(12).fill(true))
+    expect(result.refuse).toBe('foreground moves against the camera')
+    expect(result.isLayersRefusal).toBe(true)
+    expect(result.heldPairSet.size).toBe(0)
+    expect(result.independentShare).toBe(0)
+  })
+
+  it('does not inflate an area estimate or turn an existing hold refusal into a selectable plan', () => {
+    const meta = Array.from({ length: 12 }, () => ({ ...pan(), opposed: true }))
+    const good = meta.map(() => mkGate({ bothUnsupShare: 0.002, emShare: 0.04 }))
+    expect(decideFastSummary(13, meta, good, 20, 0, 0.3, 100).independentShare).toBeCloseTo(0.002, 6)
+    const held = meta.map(() => mkGate({ st3Win: 117 }))
+    const result = decideFastSummary(13, meta, held, 20, 0, 0.3, 100)
+    expect(result.isLayersRefusal).toBe(false)
+    expect(result.refuse).toBe('over half held')
+  })
+
+  it('checks the selected frame pairs, excluding both margins, isolated votes and a reversing camera', () => {
+    const all = Array<boolean>(8).fill(true)
+    expect(piece(all, 1, 7).refuse).toBeUndefined()
+    expect(piece(all, 1, 8).refuse).toBe('foreground moves against the camera')
+    const votes = [true, true, true, true, true, true, true, false, false, false, false, false, false, false, false]
+    expect(piece(votes, 0, 7).refuse).toBeDefined()
+    expect(piece(votes, 6, 15).refuse).toBeUndefined()
+    expect(piece(votes, 0, 12).refuse).toBeUndefined()
+    expect(piece(votes, 0, 5).refuse).toBeUndefined()
+    expect(piece(votes, 0, 7, true).refuse).toBeUndefined()
+    expect(piece(votes.map((_, i) => !(i & 1))).refuse).toBeUndefined()
+  })
+
+  it('detects signed horizontal, vertical and diagonal reversals, with no allowance for a stationary point', () => {
+    expect(opposite(pan(), points(-1.85, 0))).toBe(true)
+    expect(opposite(pan(-20), points(1, 0))).toBe(true)
+    expect(opposite(pan(0, -10), points(0, 2.5))).toBe(true)
+    expect(opposite(pan(9, 8.75), points(-1.94, -0.18))).toBe(true)
+    expect(opposite(pan(9, 8.75), points(1, -1))).toBe(false)
+    expect(opposite(pan(), points(-0.99, 0))).toBe(false)
+    expect(opposite(pan(), points(0, 0))).toBe(false)
+    expect(opposite(pan(), points(1, 0))).toBe(false)
+    expect(opposite(pan(), points(-5.01, 0))).toBe(false)
+    expect(opposite(pan(), points(-1, 3))).toBe(false)
+    expect(opposite(pan(9.9), points(-1, 0))).toBe(false)
+    expect(opposite({ ...pan(), isSim: true }, points(-2, 0))).toBe(false)
+    expect(opposite({ ...pan(), inl: 0.749 }, points(-2, 0))).toBe(false)
+    expect(opposite({ ...pan(), lowCorners: true }, points(-2, 0))).toBe(false)
+  })
+
+  it('requires a majority of slower observations and distributed support on both axes', () => {
+    const yes = points(-2, 0), no = points(2, 0)
+    expect(opposite(pan(), [...yes, ...no])).toBe(false)
+    expect(opposite(pan(), [...yes, ...no.slice(1)])).toBe(true)
+    expect(opposite(pan(), yes.slice(0, 5))).toBe(false)
+    expect(opposite(pan(), yes.map(([x,, u, v], i) => [x!, i === 0 ? 24 : 110, u!, v!]))).toBe(false)
+    expect(opposite(pan(), yes.map(([, y, u, v], i) => [i === 1 ? 32 : 120, y!, u!, v!]))).toBe(false)
+    expect(opposite(pan(), [...yes, ...points(10, 0, 40)])).toBe(true)
   })
 })
 

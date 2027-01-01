@@ -6,6 +6,7 @@ import {
   decideFastSummary,
   fitSimilarity,
   fitTranslation,
+  heldRedraw,
   periodicRefusal,
   opposesPan,
   type Affine2x3,
@@ -35,6 +36,56 @@ const mkGate = (over: Partial<GateRes> = {}): GateRes => ({
   bothUnsupShare: 0,
   changedShare: 0.08,
   ...over,
+})
+
+describe('isolated redraws', () => {
+  const run = () => {
+    const rest = { ...mkMeta({ dx1080: 0, step1080: 0, cornerStep1080: 0 }), ok: 100, normalized: false }
+    const fits = Array.from({ length: 9 }, () => ({ ...rest }))
+    const counts = Array.from({ length: 9 }, () => mkGate({ changedShare: 0 }))
+    fits[4] = { ...mkMeta({ dx1080: 14, step1080: 14, cornerStep1080: 14, inl: 2 / 22 }), ok: 22, normalized: false }
+    counts[4] = mkGate({ changedShare: 0.14, emShare: 0.06 })
+    counts[1] = mkGate({ changedShare: 0.08 })
+    return { fits, counts }
+  }
+
+  it('requires another redraw on the same three-frame cadence in either direction', () => {
+    const { fits, counts } = run()
+    expect(heldRedraw(fits, counts, 4)).toBe(true)
+    counts[1]!.changedShare = 0
+    expect(heldRedraw(fits, counts, 4)).toBe(false)
+    counts[7]!.changedShare = 0.02
+    expect(heldRedraw(fits, counts, 4)).toBe(true)
+    fits[7]!.cornerStep1080 = 0.45
+    expect(heldRedraw(fits, counts, 4)).toBe(false)
+    expect(heldRedraw(fits.slice(3), counts.slice(3), 1)).toBe(false)
+  })
+
+  it.for([2, 3, 5, 6])('needs two well-supported rests on each side, including pair %i', index => {
+    const { fits, counts } = run()
+    counts[index]!.changedShare = 0.001
+    expect(heldRedraw(fits, counts, 4)).toBe(false)
+    counts[index]!.changedShare = 0
+    fits[index]!.cornerStep1080 = 0.15
+    expect(heldRedraw(fits, counts, 4)).toBe(false)
+    fits[index]!.cornerStep1080 = 0.1
+    fits[index]!.ok = 19
+    expect(heldRedraw(fits, counts, 4)).toBe(false)
+  })
+
+  it('preserves supported movement, cuts and independent motion evidence', () => {
+    for (const patch of [{ inl: 0.15 }, { inl: 0.08, ok: 100 }, { isSim: true }, { lowCorners: true },
+      { opposed: true }, { secRigid: true }, { cornerStep1080: 151 }]) {
+      const { fits, counts } = run()
+      Object.assign(fits[4]!, patch)
+      expect(heldRedraw(fits, counts, 4)).toBe(false)
+    }
+    for (const patch of [{ changedShare: 0.35 }, { changedShare: 0.019 }, { emShare: 0.019 }]) {
+      const { fits, counts } = run()
+      Object.assign(counts[4]!, patch)
+      expect(heldRedraw(fits, counts, 4)).toBe(false)
+    }
+  })
 })
 
 describe('fast math helpers', () => {

@@ -99,6 +99,7 @@ export type PairMeta = {
   isSim: boolean
   secRigid: boolean
   opposed?: boolean
+  redraw?: true
 }
 
 export type GateRes = {
@@ -477,6 +478,36 @@ export const opposesPan = (p: PairMeta, count: number, x0: Float32Array, y0: Flo
   return opposed >= 6 && opposed * 2 > slow && right2 - left2 >= 64 && bottom2 - top2 >= 64
 }
 
+const NO_TRACK = 'no moving track was found'
+type Fit = PairMeta & { ok: number, normalized: boolean }
+
+const votes = (p: Fit) => Math.round(p.ok * p.inl)
+const redrawSize = (g: GateRes) => g.changedShare >= 0.02 && g.changedShare < 0.35
+const steady = (p: Fit, g: GateRes) =>
+  !p.lowCorners && p.inl >= 0.75 && votes(p) >= 20 && p.cornerStep1080 < 0.15 && g.changedShare < SUPPORT
+
+/** An isolated, poorly supported translation between holds, with another redraw on the same threes. */
+export const heldRedraw = (pairs: readonly Fit[], counts: readonly GateRes[], i: number) => {
+  if (i < 2 || i + 2 >= pairs.length || pairs.length !== counts.length) return false
+  const p = pairs[i]!, g = counts[i]!
+  if (p.isSim || p.lowCorners || p.secRigid || p.opposed ||
+      !(p.cornerStep1080 >= 1.5 && p.cornerStep1080 <= 150 && p.inl < 0.15 && votes(p) < 8 &&
+        g.emShare >= 0.02 && redrawSize(g))) return false
+  for (let k = 1; k <= 2; k++) {
+    if (!steady(pairs[i - k]!, counts[i - k]!) || !steady(pairs[i + k]!, counts[i + k]!)) return false
+  }
+  const another = (j: number) => j >= 0 && j < pairs.length && !pairs[j]!.lowCorners &&
+    pairs[j]!.cornerStep1080 < 0.45 && redrawSize(counts[j]!)
+  return another(i - 3) || another(i + 3)
+}
+
+const movingAt = (steps: Affine2x3[], i: number, step: number) => {
+  if (step >= 1.2) return true
+  let travel = steps[i]!
+  for (let j = i - 1; j >= Math.max(0, i - 2); j--) travel = compose2x3(travel, steps[j]!)
+  return cornerDisp(travel) >= 0.70
+}
+
 /** Decide shot-level verdict, holds, and diagnostics from per-pair motion and gate summaries. */
 export const decideFastSummary = (
   count: number,
@@ -540,7 +571,7 @@ export const decideFastSummary = (
     if (st3Flag) st3Bad++
     const dragFlag = pm.dragRatio > 0.35 && pm.dragJudged >= 10 && gr.emWin > 120
     if (
-      isRealCut ||
+      pm.redraw || isRealCut ||
       pm.cornerStep1080 > 150 ||
       st3Flag ||
       sec ||
@@ -593,7 +624,7 @@ export const decideFastSummary = (
       (medJumpInl < 0.65 && p75MovingEmShare >= 0.02)
     )
   ) {
-    refuse = 'no moving track was found'
+    refuse = NO_TRACK
   } else if (
     (movingBothShares.length >= 1 && medMovingBothShare >= 0.016) ||
     (zoneBlocks === 0 && movingEmShares.length >= 3 && medMovingEmShare >= 0.022 && medJumpInl < 0.95)
@@ -746,6 +777,11 @@ export const fastOn = async (g: Gpu) => {
   const perF32 = new Float32Array(perArr)
   const perU32 = new Uint32Array(perArr)
 
+  const readCounts = async (buffer: GPUBuffer) => {
+    await mapAsync(buffer, device.queue, GPUMapMode.READ)
+    try { return new Uint32Array(buffer.getMappedRange().slice(0)) } finally { buffer.unmap() }
+  }
+
   const encodePyrDown = (enc: GPUCommandEncoder, views: GPUTextureView[]) => {
     for (let lv = 1; lv <= 3; lv++) {
       const p = enc.beginComputePass()
@@ -756,12 +792,16 @@ export const fastOn = async (g: Gpu) => {
     }
   }
 
-  const encodeBuildFrame = (enc: GPUCommandEncoder, lumaBuf: GPUBuffer, views: GPUTextureView[]) => {
+  const encodeLuma = (enc: GPUCommandEncoder, lumaBuf: GPUBuffer, views: GPUTextureView[]) => {
     const p0 = enc.beginComputePass()
     p0.setPipeline(pLuma)
     p0.setBindGroup(0, bind(device, pLuma, [lumaBuf, views[0]!]))
     p0.dispatchWorkgroups(Math.ceil(W540 / 16), Math.ceil(H540 / 16))
     p0.end()
+  }
+
+  const encodeBuildFrame = (enc: GPUCommandEncoder, lumaBuf: GPUBuffer, views: GPUTextureView[]) => {
+    encodeLuma(enc, lumaBuf, views)
     encodePyrDown(enc, views)
   }
 
@@ -928,7 +968,6 @@ export const fastOn = async (g: Gpu) => {
     return { init, ok }
   }
 
-  type Fit = PairMeta & { ok: number, normalized: boolean }
   type Counts = ReturnType<typeof gateStats>
   // Only an immediately adjacent section can see the same luma buffers. Keep the
   // numeric results before any shot-specific masking, without holding the textures.
@@ -969,7 +1008,7 @@ export const fastOn = async (g: Gpu) => {
 
     const pairMats: Affine2x3[] = []
     const pairMeta: Fit[] = []
-    const gateRes: Counts[] = []
+    const rawGates: Counts[] = []
     const margin = span.frames[1] - core[1]
     const keepFrom = count - 2 * margin
     const shared = previous && previous.first === span.frames[0] && previous.next === core[0]
@@ -990,7 +1029,7 @@ export const fastOn = async (g: Gpu) => {
     let prevTy540 = 0
     const takeGate = (data: ArrayBuffer) => {
       const counts = gateStats(data)
-      gateRes.push(counts)
+      rawGates.push(counts)
       tauNorm = counts.tauNext
     }
     // The gate for pair i needs its fitted motion, but the next optical flow
@@ -1012,13 +1051,15 @@ export const fastOn = async (g: Gpu) => {
       }
     }
 
+    const late = (pairs: number): FastResult => ({
+      verdict: 'repeat', why: 'already playing', independentShare: 0, pairs,
+      stats: { msTotal: performance.now() - t0, fadeFallbacks, simPairs, cuts: 0, secHits: 0, activePairs: 0, heldPairs: 0 },
+    })
     let batch = device.createCommandEncoder()
     encodeBuildFrame(batch, luma[0]!, viewsA)
 
     for (let i = 0; i < nPairs; i++) {
-      if (!wanted()) {
-        return { verdict: 'repeat', why: 'already playing', independentShare: 0, pairs: i, stats: { msTotal: performance.now() - t0, fadeFallbacks, simPairs, cuts: 0, secHits: 0, activePairs: 0, heldPairs: 0 } }
-      }
+      if (!wanted()) return late(i)
       const pViews = (i & 1) === 0 ? viewsA : viewsB
       const cViews = (i & 1) === 0 ? viewsB : viewsA
       const pnViews = (i & 1) === 0 ? nViewsA : nViewsB
@@ -1035,7 +1076,7 @@ export const fastOn = async (g: Gpu) => {
       encodeBuildFrame(batch, luma[i + 1]!, cViews)
       encodeCorners(batch, pViews[0]!)
       encodeFlow(batch, pViews, cViews, initDx, initDy)
-      let { init, ok } = await readPair(batch, gateRes.length < i)
+      let { init, ok } = await readPair(batch, rawGates.length < i)
       let normalized = false
 
       // If whip-pan warm start yielded too few corners, retry once from zero offset.
@@ -1171,14 +1212,8 @@ export const fastOn = async (g: Gpu) => {
       }
       const dragRatio = dragJudged >= 10 ? dragTaken / dragJudged : 0
 
-      // Composed 3-frame corner displacement catches slow pans and centered zooms.
-      let cumM: Affine2x3 = m
-      for (let k = i - 1; k >= Math.max(0, i - 2); k--) {
-        cumM = compose2x3(cumM, pairMats[k]!)
-      }
-      const movedFlag = cornerStep1080 >= 1.2 || cornerDisp(cumM) >= 0.70
-
       pairMats.push(m)
+      const movedFlag = movingAt(pairMats, i, cornerStep1080)
       const meta: Fit = { ok, normalized, dx1080, dy1080, step1080, cornerStep1080, inl: inlRatio, dragRatio, dragJudged, lowCorners, isSim, secRigid }
       meta.opposed = opposesPan(meta, nOut, op0x, op0y, op1x, op1y)
       pairMeta.push(meta)
@@ -1189,13 +1224,13 @@ export const fastOn = async (g: Gpu) => {
       // threshold, which comes from the tile means one pair further back.
       if (shared && i >= 2 && i + 1 < limit && ok === shared.fits[i]!.ok && inlRatio === shared.fits[i]!.inl &&
           [i - 2, i - 1, i].every(k => pairMats[k]!.every((v, j) => Object.is(v, shared.mats[k]![j])))) {
-        gateRes.push(shared.counts[i]!)
+        rawGates.push(shared.counts[i]!)
         while (i + 1 < limit) {
           i++
           const fit = shared.fits[i]!
           pairMats.push(shared.mats[i]!)
           pairMeta.push(fit)
-          gateRes.push(shared.counts[i]!)
+          rawGates.push(shared.counts[i]!)
           if (fit.isSim) simPairs++
           if (fit.normalized) fadeFallbacks++
         }
@@ -1205,44 +1240,20 @@ export const fastOn = async (g: Gpu) => {
         prevCenterStep1080 = last.step1080
         prevTx540 = last.dx1080 / 2
         prevTy540 = last.dy1080 / 2
-        tauNorm = gateRes[i]!.tauNext
+        tauNorm = rawGates[i]!.tauNext
 
         // Rebuild only the two outgoing masks. They use neither the earlier
         // masks nor movedFlag. Ignore this dispatch's history-dependent counts.
         const even = (i & 1) === 0
         const left = even ? viewsA : viewsB, right = even ? viewsB : viewsA
-        encodeBuildFrame(batch, luma[i]!, left)
+        encodeLuma(batch, luma[i]!, left)
         encodeBuildFrame(batch, luma[i + 1]!, right)
-        encodeGate(batch, left[0]!, right[0]!, inv2x3(pairMats[i]!), false, gateRes[i - 1]!.tauNext,
+        encodeGate(batch, left[0]!, right[0]!, inv2x3(pairMats[i]!), false, rawGates[i - 1]!.tauNext,
           even ? statA : statB, even ? statB : statA, even ? unsupA : unsupB, even ? unsupB : unsupA, false)
         continue
       }
       encodeGate(batch, pViews[0]!, cViews[0]!, inv2x3(m), movedFlag, tauNorm, prevStat, currStat, prevUnsup, currUnsup, i > 0)
     }
-
-    // Accumulate 3x3 track matrices in 1920x1080 coordinates (matching Cadence record/track.ts convention).
-    const matrices = new Float64Array(9 * count)
-    let cur: number[] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
-    matrices.set(cur, 0)
-    let anySim = false
-    let maxCorner = 0
-    for (let i = 0; i < nPairs; i++) {
-      const m540 = pairMats[i]!
-      if (pairMeta[i]!.isSim) anySim = true
-      if (pairMeta[i]!.cornerStep1080 > maxCorner) maxCorner = pairMeta[i]!.cornerStep1080
-      const m1080: Affine2x3 = [m540[0], m540[1], m540[2] * 2, m540[3], m540[4], m540[5] * 2]
-      cur = mul(to3x3(m1080), cur)
-      matrices.set(cur, (i + 1) * 9)
-    }
-    const model: Track['model'] = anySim ? 'similarity' : maxCorner < 0.05 ? 'identity' : 'translation'
-    const track: Track = {
-      model,
-      support: 1,
-      size: [H, W],
-      frames: count,
-      ...(model !== 'identity' && { matrices }),
-    }
-    const fastest = speedOf(track)
 
     // Evaluate compact 1080p 3x3 rough(id) check over up to 8 evenly spaced pairs in one encoder.
     let maxStill1080Share = 0
@@ -1288,126 +1299,200 @@ export const fastOn = async (g: Gpu) => {
       for (let k = keepFrom; k < count; k++) frames.set(luma[k]!, k - keepFrom)
       overlap = {
         first: span.frames[0] + keepFrom, next: core[1] + 1, frames,
-        mats: pairMats.slice(keepFrom), fits: pairMeta.slice(keepFrom), counts: gateRes.slice(keepFrom),
+        mats: pairMats.slice(keepFrom), fits: pairMeta.slice(keepFrom), counts: rawGates.slice(keepFrom),
       }
     }
 
-    let graphicPixels = 0
-    let zoneBlocks = 0
-    let zone: Uint32Array | undefined
-    if (fastest >= SLOW && track.matrices && nPairs >= 4 && maxStill1080Share >= STILL_1080_THR) {
-      const looks = looksOf(track).slice(0, 30)
-      if (looks.length > 0) {
-        for (let k = 0; k < looks.length; k++) {
-          const [n, m] = looks[k]!
-          const fwd = stepBetween((q) => matrixOf(track, q), n, m)
-          const inv = stepBetween((q) => matrixOf(track, q), m, n)
-          gmF32[0] = fwd[0]!
-          gmF32[1] = fwd[1]!
-          gmF32[2] = fwd[2]!
-          gmF32[3] = OFF
-          gmF32[4] = fwd[3]!
-          gmF32[5] = fwd[4]!
-          gmF32[6] = fwd[5]!
-          gmF32[7] = 0
-          gmF32[8] = inv[0]!
-          gmF32[9] = inv[1]!
-          gmF32[10] = inv[2]!
-          gmF32[11] = 0
-          gmF32[12] = inv[3]!
-          gmF32[13] = inv[4]!
-          gmF32[14] = inv[5]!
-          gmF32[15] = 0
-          gmU32[16] = k
-          gmU32[17] = 0
-          gmU32[18] = 0
-          gmU32[19] = 0
-          device.queue.writeBuffer(gmUniforms[k]!, 0, gmArr)
-        }
-        const [long2, long3, long4] = longOf(looks)
-        gcArr[0] = lastingOf(looks)
-        gcArr[1] = long2
-        gcArr[2] = long3
-        gcArr[3] = long4
-        device.queue.writeBuffer(gcUniform, 0, gcArr)
+    const assess = async () => {
+      const gateRes = rawGates.slice()
+      // Accumulate 3x3 track matrices in 1920x1080 coordinates (matching Cadence record/track.ts convention).
+      const matrices = new Float64Array(9 * count)
+      let cur: number[] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+      matrices.set(cur, 0)
+      let anySim = false
+      let maxCorner = 0
+      for (let i = 0; i < nPairs; i++) {
+        const m540 = pairMats[i]!
+        if (pairMeta[i]!.isSim) anySim = true
+        if (pairMeta[i]!.cornerStep1080 > maxCorner) maxCorner = pairMeta[i]!.cornerStep1080
+        const m1080: Affine2x3 = [m540[0], m540[1], m540[2] * 2, m540[3], m540[4], m540[5] * 2]
+        cur = mul(to3x3(m1080), cur)
+        matrices.set(cur, (i + 1) * 9)
+      }
+      const model: Track['model'] = anySim ? 'similarity' : maxCorner < 0.05 ? 'identity' : 'translation'
+      const track: Track = {
+        model,
+        support: 1,
+        size: [H, W],
+        frames: count,
+        ...(model !== 'identity' && { matrices }),
+      }
+      const fastest = speedOf(track)
 
-        const gEnc = device.createCommandEncoder()
-        gEnc.clearBuffer(gListBuf)
-        gEnc.clearBuffer(gCountsBuf)
-        const gx = Math.ceil(W / 16)
-        const gy = Math.ceil(H / 16)
-        for (let k = 0; k < looks.length; k++) {
-          const [n, m] = looks[k]!
-          const pm = gEnc.beginComputePass()
-          pm.setPipeline(pMarkGraphic)
-          pm.setBindGroup(0, bind(device, pMarkGraphic, [luma[n]!, luma[m]!, gListBuf, gmUniforms[k]!]))
-          pm.dispatchWorkgroups(gx, gy)
-          pm.end()
-        }
-        const pc = gEnc.beginComputePass()
-        pc.setPipeline(pCountGraphic)
-        pc.setBindGroup(0, bind(device, pCountGraphic, [gListBuf, gCountsBuf, gcUniform]))
-        pc.dispatchWorkgroups(gx, gy)
-        pc.end()
-        gEnc.copyBufferToBuffer(gCountsBuf, 0, gCountsRead, 0, 258 * 4)
-        device.queue.submit([gEnc.finish()])
-        await mapAsync(gCountsRead, device.queue, GPUMapMode.READ)
-        const gCounts = new Uint32Array(gCountsRead.getMappedRange().slice(0))
-        gCountsRead.unmap()
+      let graphicPixels = 0
+      let zoneBlocks = 0
+      let zone: Uint32Array | undefined
+      if (fastest >= SLOW && track.matrices && nPairs >= 4 && maxStill1080Share >= STILL_1080_THR) {
+        const looks = looksOf(track).slice(0, 30)
+        if (looks.length > 0) {
+          for (let k = 0; k < looks.length; k++) {
+            const [n, m] = looks[k]!
+            const fwd = stepBetween((q) => matrixOf(track, q), n, m)
+            const inv = stepBetween((q) => matrixOf(track, q), m, n)
+            gmF32[0] = fwd[0]!
+            gmF32[1] = fwd[1]!
+            gmF32[2] = fwd[2]!
+            gmF32[3] = OFF
+            gmF32[4] = fwd[3]!
+            gmF32[5] = fwd[4]!
+            gmF32[6] = fwd[5]!
+            gmF32[7] = 0
+            gmF32[8] = inv[0]!
+            gmF32[9] = inv[1]!
+            gmF32[10] = inv[2]!
+            gmF32[11] = 0
+            gmF32[12] = inv[3]!
+            gmF32[13] = inv[4]!
+            gmF32[14] = inv[5]!
+            gmF32[15] = 0
+            gmU32[16] = k
+            gmU32[17] = 0
+            gmU32[18] = 0
+            gmU32[19] = 0
+            device.queue.writeBuffer(gmUniforms[k]!, 0, gmArr)
+          }
+          const [long2, long3, long4] = longOf(looks)
+          gcArr[0] = lastingOf(looks)
+          gcArr[1] = long2
+          gcArr[2] = long3
+          gcArr[3] = long4
+          device.queue.writeBuffer(gcUniform, 0, gcArr)
 
-        const pixels = gCounts[0]!
-        const lasting = gCounts[1]!
-        graphicPixels = pixels
-        if (isGraphic({ pixels, lasting })) {
-          const rawZone = gCounts.slice(2, 258)
-          zone = around(rawZone)
-          for (let w = 0; w < zone.length; w++) {
-            let v = zone[w]!
-            while (v) {
-              v &= v - 1
-              zoneBlocks++
-            }
+          const gEnc = device.createCommandEncoder()
+          gEnc.clearBuffer(gListBuf)
+          gEnc.clearBuffer(gCountsBuf)
+          const gx = Math.ceil(W / 16)
+          const gy = Math.ceil(H / 16)
+          for (let k = 0; k < looks.length; k++) {
+            const [n, m] = looks[k]!
+            const pm = gEnc.beginComputePass()
+            pm.setPipeline(pMarkGraphic)
+            pm.setBindGroup(0, bind(device, pMarkGraphic, [luma[n]!, luma[m]!, gListBuf, gmUniforms[k]!]))
+            pm.dispatchWorkgroups(gx, gy)
+            pm.end()
           }
-          const inZone540 = (bx: number, by: number) => {
-            for (let oy = 0; oy < 2; oy++) {
-              const gy1 = by * 2 + oy
-              if (gy1 >= 68) continue
-              for (let ox = 0; ox < 2; ox++) {
-                const gx1 = bx * 2 + ox
-                if (gx1 >= 120) continue
-                const at = gy1 * 120 + gx1
-                if ((zone![at >> 5]! >>> (at & 31)) & 1) return true
+          const pc = gEnc.beginComputePass()
+          pc.setPipeline(pCountGraphic)
+          pc.setBindGroup(0, bind(device, pCountGraphic, [gListBuf, gCountsBuf, gcUniform]))
+          pc.dispatchWorkgroups(gx, gy)
+          pc.end()
+          gEnc.copyBufferToBuffer(gCountsBuf, 0, gCountsRead, 0, 258 * 4)
+          device.queue.submit([gEnc.finish()])
+          const gCounts = await readCounts(gCountsRead)
+
+          const pixels = gCounts[0]!
+          const lasting = gCounts[1]!
+          graphicPixels = pixels
+          if (isGraphic({ pixels, lasting })) {
+            const rawZone = gCounts.slice(2, 258)
+            zone = around(rawZone)
+            for (let w = 0; w < zone.length; w++) {
+              let v = zone[w]!
+              while (v) {
+                v &= v - 1
+                zoneBlocks++
               }
             }
-            return false
-          }
-          const masked = new Uint16Array(WG_X * WG_Y)
-          for (let i = 0; i < gateRes.length; i++) {
-            const src = gateRes[i]!.st3Blocks
-            for (let by = 0; by < WG_Y; by++) {
-              for (let bx = 0; bx < WG_X; bx++) {
-                const bIdx = by * WG_X + bx
-                masked[bIdx] = inZone540(bx, by) ? 0 : src[bIdx]!
+            const inZone540 = (bx: number, by: number) => {
+              for (let oy = 0; oy < 2; oy++) {
+                const gy1 = by * 2 + oy
+                if (gy1 >= 68) continue
+                for (let ox = 0; ox < 2; ox++) {
+                  const gx1 = bx * 2 + ox
+                  if (gx1 >= 120) continue
+                  const at = gy1 * 120 + gx1
+                  if ((zone![at >> 5]! >>> (at & 31)) & 1) return true
+                }
               }
+              return false
             }
-            let st3Win = 0
-            for (let by = 0; by < WG_Y - 1; by++) {
-              for (let bx = 0; bx < WG_X - 1; bx++) {
-                const i00 = by * WG_X + bx
-                const s3 = masked[i00]! + masked[i00 + 1]! + masked[i00 + WG_X]! + masked[i00 + WG_X + 1]!
-                if (s3 > st3Win) st3Win = s3
+            const masked = new Uint16Array(WG_X * WG_Y)
+            for (let i = 0; i < gateRes.length; i++) {
+              const src = gateRes[i]!.st3Blocks
+              for (let by = 0; by < WG_Y; by++) {
+                for (let bx = 0; bx < WG_X; bx++) {
+                  const bIdx = by * WG_X + bx
+                  masked[bIdx] = inZone540(bx, by) ? 0 : src[bIdx]!
+                }
               }
+              let st3Win = 0
+              for (let by = 0; by < WG_Y - 1; by++) {
+                for (let bx = 0; bx < WG_X - 1; bx++) {
+                  const i00 = by * WG_X + bx
+                  const s3 = masked[i00]! + masked[i00 + 1]! + masked[i00 + WG_X]! + masked[i00 + WG_X + 1]!
+                  if (s3 > st3Win) st3Win = s3
+                }
+              }
+              gateRes[i] = { ...gateRes[i]!, st3Win }
             }
-            gateRes[i] = { ...gateRes[i]!, st3Win }
           }
         }
       }
+
+      const localCore: [number, number] = [core[0] - span.frames[0], core[1] - span.frames[0]]
+      const decided = decideFastSummary(count, pairMeta, gateRes, fastest, simPairs, maxStill1080Share, zoneBlocks, localCore)
+      decided.diag.graphicPixels = graphicPixels
+      decided.diag.zoneBlocks = zoneBlocks
+
+      return { track, fastest, decided, gateRes, zone, zoneBlocks }
     }
 
-    const localCore: [number, number] = [core[0] - span.frames[0], core[1] - span.frames[0]]
-    const decided = decideFastSummary(count, pairMeta, gateRes, fastest, simPairs, maxStill1080Share, zoneBlocks, localCore)
-    decided.diag.graphicPixels = graphicPixels
-    decided.diag.zoneBlocks = zoneBlocks
+    let result = await assess()
+    let retried = false
+    if (result.decided.refuse === NO_TRACK) {
+      const changes: number[] = []
+      for (let i = 2; i + 2 < nPairs; i++) {
+        if (heldRedraw(pairMeta, rawGates, i)) changes.push(i)
+      }
+      if (changes.length) {
+        retried = true
+        // A weak translation cannot seed the following optical flow. Keep
+        // the raw overlap cache unchanged for the next section.
+        for (const i of changes) {
+          pairMats[i] = [1, 0, 0, 0, 1, 0]
+          pairMeta[i] = { ...pairMeta[i]!, redraw: true, lowCorners: true, dx1080: 0, dy1080: 0,
+            step1080: 0, cornerStep1080: 0, dragRatio: 0, dragJudged: 0, secRigid: false, opposed: false }
+        }
+
+        // The next gate uses the changed pair's noise estimate and masks.
+        // One more reads that gate's masks and the three-step displacement.
+        let through = -1
+        for (const start of changes) {
+          const seed = through + 1 !== start
+          const last = Math.min(nPairs - 1, start + 2)
+          for (let i = seed ? start - 1 : start; i <= last; i++) {
+            if (!wanted()) return late(nPairs)
+            const even = (i & 1) === 0
+            const left = even ? viewsA : viewsB, right = even ? viewsB : viewsA
+            const enc = device.createCommandEncoder()
+            if (i < start) encodeLuma(enc, luma[i]!, left)
+            encodeLuma(enc, luma[i + 1]!, right)
+            encodeGate(enc, left[0]!, right[0]!, inv2x3(pairMats[i]!), movingAt(pairMats, i, pairMeta[i]!.cornerStep1080),
+              rawGates[i - 1]!.tauNext, even ? statA : statB, even ? statB : statA,
+              even ? unsupA : unsupB, even ? unsupB : unsupA, i >= start)
+            device.queue.submit([enc.finish()])
+            if (i < start) continue
+            await mapAsync(pairRead, device.queue, GPUMapMode.READ)
+            try { rawGates[i] = gateStats(pairRead.getMappedRange()) } finally { pairRead.unmap() }
+          }
+          through = last
+        }
+        tauNorm = rawGates[nPairs - 1]!.tauNext
+        if (!wanted()) return late(nPairs)
+        result = await assess()
+      }
+    }
+    const { track, fastest, decided, gateRes, zone, zoneBlocks } = result
 
     if ((!decided.refuse || decided.opposed) && fastest >= SLOW && track.matrices && nPairs >= 4) {
       const cands: number[] = []
@@ -1465,9 +1550,7 @@ export const fastOn = async (g: Gpu) => {
         }
         pEnc.copyBufferToBuffer(perCountsBuf, 0, perCountsRead, 0, 64)
         device.queue.submit([pEnc.finish()])
-        await mapAsync(perCountsRead, device.queue, GPUMapMode.READ)
-        const pCounts = new Uint32Array(perCountsRead.getMappedRange().slice(0))
-        perCountsRead.unmap()
+        const pCounts = await readCounts(perCountsRead)
         const perShares = new Float32Array(picked.length)
         const statShares = new Float32Array(picked.length)
         let validSlots = 0
@@ -1514,7 +1597,9 @@ export const fastOn = async (g: Gpu) => {
           0,
         ]])
         if (decided.heldPairSet.has(pi)) {
-          held.push({ k, t, why: 'fast gate flagged pair' })
+          held.push(pairMeta[pi]!.redraw
+            ? { k, t, why: 'unverified camera step on a redraw', required: true }
+            : { k, t, why: 'fast gate flagged pair' })
         }
       }
     }
@@ -1547,7 +1632,7 @@ export const fastOn = async (g: Gpu) => {
     }
 
     if (decided.refuse) {
-      if (decided.isLayersRefusal && fastest >= SLOW + 0.1) {
+      if (!retried && decided.isLayersRefusal && fastest >= SLOW + 0.1) {
         return {
           verdict: 'repeat',
           why: decided.refuse,

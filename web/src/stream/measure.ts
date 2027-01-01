@@ -327,7 +327,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const doneFast = performance.now()
       free(source.base)
       shutdown.signal.throwIfAborted()
-      took('fast', doneFast - beganFast, count, r.pairs === count - 1)
+      // The last flow can finish before the redraw retry is interrupted.
+      took('fast', doneFast - beganFast, count, r.pairs === count - 1 && r.why !== 'already playing')
       if (tapOn()) {
         if (r.diag) tapStage('fast-diag', r.diag)
         if (r.track) {

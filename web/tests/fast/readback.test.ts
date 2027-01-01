@@ -31,7 +31,7 @@ it.for([
 // A command trace can check both dependencies without requiring an adapter.
 // Distinct gate readings exercise offsets at the first join and final flush.
 type Overlap = 'same' | 'changed' | 'shifted' | 'tail' | 'diverged'
-const run = async (count: number, stop = Infinity, fail = Infinity, retry: boolean | 'contrast' = false, overlap?: Overlap) => {
+const run = async (count: number, stop = Infinity, fail = Infinity, retry: boolean | 'contrast' | 'redraw' = false, overlap?: Overlap) => {
   vi.stubGlobal('GPUBufferUsage', { UNIFORM: 1, COPY_DST: 2, COPY_SRC: 4, STORAGE: 8, MAP_READ: 16 })
   vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 1, STORAGE_BINDING: 2 })
   vi.stubGlobal('GPUMapMode', { READ: 1 })
@@ -43,6 +43,7 @@ const run = async (count: number, stop = Infinity, fail = Infinity, retry: boole
   let flows = 0
   let second = false
   let gates = 0
+  let pair = -1
   const device = {
     createTexture: () => ({ createView() { return {} }, destroy() {} }),
     createSampler: () => ({}),
@@ -87,9 +88,13 @@ const run = async (count: number, stop = Infinity, fail = Infinity, retry: boole
           if (size === 1020 * 16 && labels.includes('fast pyrlkFB')) {
             // There are two equal buffers. Shift all verified points right.
             const flow = labels.includes('corners copied')
-            if (flow && retry && (retry === 'contrast' ? [1, 3, 6] : [2, 3]).includes(++flows)) return
-            for (let n = 0; n < 1020; n++) {
-              const dx = second && overlap === 'diverged' ? 8 : retry === true ? 7 : 2
+            if (flow && retry && retry !== 'redraw' && (retry === 'contrast' ? [1, 3, 6] : [2, 3]).includes(++flows)) return
+            if (!flow && !labels.includes('fast contrastNorm')) pair++
+            const scattered = retry === 'redraw' && pair === 3
+            for (let n = 0; n < (scattered ? 22 : 1020); n++) {
+              // One disputed jump in a run of holds, then a real pan of one pixel per frame.
+              const dx = retry === 'redraw' ? scattered ? 7 * (n + 1) : pair >= 7 ? 0.5 : 0
+                : second && overlap === 'diverged' ? 8 : retry === true ? 7 : 2
               word[n * 4] = flow ? dx : 35 + n % 28 * 30
               word[n * 4 + 1] = flow ? 0 : 35 + Math.floor(n / 28) * 12
               word[n * 4 + 3] = 1
@@ -104,6 +109,12 @@ const run = async (count: number, stop = Infinity, fail = Infinity, retry: boole
             gates++
             block[3] = overlap ? 9 : gates
             block[4] = 100
+            if (retry === 'redraw') {
+              block[1] = gates === 4 ? 6 : 0
+              block[3] = [1, 4, 7].includes(gates) ? 14 : 0
+            }
+          } else if (retry === 'redraw' && size === 32 && labels.includes('fast still1080')) {
+            new Uint32Array(dest.bytes, at, 8)[0] = 2000
           }
         },
         finish: () => labels,
@@ -187,4 +198,31 @@ it('stops after the last requested flow without submitting its unused gate', asy
 
 it('unmaps the shared result even after an unexpected read failure', async () => {
   await expect(run(4, Infinity, 2)).rejects.toThrow('Read failed')
+})
+
+it('keeps a weak redraw on its original drawing while recovering the surrounding pan', async () => {
+  const { r, gates, submissions } = await run(13, Infinity, Infinity, 'redraw')
+  expect(r.verdict).toBe('moved')
+  expect(r.pairs).toBe(12)
+  expect(r.track?.matrices?.at(-7)).toBe(5)
+  expect(r.shot?.moved?.held?.map(h => h.k)).toEqual([8, 9])
+  expect(r.shot?.moved?.held?.every(h => h.required)).toBe(true)
+  expect(gates).toBe(16)
+  expect(submissions.filter(s => s.includes('fast pyrlkFB'))).toHaveLength(13)
+})
+
+it('stops a redraw check after rebuilding its preceding mask and releases a failed read', async () => {
+  const { r, gates } = await run(13, 13, Infinity, 'redraw')
+  expect(r.pairs).toBe(12)
+  expect(r.why).toBe('already playing')
+  expect(r.shot).toBeUndefined()
+  expect(gates).toBe(13)
+  await expect(run(13, Infinity, 16, 'redraw')).rejects.toThrow('Read failed')
+})
+
+it.for([258 * 4, 64])('unmaps a failed %i-byte quality read on the redraw retry', async size => {
+  const { mapped } = await run(13, Infinity, Infinity, 'redraw')
+  expect(mapped.slice(-2)).toEqual([258 * 4, 64])
+  const last = mapped.lastIndexOf(size)
+  await expect(run(13, Infinity, last + 1, 'redraw')).rejects.toThrow('Read failed')
 })

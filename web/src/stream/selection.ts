@@ -1,5 +1,5 @@
 import type { Policy } from '../gate/policy.ts'
-import type { Fault, Shot, Tried } from '../record/index.ts'
+import type { Fault, Held, Shot, Tried } from '../record/index.ts'
 import type { CadenceMode, Picture } from './messages.ts'
 
 import { limitText, pyPercent } from '../gate/moved.ts'
@@ -51,7 +51,12 @@ const judged = ({ frames: [a, b], first, outputs, step }: Shot, offset: number, 
   const count = b - a + 1
   const inputs = inputsOf(readings, instantsOf(a + offset, first, outputs, step), count)
   const { verdict, why, held } = decideShot({ count, tau: readings.tau ?? 0, tracks, lead, inputs, retained }, policy)
-  return { verdict, why, held: held.map(({ k, t, why }) => ({ k, t, why })) }
+  return { verdict, why, held: held.map<Held>(({ k, t, why }) => ({ k, t, why })) }
+}
+
+const requiredHolds = (held?: readonly Held[]) => {
+  const required = held?.filter(h => h.required)
+  return required?.length ? new Map(required.map(h => [h.k, h.why])) : undefined
 }
 
 /** Rejudge the movie's even poses with the reversals measured at those same instants. */
@@ -63,7 +68,9 @@ const halved = (entry: Checked, offset: number): Checked | undefined => {
   const even = (k: number) => (entry.first + k) % 2 === 0
   const attempt = { ...m, readings: { ...m.readings, changes: changes60, outputs: outputs.filter((_, k) => even(k)),
     faults: faults?.filter(([k]) => even(k)).map(([k, why]) => [(entry.first + k) / 2 - half.first, why] as const) } }
-  const { verdict, why, held } = judged(half, offset, attempt, AUTO)
+  const required = requiredHolds(half.moved?.held)
+  const { verdict, why, held } = judged(half, offset, attempt, AUTO, required)
+  if (required) for (const h of held) if (required.has(h.k)) h.required = true
   return { ...half, verdict, why, moved: { ...attempt, held }, tried: attempt }
 }
 
@@ -84,7 +91,7 @@ const decisionOf = (entry: Checked, offset: number, mode: CadenceMode): { reason
   if ((mode === 'auto' || mode === 'strict') && entry.verdict !== 'moved') return { reason: entry.why ?? 'shot refused' }
   if (mode === 'strict' && held?.length) return { reason: held[0]!.why }
   if (mode !== 'auto') {
-    const decision = judged(entry, offset, { readings, tracks, lead }, checks(mode))
+    const decision = judged(entry, offset, { readings, tracks, lead }, checks(mode), requiredHolds(held))
     if (decision.verdict !== 'moved') return { reason: decision.why }
     held = decision.held
   }

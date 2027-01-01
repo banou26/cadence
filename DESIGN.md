@@ -1247,6 +1247,23 @@ mask. Rebuild the last pair's outgoing masks from its original threshold
 and leave the final pair of the new section to the ordinary check.
 Never share a shot decision, hold or rendering plan between sections.
 
+If the fast check found no moving track, one redraw can have sent a
+weak translation across an otherwise stationary drawing. Retry once
+only with two well supported rests on each side of that step, and a
+second redraw three pairs away on either side. A suspect translation
+has fewer than eight supporting corners and less than 15% support.
+Exclude cuts, similarities, secondary motion and opposing motion.
+Keep the original drawing at every in-between pose of the suspect
+pair, even after changes of mode or output rate.
+
+Set each affected step to identity for this section alone. Restore the
+previous pair's masks and check the changed pair and the next two.
+This covers the noise estimate, the lifetime of both masks and the
+three-step motion test. Rebuild the track and its graphics mask,
+then check the whole section again. A refusal on this pass keeps the
+original. An interrupted retry counts as an incomplete measurement
+even when the search already checked every pair.
+
 The library in `web/src/stream/` starts from a MediaSource initialization segment, the remuxer's time offset
 and the fragments it appends. A new run replaces the worker and starts fresh analysis.
 If the same initialization and timestamp offset still apply, the host can announce a final

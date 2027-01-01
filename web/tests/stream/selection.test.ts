@@ -24,6 +24,39 @@ const attempt = (flags: number[], offset = 0, refused = false, step = stepAt(60)
     : { ...span, step, frames, verdict: 'moved', moved: { ...data, held: flags.map((k) => ({ k, t: times[k]!, why: 'edge' })) } }
 }
 
+it('keeps a required redraw in permissive modes while releasing an ordinary hold', () => {
+  const shot = attempt([1, 2])
+  shot.moved!.held![0]!.required = true
+  for (const mode of ['keep', { ...keepChecks, fallback: false }] as const) {
+    const plan = selectShot(shot, 0, mode)
+    expect(plan?.moved?.held?.map(h => h.k)).toEqual([1])
+  }
+})
+
+it('preserves a required redraw at the even poses of a 120 to 60 fallback', () => {
+  const entry = attempt([], 0, false, stepAt(120))
+  const times = instantsOf(entry.frames[0], entry.first, entry.outputs, entry.step)
+  const k = 9 - ((entry.first + 9) % 2)
+  entry.moved!.held = [{ k, t: times[k]!, why: 'redraw', required: true }]
+  expect(selectShot(entry, 0, 'strict')).toBeUndefined()
+  expect(displayChoice(entry, entry, 0, 'strict', stepAt(60)).shot).toBeUndefined()
+  entry.moved!.held[0]!.k = k + 1
+  entry.moved!.held[0]!.t = times[k + 1]!
+  expect(selectShot(entry, 0, 'strict')?.step).toEqual(stepAt(60))
+})
+
+it.for([1, -3])('thins required holds by movie position from %i', first => {
+  const entry = attempt([], 0, false, stepAt(120))
+  entry.first = first
+  entry.outputs = 4
+  entry.moved!.held = [{ k: 3, t: timeOf(first + 3, entry.step), why: 'redraw', required: true }]
+  const half = thinned(entry, stepAt(60))
+  expect(half.moved!.held).toEqual([{ ...entry.moved!.held[0], k: 1 }])
+  const fourth = thinned(half, stepAt(30))
+  expect(fourth).toEqual(thinned(entry, stepAt(30)))
+  expect(fourth.moved!.held).toEqual([{ ...entry.moved!.held[0], k: 0 }])
+})
+
 it('keeps checked pictures between holds and marks only the flagged slots for source copies', () => {
   const offset = 175
   const flags = [1, 2, 3, 5, 20, 36, 37, 40]

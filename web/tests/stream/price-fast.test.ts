@@ -15,7 +15,7 @@ vi.mock('../../src/source/index.ts', () => ({ frameSource: mock.source }))
 
 const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028', codedWidth: 1920, codedHeight: 1080 }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
 type Opening = { at: number, done: number, seek?: boolean, second?: boolean, speedUp?: boolean }
-const trial = async (lead: number, rate: number, first: 'normal' | 'partial' | 'interrupted', opening?: Opening) => {
+const trial = async (lead: number, rate: number, first: 'normal' | 'partial' | 'interrupted' | 'replay', opening?: Opening) => {
   let wall = 0, pos = 0, start = 0
   const timer = vi.spyOn(performance, 'now').mockImplementation(() => wall)
   const stream = windowOf(track, opening?.seek ? 1 : 0)
@@ -59,7 +59,8 @@ const trial = async (lead: number, rate: number, first: 'normal' | 'partial' | '
           if (opening.speedUp) clock.rate = 2
         }
         if (initial && first === 'interrupted') clock.epoch++
-        return { why: partial ? 'already playing' : 'still camera', pairs: partial ? 15 : frames.length - 1, stats: { msTotal } }
+        const late = partial || (initial && first === 'replay')
+        return { why: late ? 'already playing' : 'still camera', pairs: partial ? 15 : frames.length - 1, stats: { msTotal } }
       },
     }
   })
@@ -85,6 +86,7 @@ it.for([
   [479, 2, 'normal', 'not enough time'],
   [100, 1, 'interrupted', 'still camera'],
   [100, 1, 'partial', 'still camera'],
+  [100, 1, 'replay', 'still camera'],
 ] as const)('prices the next window with %i ms left at %ix after a %s first attempt', async ([lead, rate, first, expected]) => {
   expect(await trial(lead, rate, first)).toBe(expected)
 })

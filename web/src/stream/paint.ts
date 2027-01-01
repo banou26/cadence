@@ -76,10 +76,14 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
     let m = displayShot(shot)
     let held = new Set(shot.moved.held?.map((h) => h.k))
     let sourceHolds = shot.sourceHolds
-    let sampling: ((n: number, bytes: Uint8Array) => void) | undefined
+    let sampling: ((n: number, bytes: Uint8Array) => (() => void) | undefined) | undefined
+    const offers: (() => void)[] = []
     const read = await frameSource(g, data.feed, {
       native: true, luma: false, simd, signal: shutdown.signal,
-      into: (n, bytes) => sampling?.(n + base, bytes),
+      into: (n, bytes) => {
+        const offer = sampling?.(n + base, bytes)
+        if (offer) offers.push(offer)
+      },
       display: {
         ...size,
         put: (n, kind, write) => {
@@ -142,9 +146,13 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       if (!next) return
       const mode = drawing && next.first === next.last ? 'draw' : 'card'
       const start = origin + shift - base
-      const result = await read.range(start + next.first, start + next.last, mode)
-      if (result.verdict !== 'frames') throw new UnverifiedPictures('The player could not verify the pictures needed for this shot.')
-      through = shift + next.last
+      try {
+        const result = await read.range(start + next.first, start + next.last, mode)
+        if (result.verdict !== 'frames') throw new UnverifiedPictures('The player could not verify the pictures needed for this shot.')
+        through = shift + next.last
+        // Let the page measure colour while the renderer prepares its first picture.
+        if (read === src) for (const offer of offers) offer()
+      } finally { offers.length = 0 }
     }
     // Five outputs in a row have five canvases, and an output of 120 a second has the same one as output of 60.
     const slotOf = (k: number) => (fast ? k * (shot.step ?? STEP)[0] : k - (firstSlot ??= k)) % surfaces.length
@@ -225,11 +233,11 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       pending.push({ k, colour, copy: next.sourceOnly, blurred: !!smear, ready: issue(k, n, next.sourceOnly, colour, smear) })
       return true
     }
-    const prime = async (k: number, sample?: (n: number, bytes: Uint8Array) => void) => {
+    const prime = async (k: number, sample?: typeof sampling) => {
       if (read !== src || !drawing(true) || k < shot.first || k >= shot.first + shot.outputs) return
       const n = nearest(at(k), m.count)
       sampling = sample
-      try { await supply(n, false) } finally { sampling = undefined }
+      await supply(n, false)
       if (!cold || read !== src || !drawing(true)) return
       // A whole instant can skip the motion kernels. At the lower rates
       // the next output may already belong to the next drawing.

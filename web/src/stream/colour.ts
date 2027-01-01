@@ -97,6 +97,7 @@ export const matchVideo = (video: HTMLVideoElement, send: (value: DisplayColour)
   let candidate: DisplayColour | undefined
   let tries = 0, grey = 0, done = false
   let pending: { sample: Swatch, result: DisplayColour | undefined } | undefined
+  let received: number | undefined
   const queue: Swatch[] = []
   const finish = (value: DisplayColour) => {
     done = true
@@ -105,6 +106,7 @@ export const matchVideo = (video: HTMLVideoElement, send: (value: DisplayColour)
     send(value)
   }
   const add = (item: Swatch) => {
+    received = item.time
     if (done || (item.neutral && grey >= 2)) return
     // Keep the full compressed window even across a seek into video checked while paused.
     if (queue.length === 256) queue.shift()
@@ -146,5 +148,5 @@ export const matchVideo = (video: HTMLVideoElement, send: (value: DisplayColour)
       finish(fallback)
     }
   }
-  return { add, present, surface, waiting: () => pending !== undefined || queue.length > 0 }
+  return { add, present, surface, received: () => received, waiting: () => pending !== undefined || queue.length > 0 }
 }

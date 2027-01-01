@@ -1266,16 +1266,17 @@ describe('the frames for a checked output', () => {
   })
 })
 
-it('offers only the first verified display read to the colour sampler', async () => {
+it('offers the first and subsequent display reads to the colour sampler after verification', async () => {
   const { pan, painter } = await open()
   const samples: number[] = []
   try {
     await pan.prime(0, (n, bytes) => {
       expect(bytes.length).toBe(I420_BYTES)
-      samples.push(n)
+      return () => { samples.push(n) }
     })
-    await pan.draw(5)
     expect(samples).toEqual(Array.from({ length: FAR + 1 }, (_, i) => i))
+    await pan.draw(5)
+    expect(samples).toEqual(Array.from({ length: FAR + 3 }, (_, i) => i))
   } finally {
     painter.destroy()
   }

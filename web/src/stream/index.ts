@@ -335,6 +335,7 @@ export const attachCadence = ({
     send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate, mode, bufferMs, motionBlur, pieces: longShots,
       paused: video.paused && !video.seeking && !stalled && video.readyState >= 2,
       joined, recovering: canvas.hidden && joined !== undefined, compares, revision,
+      ...(match && !colour && { sampledThrough: match.received() }),
       colour, sampleColour: canObserve, measuringColour: canObserve && match?.waiting(),
       background: background(), ended: video.ended })
   }

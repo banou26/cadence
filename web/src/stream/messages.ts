@@ -94,6 +94,8 @@ export type Clock = {
   recovering?: boolean,
   /** The page tells the drawings of the video by their pixels, so it can enter a shot only at a picture without motion blur. */
   compares?: boolean,
+  /** Latest colour sample the page has considered, including a grey it no longer needs. */
+  sampledThrough?: number,
   colour?: DisplayColour, measuringColour?: boolean, sampleColour?: boolean, revision: number, background?: boolean, ended?: boolean,
 }
 export type Input =

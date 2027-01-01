@@ -1209,12 +1209,14 @@ this early preparation. Do not send a picture before playback.
 The existing large-picture lookahead remains independent.
 
 When the fast scan imported video textures, it can reach an approved pan
-without sampling the original colour planes. Use the display reader's
-initial lookahead as a second source for the same colour comparisons.
-Read the codes before each slot is reused. Offer them in the current epoch
-only after the range verifies, using the scan's existing sample schedule.
-Until the page acknowledges them, count unexpired offers towards the
-ordinary bounded colour wait. No additional decode or video copy is needed.
+without sampling the original colour planes. After display opens, start at
+the current drawing and sample the display reader's existing lookahead.
+Take the codes before each slot is reused. Offer them in the current epoch
+as soon as the range verifies, before the first hidden draw. Continue the
+scan's sparse schedule during later reads for the benefit of later pans.
+The page acknowledges the latest sample it has considered, even a grey it
+ignored. Count unexpired offers towards the bounded colour wait only while
+in flight or queued. No additional decode or video copy is needed.
 
 After the first batch of at least four verified inputs, the experimental
 worker can start compiling the motion programs alongside the remaining

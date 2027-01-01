@@ -2722,3 +2722,24 @@ describe('Cadence attached to a host player', () => {
     expect(r.inputs()).toHaveLength(sent)
   })
 })
+
+it('acknowledges declined grey colour samples and resets their time for a new run', () => {
+  const r = rig()
+  vi.stubGlobal('OffscreenCanvas', function () {
+    return { getContext: () => ({ drawImage() {}, getImageData: () => ({ data: new Uint8ClampedArray(48) }) }) }
+  })
+  r.start()
+  for (const time of [1, 2, 3]) {
+    r.workers[0]!.onmessage({ data: {
+      type: 'swatch', time, depth: 8, width: 12, height: 1, neutral: true,
+      codes: Uint16Array.from(Array.from({ length: 12 }, (_, i) => [i, 60 + i * 10, 128, 128]).flat()),
+    } })
+    if (time < 3) expect(r.present(time, time * 1000)).toBe(true)
+  }
+  r.video.dispatchEvent(new Event('canplay'))
+  expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', sampledThrough: 3, measuringColour: false })
+  r.c.onOutput({ type: 'run', from: 0, pts: -10 })
+  const latest = r.inputs().at(-1)
+  expect(latest?.type === 'clock' && latest.sampledThrough).toBeUndefined()
+  r.c.destroy()
+})

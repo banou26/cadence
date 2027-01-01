@@ -533,6 +533,18 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   // An expired picture must still let that section inherit the reader.
   const drawing = (warming = false) => presenting(warming) && !!current &&
     clock.time < (warming ? current.plan.end : current.plan.selected?.continues ?? current.plan.end)
+  // Extract the codes while the slot is valid. Only a verified range may publish
+  // them, and a concurrent scan may already have offered the same sample.
+  const displaySample = (s: Window, epoch: number) => (n: number, bytes: Uint8Array) => {
+    const time = timeAt(s, n)
+    if (time === undefined || !wantsColour(time)) return
+    const sample = swatchOf(time, bytes, s.track.depth ?? 8, sourceSize(s.track.config))
+    return () => {
+      if (current?.epoch !== epoch || !drawing(true) || !wantsColour(time)) return
+      offerColour(s, time, sample)
+      if (sample) current.colourOfferedUntil = time
+    }
+  }
   const publish = (s: Window, settled = false) => {
     changed = false
     const active = plans.flatMap((p) => {
@@ -636,29 +648,19 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         plan.claim = undefined
         const source = await painter.begin(s, shot, plan.pixels?.pictures, !!plan.piece)
         if (!source) return
-        if (closed) { source.close(); return }
+        if (closed || clock.epoch !== epoch) { source.close(); return }
         // A seek, resume or settings change exposes the original drawing even if this shot
         // was checked long ago. Prepare the textures before choosing the handoff picture.
         const partial = plan.partial?.epoch === epoch ? plan.partial : undefined
         plan.partial = undefined
-        current = { plan, epoch, source, join: time > plan.start && (!plan.piece || clock.joined !== join), ...partial,
-          k: firstDue(s, shot, Math.max(time, partial?.from ?? time)) }
-        const colour = fastScan && clock.sampleColour && !clock.colour && !current.colour && !clock.measuringColour && sampleAt < plan.end
-        if (drawing(true) && colour) {
-          // Texture scans can have no native planes to sample. Use the display
-          // reader's existing lookahead, publishing only after it verifies.
-          const pending: [number, Swatch | undefined][] = []
-          const ready = await verified(current, source.prime(current.k, (n, bytes) => {
-            const t = timeAt(s, n)
-            if (t !== undefined && wantsColour(t)) pending.push([t, swatchOf(t, bytes, s.track.depth ?? 8, sourceSize(s.track.config))])
-          }))
-          if (!ready || !drawing(true)) return
-          for (const [t, sample] of pending) {
-            if (!wantsColour(t)) continue
-            offerColour(s, t, sample)
-            if (sample) current.colourOfferedUntil = t
-          }
-        } else if (drawing(true) && (plan.start > clock.time || current.join || prepare) && !await verified(current, source.prime(current.k))) return
+        const sample = fastScan && clock.sampleColour && !clock.colour && !partial?.colour && !clock.measuringColour && sampleAt < plan.end
+        const live = sample ? Math.max(time, clock.time) : time
+        current = { plan, epoch, source, join: live > plan.start && (!plan.piece || clock.joined !== join), ...partial,
+          k: firstDue(s, shot, Math.max(live, partial?.from ?? live)) }
+        if (drawing(true) && (sample || plan.start > clock.time || current.join || prepare)) {
+          const priming = sample ? source.prime(current.k, displaySample(s, epoch)) : source.prime(current.k)
+          if (!await verified(current, priming)) return
+        }
         if (clock.epoch === epoch && current.join && !partial) {
           current.k = preparedWhole(s, plan, shot, clock, time)
         }
@@ -666,7 +668,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (!clock.playing || clock.epoch !== epoch) return
       // A short clip can start inside a checked pan. Give two samples a chance to agree
       // before committing to its colour. At slow speeds, cap the wait in playback time too.
-      if (!current.colour && !clock.colour && (clock.measuringColour || (clock.sampleColour && (current.colourOfferedUntil ?? 0) > clock.time))) {
+      const sent = current.colourOfferedUntil
+      const inFlight = clock.sampleColour && sent !== undefined && sent > clock.time && (clock.sampledThrough === undefined || clock.sampledThrough < sent)
+      if (!current.colour && !clock.colour && (clock.measuringColour || inFlight)) {
         current.colourBy ??= time + 0.8 * Math.min(1, rate)
         if (clock.time < current.colourBy) return
       }

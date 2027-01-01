@@ -1,10 +1,11 @@
 import type { Power } from '../src/device.ts'
 
-import { open, storage } from '../src/device.ts'
+import { bind, dispatch, open, pipeline, read, storage } from '../src/device.ts'
 import { fastOn } from '../src/fast/index.ts'
 import { f16bits, H, W } from '../src/host.ts'
 import { STEP } from '../src/record/timeline.ts'
 import { matrixOf } from '../src/record/track.ts'
+import fastWgsl from '../src/wgsl/fast.wgsl?raw'
 import { lcg } from './frames.ts'
 
 /** A known pan and a featureless shot through the same pyramids, corner buffers and tracker. */
@@ -42,4 +43,49 @@ export const fastPan = async (power: Power) => {
     for (const frame of inputs) frame.destroy()
     g.device.destroy()
   }
+}
+
+/** Compare the masks and five counts with direct sums over empty, full, single-pixel and mixed blocks. */
+export const gateWords = async (power: Power) => {
+  const { device, uncaptured } = await open(power)
+  const blocks = 262
+  const patterns = new Uint32Array(blocks * 256)
+  patterns.fill(63, 256, 512)
+  for (let i = 0; i < 256; i++) patterns[512 + i * 257] = 63
+  const random = lcg(173)
+  for (let i = 258 * 256; i < patterns.length; i++) patterns[i] = Math.floor(random() * 64)
+  try {
+    const code = fastWgsl + `
+@group(0) @binding(0) var<storage, read> patterns: array<u32>;
+
+@compute @workgroup_size(16, 16)
+fn testCounts(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) lane: u32) {
+  let bits = patterns[256u * id.x + lane];
+  storeGate(id.x, lane, bits & 1u, (bits >> 1u) & 1u, (bits >> 2u) & 1u,
+    (bits >> 3u) & 1u, (bits >> 4u) & 1u, (bits >> 5u) & 1u);
+}
+`
+    const pipe = await pipeline(device, 'check gate counts', code, {}, 'testCounts')
+    const group: GPUBuffer[] = [storage(device, patterns)]
+    const results = [6, 7, 9].map(index => {
+      const buffer = storage(device, blocks * 32)
+      group[index] = buffer
+      return buffer
+    })
+    dispatch(device, pipe, bind(device, pipe, group), [blocks])
+    let differences = 0
+    for (const [kind, buffer] of results.entries()) {
+      const actual = new Uint32Array(await read(device, buffer))
+      const expected = new Uint32Array(actual.length)
+      for (let i = 0; i < patterns.length; i++) {
+        const flags = patterns[i]!
+        if (kind === 1) {
+          const base = (i >> 8) * 8
+          for (let k = 0; k < 5; k++) expected[base + k]! += (flags >> k) & 1
+        } else if (flags & (kind === 0 ? 32 : 2)) expected[i >> 5]! |= 1 << (i & 31)
+      }
+      for (let i = 0; i < actual.length; i++) if (actual[i] !== expected[i]) differences++
+    }
+    return { words: blocks * 24, differences, errors: [...uncaptured] }
+  } finally { device.destroy() }
 }

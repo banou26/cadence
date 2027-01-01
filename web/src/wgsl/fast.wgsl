@@ -437,10 +437,12 @@ fn tileMean540(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) 
 
 var<workgroup> wTile: array<f32, 324>; // 18x18 warped prev + deltaL
 var<workgroup> sTile: array<f32, 324>; // 18x18 still prev + deltaS
-var<workgroup> red0: array<vec4u, 256>; // st3, unsup, changed, valid
-var<workgroup> redBoth: array<u32, 256>; // bothUnsup
-var<workgroup> wgStatOk: array<u32, 256>;
-var<workgroup> wgUnsupOk: array<u32, 256>;
+
+// Each 32-pixel word needs six bits per count. The upper two bits
+// carry a separate flag that is used only for the stationary mask.
+var<workgroup> gateFlags: array<u32, 256>;
+var<workgroup> gateParts: array<vec3u, 32>;
+var<workgroup> wordCounts: array<u32, 8>;
 
 fn smoothedOffset(tx: i32, ty: i32) -> vec2f {
   var sw = 0.0;
@@ -604,39 +606,56 @@ fn gate540(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
     }
   }
 
-  wgStatOk[li] = esOkFlag;
-  wgUnsupOk[li] = isUnsup;
-  red0[li] = vec4u(isSt3, isUnsup, isChanged, isValid);
-  redBoth[li] = isBothUnsup;
-  workgroupBarrier();
+  storeGate(wgIdx, li, isSt3, isUnsup, isBothUnsup, isChanged, isValid, esOkFlag);
+}
 
-  // Pack 256 persistence bits into 8 u32 words (zero atomics).
-  if (li < 8u) {
+fn storeGate(tileIndex: u32, li: u32, still: u32, unsupported: u32, both: u32, changed: u32, valid: u32, stationary: u32) {
+  gateFlags[li] = still | (unsupported << 6u) | (both << 12u) |
+    (changed << 18u) | (valid << 24u) | (stationary << 30u);
+  workgroupBarrier();
+  // Four lanes share a word. Each lane sets a disjoint set of eight bits.
+  if (li < 32u) {
+    let word = li / 4u;
+    var total = 0u;
     var maskS = 0u;
     var maskU = 0u;
-    let baseI = li * 32u;
-    for (var b = 0u; b < 32u; b++) {
-      maskS |= (wgStatOk[baseI + b] << b);
-      maskU |= (wgUnsupOk[baseI + b] << b);
+    for (var i = li % 4u; i < 32u; i += 4u) {
+      let v = gateFlags[word * 32u + i];
+      total += v & 0x3fffffffu;
+      maskS |= (v >> 30u) << i;
+      maskU |= ((v >> 6u) & 1u) << i;
     }
-    currStatBits[wgIdx * 8u + li] = maskS;
-    currUnsupBits[wgIdx * 8u + li] = maskU;
+    gateParts[li] = vec3u(total, maskS, maskU);
   }
-
-  for (var stride = 128u; stride > 0u; stride >>= 1u) {
-    if (li < stride) {
-      red0[li] += red0[li + stride];
-      redBoth[li] += redBoth[li + stride];
+  workgroupBarrier();
+  if (li < 8u) {
+    var count = 0u;
+    var region = vec2u(0u);
+    for (var i = 0u; i < 4u; i++) {
+      let part = gateParts[li * 4u + i];
+      count += part.x;
+      region |= part.yz;
     }
-    workgroupBarrier();
+    wordCounts[li] = count;
+    currStatBits[tileIndex * 8u + li] = region.x;
+    currUnsupBits[tileIndex * 8u + li] = region.y;
   }
+  workgroupBarrier();
+  // Unpack before adding the eight words. A full block needs nine bits.
   if (li == 0u) {
-    let o = wgIdx * 8u;
-    outBlocks[o] = red0[0].x;
-    outBlocks[o + 1u] = red0[0].y;
-    outBlocks[o + 2u] = redBoth[0];
-    outBlocks[o + 3u] = red0[0].z;
-    outBlocks[o + 4u] = red0[0].w;
+    var first = vec3u(0u);
+    var last = vec2u(0u);
+    for (var i = 0u; i < 8u; i++) {
+      let w = wordCounts[i];
+      first += (vec3u(w) >> vec3u(0u, 6u, 12u)) & vec3u(63u);
+      last += (vec2u(w) >> vec2u(18u, 24u)) & vec2u(63u);
+    }
+    let o = tileIndex * 8u;
+    outBlocks[o] = first.x;
+    outBlocks[o + 1u] = first.y;
+    outBlocks[o + 2u] = first.z;
+    outBlocks[o + 3u] = last.x;
+    outBlocks[o + 4u] = last.y;
     outBlocks[o + 5u] = 0u;
     outBlocks[o + 6u] = 0u;
     outBlocks[o + 7u] = 0u;

@@ -1148,6 +1148,13 @@ in one mapping. Consume each check once, even when the new flow needs a
 second search. Combine the last check with the still-detail samples.
 No mapped view may survive the read.
 
+The 540p check keeps two one-bit masks and five counts per 16 by 16
+block. Pack each count in six bits while reducing a word of 32 pixels.
+Four lanes make disjoint parts of each mask word. Combine the parts,
+then unpack the five counts before adding the eight words in a block.
+An individual block count can reach 256. The two masks keep the original
+row order with the first pixel in the low bit.
+
 The experimental external-texture reader can fall back to the ordinary
 reader during startup. Preserve the verified prefix, queued group and
 any open shot. Once it supplies a cut input, release any unused probe

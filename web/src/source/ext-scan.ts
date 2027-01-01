@@ -81,9 +81,9 @@ export const canZeroCopy = async (
 ): Promise<VideoDecoderConfig | undefined> => {
   if (typeof VideoDecoder === 'undefined') return
   const codec = config.codec ?? ''
-  // On these adapters the verified AVC reader can continue from its probe.
+  // On NVIDIA, continuing the verified AVC probe is faster than importing frames.
   // Reopening for external textures also changes the luma used to judge holds.
-  if (nativePlanes && (vendor === 'amd' || vendor === 'nvidia') && codec.startsWith('avc1.')) return
+  if (nativePlanes && vendor === 'nvidia' && codec.startsWith('avc1.')) return
   // Opaque HEVC textures can agree with a second read yet carry an older drawing.
   // So far only the Apple path has passed both source matching and repeated full scans.
   if (!codec.startsWith('avc1.') && !(vendor === 'apple' && (codec.startsWith('hvc1.') || codec.startsWith('hev1.')))) return

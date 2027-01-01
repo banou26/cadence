@@ -1134,6 +1134,12 @@ picture cannot be used. A failed verification invalidates every cut
 from that batch, including the cut immediately before a flush-only tail.
 Disposal interrupts opening and releases queued and retained frames.
 
+Use the experimental HEVC texture scan only on an Apple adapter.
+With other or unknown adapters keep the portable decoder and its
+background reads. The desktop decoder can return stale HEVC surfaces
+on both texture reads even when the timestamps match. A successful
+configuration probe alone cannot establish that the drawings agree.
+
 The fast tracker measures a combined search and quality check on each
 window, including both margins. Exclude the initial program setup from
 the estimate for later windows. Charge the measured pass once and

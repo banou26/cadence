@@ -118,7 +118,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const [checked, programs, external] = await Promise.allSettled([
     fastScan ? undefined : exactOf(g, false, hooks.simd || !!stream.planes),
     compileScan(g.device, size, stream.track.depth, fastScan),
-    fastScan && !tapOn() ? canZeroCopy(stream.track.config, size) : undefined,
+    fastScan && !tapOn() ? canZeroCopy(stream.track.config, size, g.adapter?.info.vendor) : undefined,
   ])
   if (checked.status === 'rejected') throw checked.reason
   if (checked.value && !checked.value.exact) throw new Error(checked.value.why ?? 'The motion arithmetic check failed.')

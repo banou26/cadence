@@ -32,6 +32,11 @@ decisions, frame holds and device coverage can differ from the regular
 library. The npm archive includes only `library/dist/`. Building either
 version leaves the other directory untouched.
 
+The experimental HEVC texture path is limited to Apple adapters.
+Other adapters use the optional decoder for HEVC. A worker's ready
+message identifies the available plane reader. The experimental
+analysis can also use textures from WebCodecs.
+
 ## Publish an alpha
 
 Keep the source package private. After the local checks, bump the alpha version in the library,

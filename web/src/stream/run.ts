@@ -17,7 +17,6 @@ import { onDrawing, STEP, stepAt, timeOf, type Fraction, type PictureRate } from
 import { curveOf } from '../record/track.ts'
 import { tapOn, tapPower, tapStage } from '../stages.ts'
 import { LEAD, nativeFeed, untilAbort } from '../source/decode.ts'
-import { canZeroCopy } from '../source/ext-scan.ts'
 import { compileCells } from '../source/i420.ts'
 import { displaySize, largePicture, sourceSize } from '../source/size.ts'
 import { decodeAhead } from './ahead.ts'
@@ -1038,12 +1037,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       const signal = discovery?.signal
       if (signal?.aborted) return
       const d = decoder
-      const zeroCopy = fastScan && d && spawn && !scanned && !tapOn()
-        ? !!(await canZeroCopy(s.track.config, sourceSize(s.track.config)))
-        : false
-      if (closed) return
-      if (clock.ended || signal?.aborted) return finishScan()
-      if (d && spawn && !scanned && !zeroCopy) {
+      if (!fastScan && d && spawn && !scanned) {
         ahead = decodeAhead(s, () => spawn(d), navigator.hardwareConcurrency >= 6 ? 2 : 1)
         ahead.advance(next)
       }
@@ -1171,6 +1165,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         // The search from picture to picture costs a few times as much, so it takes only time that nothing else needs.
         if (await secondChance(s, true)) continue
         break
+      }
+      if (fastScan && !ahead && !analyst.extActive && decoder && spawn && !scanned) {
+        const d = decoder
+        ahead = decodeAhead(s, () => spawn(d), navigator.hardwareConcurrency >= 6 ? 2 : 1)
       }
       ahead?.advance(next, analyst.loans)
       const end = scanEnd(s, group, !s.planes || analyst.extActive)

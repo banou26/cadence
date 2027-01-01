@@ -74,11 +74,13 @@ export const defaultCalMode = (
   return 0
 }
 
-/** Return a hardware-capable WebCodecs config for zero-copy external-texture scanning above 540p, or undefined. */
-export const canZeroCopy = async (config: VideoDecoderConfig, size: Size): Promise<VideoDecoderConfig | undefined> => {
+/** Select a supported external-texture scan in the measured resolution and device range. */
+export const canZeroCopy = async (config: VideoDecoderConfig, size: Size, vendor?: string): Promise<VideoDecoderConfig | undefined> => {
   if (typeof VideoDecoder === 'undefined') return
   const codec = config.codec ?? ''
-  if (!codec.startsWith('avc1.') && !codec.startsWith('hvc1.') && !codec.startsWith('hev1.')) return
+  // Opaque HEVC textures can agree with a second read yet carry an older drawing.
+  // So far only the Apple path has passed both source matching and repeated full scans.
+  if (!codec.startsWith('avc1.') && !(vendor === 'apple' && (codec.startsWith('hvc1.') || codec.startsWith('hev1.')))) return
   if (size.width <= 960 || size.height <= 540 || largePicture(size)) return
   const hwConfig: VideoDecoderConfig = { ...config }
   delete hwConfig.hardwareAcceleration

@@ -4,6 +4,7 @@ import type { CutWriter } from './i420.ts'
 import { largePicture, sourceSize, type Size } from './size.ts'
 import type { Got } from './index.ts'
 
+import { mapAsync } from '@banou/ponyfill/webgpu'
 import { bind, pipeline, storage } from '../device.ts'
 import { H, W } from '../host.ts'
 import extCutWgsl from '../wgsl/ext-cut.wgsl?raw'
@@ -240,7 +241,7 @@ export const extScanSource = async (g: Gpu, feed: Feed, hwConfig: VideoDecoderCo
       const raw = new Uint8Array(frame.allocationSize())
       const [layout] = await Promise.all([
         untilClosed(frame.copyTo(raw)),
-        untilClosed(calRead.mapAsync(GPUMapMode.READ)),
+        untilClosed(mapAsync(calRead, device.queue, GPUMapMode.READ)),
       ])
       lifeSignal.throwIfAborted()
       let rgba: Float32Array
@@ -465,7 +466,7 @@ export const extScanSource = async (g: Gpu, feed: Feed, hwConfig: VideoDecoderCo
       const enc = device.createCommandEncoder()
       enc.copyBufferToBuffer(errOut, 0, errRead, 0, 4)
       device.queue.submit([enc.finish()])
-      await untilClosed(errRead.mapAsync(GPUMapMode.READ))
+      await untilClosed(mapAsync(errRead, device.queue, GPUMapMode.READ))
       lifeSignal.throwIfAborted()
       let errCount = 0
       try {

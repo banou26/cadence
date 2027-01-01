@@ -1147,6 +1147,12 @@ require it to fit before playback reaches the section. Interrupted
 passes can only raise an existing estimate. Ignore measurements that
 span a clock change or come from a second attempt.
 
+After the first batch of at least four verified inputs, the experimental
+worker can start compiling the motion programs alongside the remaining
+reads. Share the device's compiler limit and retry failed preparation
+only on demand. Use the library's WebGPU completion helpers when waiting
+for motion and external-texture readings.
+
 The library in `web/src/stream/` starts from a MediaSource initialization segment, the remuxer's time offset
 and the fragments it appends. A new run replaces the worker and starts fresh analysis.
 If the same initialization and timestamp offset still apply, the host can announce a final

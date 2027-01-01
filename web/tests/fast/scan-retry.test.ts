@@ -6,10 +6,12 @@ import { measureOn, type Decision } from '../../src/stream/measure.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
 
 vi.mock('../../src/stream/engine.ts', () => ({ fastScan: true }))
-const mock = vi.hoisted(() => ({ source: vi.fn(), cuts: vi.fn(), analyze: vi.fn() }))
+const mock = vi.hoisted(() => ({ source: vi.fn(), cuts: vi.fn(), analyze: vi.fn(), prepare: vi.fn() }))
 vi.mock('../../src/analyse/compile.ts', () => ({ compileScan: async () => {} }))
 vi.mock('../../src/analyse/cuts-gpu.ts', () => ({ AHEAD: 6, cutScan: mock.cuts }))
-vi.mock('../../src/fast/index.ts', () => ({ fastOn: async () => ({ analyze: mock.analyze, destroy() {} }) }))
+vi.mock('../../src/fast/index.ts', () => ({
+  fastPipes: mock.prepare, fastOn: async () => ({ analyze: mock.analyze, destroy() {} }),
+}))
 vi.mock('../../src/source/ext-scan.ts', () => ({
   canZeroCopy: async () => ({}),
   extScanSource: (_g: Gpu, _feed: unknown, _config: unknown, options: ExtScanOptions) => mock.source(true, options),
@@ -25,6 +27,8 @@ const rig = async (fault: string, prefix = false) => {
   const group = stream.groups[0]!
   const opened: boolean[] = [], closed: boolean[] = [], frames: number[] = [], decisions: number[] = []
   const bad = new Error(fault)
+  mock.prepare.mockReset().mockResolvedValue(undefined)
+  mock.analyze.mockClear()
   const stop = () => { throw bad }
   let pos = 0, start = 0, live = 0
   const restart = vi.fn((at: number) => { pos = start = at })
@@ -178,4 +182,13 @@ it('keeps using the fast reader after successful startup', async () => {
   expect(r.decisions).toEqual([2, 11])
   expect(r.releaseProbe).toHaveBeenCalledOnce()
   expect(r.live()).toBe(0)
+})
+
+it('starts compiling motion once before the first decision and can recover from a failed warm-up', async () => {
+  const r = await rig('none')
+  mock.prepare.mockRejectedValueOnce(r.bad)
+  await r.scan()
+  expect(mock.prepare).toHaveBeenCalledOnce()
+  expect(mock.prepare.mock.invocationCallOrder[0]).toBeLessThan(mock.analyze.mock.invocationCallOrder[0]!)
+  expect(r.decisions).toEqual([2, 11])
 })

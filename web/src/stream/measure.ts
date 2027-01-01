@@ -14,7 +14,7 @@ import type { Checked } from './selection.ts'
 import { compileAhead, compileScan } from '../analyse/compile.ts'
 import { AHEAD, cutScan } from '../analyse/cuts-gpu.ts'
 import { shadowOn, timingFor } from '../analyse/shadow.ts'
-import { fastOn } from '../fast/index.ts'
+import { fastOn, fastPipes } from '../fast/index.ts'
 import { H, LONGEST, W } from '../host.ts'
 import { exactOf } from '../link/exact.ts'
 import { pacer } from '../pace.ts'
@@ -134,7 +134,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const saved = planeWindow(bytes, readers * 640 * 1024 * 1024, readers * 120, stream.planes ? undefined : LONG_PAN + 2 * AHEAD)
   const price = prices(() => performance.now())
   const timing = fastScan ? undefined : timingFor(SUBMIT_MS)
-  let warming = fastScan
+  let warming = false
   let compiling: Promise<void> | undefined
   const visiblePause = () => {
     const { paused, playing, background, ended, mode } = hooks.head()
@@ -679,6 +679,10 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
           const results = await Promise.all(pending)
           if (results.length !== got.luma.length || next !== last + 1) throw new Error('Incomplete cut scan.')
           reading += performance.now() - began
+          if (fastScan && !warming && !fast && got.luma.length >= 4 && hooks.active() && !tapOn()) {
+            warming = true
+            void fastPipes(g.device).catch(() => { /* Retry when the first shot needs the programs. */ })
+          }
           for (const v of results) {
             if (tapOn()) verdicts.set(v.n, v)
             if (v.finished) await finish(v.finished)
@@ -705,7 +709,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
               frame.destroy()
             } else {
               frames.push(frame)
-              if (!warming && frames.length >= 4 && v.pair?.led && v.pair.lead?.some(Boolean) && visiblePause()) {
+              if (!fastScan && !warming && frames.length >= 4 && v.pair?.led && v.pair.lead?.some(Boolean) && visiblePause()) {
                 warming = true
                 void seedPipes(g.device).catch(() => { /* A search can retry on demand. */ })
               }

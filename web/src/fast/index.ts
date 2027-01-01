@@ -7,6 +7,7 @@ import type { GateAsk } from '../analyse/shadow.ts'
 import type { Held, Reading, Readings, Shot } from '../record/index.ts'
 import type { Track } from '../record/track.ts'
 
+import { mapAsync } from '@banou/ponyfill/webgpu'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { around } from '../gate/evidence.ts'
 import { isGraphic, lastingOf, longOf, looksOf, OFF, SLOW, speedOf, stepBetween } from '../gate/order.ts'
@@ -628,21 +629,25 @@ const makePyrTextures = (device: GPUDevice) =>
 
 const to3x3 = (m: Affine2x3) => [m[0], m[1], m[2], m[3], m[4], m[5], 0, 0, 1]
 
+/** Compile with the normal device queue. Pipeline creation is shared with a later scan. */
+export const fastPipes = (device: GPUDevice) => Promise.all([
+  pipeline(device, 'fast lumaTo540', fastWgsl, {}, 'lumaTo540'),
+  pipeline(device, 'fast pyrDown', fastWgsl, {}, 'pyrDown'),
+  pipeline(device, 'fast contrastNorm', fastWgsl, {}, 'contrastNorm'),
+  pipeline(device, 'fast harrisBuckets', fastWgsl, {}, 'harrisBuckets'),
+  pipeline(device, 'fast pyrlkFB', fastWgsl, {}, 'pyrlkFB'),
+  pipeline(device, 'fast tileMean540', fastWgsl, {}, 'tileMean540'),
+  pipeline(device, 'fast gate540', fastWgsl, {}, 'gate540'),
+  pipeline(device, 'fast still1080', fastWgsl, {}, 'still1080'),
+  pipeline(device, 'fast markGraphic1080', fastWgsl, {}, 'markGraphic1080'),
+  pipeline(device, 'fast countGraphic1080', fastWgsl, {}, 'countGraphic1080'),
+  pipeline(device, 'fast periodic1080', fastWgsl, {}, 'periodic1080'),
+])
+
+/** Keep the motion resources for one scanner until destroy. */
 export const fastOn = async (g: Gpu) => {
   const { device } = g
-  const [pLuma, pPyr, pNorm, pHarris, pLk, pMean, pGate, pStill, pMarkGraphic, pCountGraphic, pPeriodic] = await Promise.all([
-    pipeline(device, 'fast lumaTo540', fastWgsl, {}, 'lumaTo540'),
-    pipeline(device, 'fast pyrDown', fastWgsl, {}, 'pyrDown'),
-    pipeline(device, 'fast contrastNorm', fastWgsl, {}, 'contrastNorm'),
-    pipeline(device, 'fast harrisBuckets', fastWgsl, {}, 'harrisBuckets'),
-    pipeline(device, 'fast pyrlkFB', fastWgsl, {}, 'pyrlkFB'),
-    pipeline(device, 'fast tileMean540', fastWgsl, {}, 'tileMean540'),
-    pipeline(device, 'fast gate540', fastWgsl, {}, 'gate540'),
-    pipeline(device, 'fast still1080', fastWgsl, {}, 'still1080'),
-    pipeline(device, 'fast markGraphic1080', fastWgsl, {}, 'markGraphic1080'),
-    pipeline(device, 'fast countGraphic1080', fastWgsl, {}, 'countGraphic1080'),
-    pipeline(device, 'fast periodic1080', fastWgsl, {}, 'periodic1080'),
-  ])
+  const [pLuma, pPyr, pNorm, pHarris, pLk, pMean, pGate, pStill, pMarkGraphic, pCountGraphic, pPeriodic] = await fastPipes(device)
 
   const samp = device.createSampler({
     magFilter: 'linear',
@@ -932,7 +937,7 @@ export const fastOn = async (g: Gpu) => {
     const readPair = async (encoder: GPUCommandEncoder, gate: boolean, retry = false) => {
       device.queue.submit([encoder.finish()])
       const size = gate ? PAIR_BYTES : GATE_OFFSET
-      await pairRead.mapAsync(GPUMapMode.READ, 0, size)
+      await mapAsync(pairRead, device.queue, GPUMapMode.READ, 0, size)
       try {
         const data = pairRead.getMappedRange(0, size)
         if (gate) takeGate(data)
@@ -1165,7 +1170,7 @@ export const fastOn = async (g: Gpu) => {
       }
       sEnc.copyBufferToBuffer(stillOut, 0, pairRead, 0, 32)
       device.queue.submit([sEnc.finish()])
-      await pairRead.mapAsync(GPUMapMode.READ)
+      await mapAsync(pairRead, device.queue, GPUMapMode.READ)
       try {
         const data = pairRead.getMappedRange()
         takeGate(data)
@@ -1237,7 +1242,7 @@ export const fastOn = async (g: Gpu) => {
         pc.end()
         gEnc.copyBufferToBuffer(gCountsBuf, 0, gCountsRead, 0, 258 * 4)
         device.queue.submit([gEnc.finish()])
-        await gCountsRead.mapAsync(GPUMapMode.READ)
+        await mapAsync(gCountsRead, device.queue, GPUMapMode.READ)
         const gCounts = new Uint32Array(gCountsRead.getMappedRange().slice(0))
         gCountsRead.unmap()
 
@@ -1351,7 +1356,7 @@ export const fastOn = async (g: Gpu) => {
         }
         pEnc.copyBufferToBuffer(perCountsBuf, 0, perCountsRead, 0, 64)
         device.queue.submit([pEnc.finish()])
-        await perCountsRead.mapAsync(GPUMapMode.READ)
+        await mapAsync(perCountsRead, device.queue, GPUMapMode.READ)
         const pCounts = new Uint32Array(perCountsRead.getMappedRange().slice(0))
         perCountsRead.unmap()
         const perShares = new Float32Array(picked.length)

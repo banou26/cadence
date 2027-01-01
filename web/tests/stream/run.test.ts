@@ -1635,7 +1635,7 @@ it.for(['device', 'completion', 'analysis', 'initial group', 'portable'])('can r
   }
 })
 
-it.for(['scan', 'hidden', 'ended', 'evicted', 'stopped', 'other', 'changed'])('transfers the verified native decoder once to its own group or closes it (%s)', async (action) => {
+it.for(['scan', 'external', 'hidden', 'ended', 'evicted', 'stopped', 'other', 'changed'])('transfers the verified native decoder once to its own group or closes it (%s)', async (action) => {
   const reader = { slide: vi.fn(), close: vi.fn() }
   if (action === 'evicted') mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 96))
   mock.native.mockImplementation(async (_feed, _first, _signal, options) => {
@@ -1650,6 +1650,7 @@ it.for(['scan', 'hidden', 'ended', 'evicted', 'stopped', 'other', 'changed'])('t
   const source = feedOf(s, 0, 23, true)!.feed
   expect(mock.native.mock.calls[0]![0].stamps).toEqual(source.stamps)
   expect(reader.close).not.toHaveBeenCalled()
+  if (action === 'external') hooks.releaseProbe()
   if (action === 'hidden') handle({ ...clock(2, 0, false), background: true })
   if (action === 'ended') handle({ ...clock(2, 1, false), ended: true })
   if (action === 'evicted') handle(fragment(73, 48))

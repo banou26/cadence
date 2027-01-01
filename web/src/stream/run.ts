@@ -1069,6 +1069,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         // Hosts that supply no WASM decoder can keep a JavaScript-only worker policy.
         simd: !s.planes && !!decoderUrl,
         probe: takeProbe,
+        releaseProbe: dropProbe,
         reported,
         unfinished,
         active: () => !closed && !clock.ended && !interrupting,

@@ -1,13 +1,13 @@
 import type { Gpu } from '../device.ts'
 import type { Feed, Kind, Stages } from './decode.ts'
 import type { CutWriter } from './i420.ts'
-import { largePicture, type Size } from './size.ts'
+import { largePicture, sourceSize, type Size } from './size.ts'
 import type { Got } from './index.ts'
 
 import { bind, pipeline, storage } from '../device.ts'
 import { H, W } from '../host.ts'
 import extCutWgsl from '../wgsl/ext-cut.wgsl?raw'
-import { checkSlide, keyIndex, LEAD, readerLife, stages } from './decode.ts'
+import { checkSlide, keyIndex, LEAD, readerLife, stages, untilAbort } from './decode.ts'
 
 const QUEUED = 8
 const WARM = -1
@@ -113,38 +113,27 @@ export const extScanSource = async (g: Gpu, feed: Feed, hwConfig: VideoDecoderCo
   const { device } = g
   const { signal } = options
   signal?.throwIfAborted()
-  const { signal: lifeSignal, untilClosed, abort } = readerLife()
-  const stop = () => {
-    if (!lifeSignal.aborted) {
-      signal?.removeEventListener('abort', stop)
-      abort()
-      poke()
-      for (const f of queue.splice(0)) f.close()
-      if (decoder.state !== 'closed') decoder.close()
-    }
-  }
-  signal?.addEventListener('abort', stop, { once: true })
-
-  const [pCut, pVer, pCal] = await Promise.all([
+  const programs = Promise.all([
     pipeline(device, 'ext cutScan', extCutWgsl, {}, 'extCutScan'),
     pipeline(device, 'ext verify', extCutWgsl, {}, 'extVerify'),
     pipeline(device, 'ext calSample', extCutWgsl, {}, 'extCalSample'),
   ])
-  lifeSignal.throwIfAborted()
-
+  const [pCut, pVer, pCal] = await (signal ? untilAbort(signal)(programs) : programs)
+  signal?.throwIfAborted()
+  const { signal: lifeSignal, untilClosed, abort } = readerLife()
   const samp = device.createSampler({
     magFilter: 'linear',
     minFilter: 'linear',
     addressModeU: 'clamp-to-edge',
     addressModeV: 'clamp-to-edge',
   })
-  const calBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  const calOut = device.createBuffer({ size: CAL_N * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
-  const calRead = device.createBuffer({ size: CAL_N * 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-  const errOut = device.createBuffer({ size: 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST })
-  const errRead = device.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
   const calWord = new Uint32Array(4)
 
+  const avc = feed.config.codec.startsWith('avc1.')
+  const { width, height } = sourceSize(feed.config)
+  const { displayAspectWidth, displayAspectHeight } = feed.config
+  const invalid = new Error('Unexpected picture in the external scan.')
+  let colour: VideoColorSpace | undefined, format: VideoPixelFormat | null
   let calibrated = false
   let calMode = 0
   let index = keyIndex(feed)
@@ -182,6 +171,35 @@ export const extScanSource = async (g: Gpu, feed: Feed, hwConfig: VideoDecoderCo
   }
 
   let decoder = make()
+  const buffers: GPUBuffer[] = []
+  const close = () => {
+    if (lifeSignal.aborted) return
+    signal?.removeEventListener('abort', close)
+    abort()
+    poke()
+    for (const f of queue.splice(0)) f.close()
+    if (decoder.state !== 'closed') decoder.close()
+    for (const b of buffers) b.destroy()
+  }
+  const buffer = (size: number, usage: GPUBufferUsageFlags) => {
+    const b = device.createBuffer({ size, usage })
+    buffers.push(b)
+    return b
+  }
+  let calBuf: GPUBuffer, calOut: GPUBuffer, calRead: GPUBuffer, errOut: GPUBuffer, errRead: GPUBuffer
+  try {
+    calBuf = buffer(16, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
+    calOut = buffer(CAL_N * 16, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC)
+    calRead = buffer(CAL_N * 16, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST)
+    errOut = buffer(4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST)
+    errRead = buffer(4, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST)
+    signal?.throwIfAborted()
+  } catch (error) {
+    close()
+    throw error
+  }
+  signal?.addEventListener('abort', close, { once: true })
+
   let next = 0
   let handled = -1
   let fresh = true
@@ -204,9 +222,6 @@ export const extScanSource = async (g: Gpu, feed: Feed, hwConfig: VideoDecoderCo
   const ok = () => !lifeSignal.aborted && !errors.length && decoder.state === 'configured'
 
   const calibrate = async (frame: VideoFrame) => {
-    if (calibrated) return
-    const tr: string | null = frame.colorSpace.transfer
-    if (tr === 'pq' || tr === 'hlg') throw new Error(`Unsupported zero-copy HDR transfer: ${tr}`)
     const fmt = frame.format
     if (fmt === 'NV12' || fmt === 'I420') {
       // Submit external texture sampling synchronously before any await.
@@ -225,6 +240,7 @@ export const extScanSource = async (g: Gpu, feed: Feed, hwConfig: VideoDecoderCo
         untilClosed(frame.copyTo(raw)),
         untilClosed(calRead.mapAsync(GPUMapMode.READ)),
       ])
+      lifeSignal.throwIfAborted()
       let rgba: Float32Array
       try {
         rgba = new Float32Array(calRead.getMappedRange().slice(0))
@@ -233,16 +249,15 @@ export const extScanSource = async (g: Gpu, feed: Feed, hwConfig: VideoDecoderCo
       }
       const stride = layout[0]!.stride
       const offset = layout[0]!.offset
-      const vx = frame.visibleRect?.x ?? 0
-      const vy = frame.visibleRect?.y ?? 0
+      // copyTo defaults to the visible rectangle. The layout already starts at its origin.
       const vw = frame.visibleRect?.width ?? frame.codedWidth
       const vh = frame.visibleRect?.height ?? frame.codedHeight
       const full = frame.colorSpace.fullRange === true
       const yRef = new Float32Array(CAL_N)
       for (let gy = 0; gy < CAL_H; gy++) {
-        const y = vy + Math.min(vh - 1, Math.floor(((gy * 32 + 16) * vh) / H))
+        const y = Math.min(vh - 1, Math.floor(((gy * 32 + 16) * vh) / H))
         for (let gx = 0; gx < CAL_W; gx++) {
-          const x = vx + Math.min(vw - 1, Math.floor(((gx * 32 + 16) * vw) / W))
+          const x = Math.min(vw - 1, Math.floor(((gx * 32 + 16) * vw) / W))
           const code = raw[offset + y * stride + x]!
           yRef[gy * CAL_W + gx] = lumaCodeToUnit(code, full)
         }
@@ -258,7 +273,20 @@ export const extScanSource = async (g: Gpu, feed: Feed, hwConfig: VideoDecoderCo
     }
     calWord[0] = calMode
     device.queue.writeBuffer(calBuf, 0, calWord)
+    colour = frame.colorSpace
+    format = fmt
     calibrated = true
+  }
+
+  const checkPicture = (frame: VideoFrame) => {
+    const { visibleRect, displayWidth, displayHeight, colorSpace: c } = frame
+    if (visibleRect?.width !== width || visibleRect.height !== height ||
+        (displayWidth !== width || displayHeight !== height) && (!displayAspectWidth || !displayAspectHeight ||
+          Math.abs(displayWidth - displayHeight * displayAspectWidth / displayAspectHeight) > 1)) throw invalid
+    const transfer: string | null = c.transfer
+    if (transfer === 'pq' || transfer === 'hlg' ||
+        colour && (colour.transfer !== transfer || colour.fullRange !== c.fullRange || colour.matrix !== c.matrix ||
+          colour.primaries !== c.primaries || format !== frame.format)) throw invalid
   }
 
   const verifyHeld = (held: { frame: VideoFrame, luma: GPUBuffer }) => {
@@ -274,15 +302,6 @@ export const extScanSource = async (g: Gpu, feed: Feed, hwConfig: VideoDecoderCo
     } finally {
       held.frame.close()
     }
-  }
-
-  const close = () => {
-    stop()
-    calBuf.destroy()
-    calOut.destroy()
-    calRead.destroy()
-    errOut.destroy()
-    errRead.destroy()
   }
 
   const slide = (more: Feed, removed: number) => {
@@ -308,22 +327,16 @@ export const extScanSource = async (g: Gpu, feed: Feed, hwConfig: VideoDecoderCo
     const w0 = performance.now()
     const want = Array.from({ length: last - first + 1 }, (_, k) => first + k)
     const wanted = new Set(want)
-    const key = index.keyBefore(first)
-    if (fresh || first <= handled || next < key) {
-      reset()
-      next = feed.units[key]!.n === first && first > 0 ? index.keyBefore(first - 1) : key
-      warm = feed.units[next]!.n === first
-    }
-
-    const clr = device.createCommandEncoder()
-    clr.clearBuffer(errOut, 0, 4)
-    device.queue.submit([clr.finish()])
-
+    const flushed: number[] = []
     const luma = new Map<number, GPUBuffer>()
     let held: { n: number, frame: VideoFrame, luma: GPUBuffer } | undefined
     const drop = () => {
       for (const b of luma.values()) b.destroy()
       luma.clear()
+    }
+    const refuse = (failed: number[], tail: number[] = []): Got => {
+      drop()
+      return { first, last, verdict: 'refused', luma: [], rgba: new Map(), rejected: failed, failed, passes: 1, flushed: tail, ms: t }
     }
     const step = async () => {
       lifeSignal.throwIfAborted()
@@ -345,20 +358,27 @@ export const extScanSource = async (g: Gpu, feed: Feed, hwConfig: VideoDecoderCo
       used = true
       fresh = false
     }
-    const handle = async (frame: VideoFrame) => {
+    const handle = async (frame: VideoFrame, drained: boolean) => {
       const n = times && frame.timestamp !== WARM ? times.get(frame.timestamp) : frame.timestamp
-      if (n === undefined) throw new Error('Unexpected decoded timestamp.')
+      if (n === undefined || !Number.isSafeInteger(n) || n < WARM || n >= feed.units.length) throw invalid
       handled = Math.max(handled, n)
       t.frames++
       if (held) {
-        const prev = held
-        held = undefined
         const g = options.gate?.()
         if (g) await untilClosed(g)
         lifeSignal.throwIfAborted()
+        const prev = held
+        held = undefined
         verifyHeld(prev)
       }
       if (!wanted.has(n)) return
+      // AVC can release an earlier picture under the requested timestamp on flush.
+      // Even a second read of that surface would agree.
+      if (drained && avc) {
+        flushed.push(n)
+        return
+      }
+      checkPicture(frame)
       wanted.delete(n)
       const g = options.gate?.()
       if (g) await untilClosed(g)
@@ -381,33 +401,55 @@ export const extScanSource = async (g: Gpu, feed: Feed, hwConfig: VideoDecoderCo
       t.reads++
       held = { n, frame, luma: frameBuf }
     }
-    const takeOne = async () => {
+    const takeOne = async (drained = false) => {
       const frame = queue.shift()!
       try {
-        await handle(frame)
+        await handle(frame, drained)
       } finally {
         if (held?.frame !== frame) frame.close()
       }
     }
+    const flush = async () => {
+      const d0 = performance.now()
+      while (ok() && decoder.decodeQueueSize > 0) {
+        await wait()
+        while (queue.length) await takeOne()
+      }
+      lifeSignal.throwIfAborted()
+      if (!ok()) return
+      await untilClosed(decoder.flush().catch((e: Error) => { errors.push(`flush ${e.name}: ${e.message}`) }))
+      t.decode += performance.now() - d0
+      while (queue.length) await takeOne(true)
+      fresh = true
+    }
 
     try {
+      const key = index.keyBefore(first)
+      if (fresh || first <= handled || next < key) {
+        reset()
+        next = feed.units[key]!.n === first && first > 0 ? index.keyBefore(first - 1) : key
+        // A duplicate HEVC key can displace the following pictures while their timestamps still agree.
+        warm = avc && feed.units[next]!.n === first
+      }
+
+      const clr = device.createCommandEncoder()
+      clr.clearBuffer(errOut, 0, 4)
+      device.queue.submit([clr.finish()])
+
       const end = Math.min(feed.units.length, Math.max(...want.map((n) => index.unitOf[n]!)) + LEAD)
       while (wanted.size && (queue.length || next < end) && ok()) {
         while (queue.length && wanted.size) await takeOne()
         if (wanted.size && next < end) await step()
       }
-      if (wanted.size && ok()) {
-        const d0 = performance.now()
-        while (ok() && decoder.decodeQueueSize > 0) {
-          await wait()
-          while (queue.length) await takeOne()
-        }
-        lifeSignal.throwIfAborted()
-        await untilClosed(decoder.flush().catch((e: Error) => { errors.push(`flush ${e.name}: ${e.message}`) }))
-        t.decode += performance.now() - d0
-        while (queue.length) await takeOne()
-        fresh = true
+      if (wanted.size && ok()) await flush()
+      // Match the native reader. Verify the last surface after the decoder releases
+      // its successor, leaving that picture in the queue for the next range.
+      if (held && !fresh) {
+        const stop = Math.min(feed.units.length, next + LEAD)
+        while (!queue.length && next < stop && ok()) await step()
+        if (!queue.length && ok()) await flush()
       }
+      lifeSignal.throwIfAborted()
       if (held) {
         const prev = held
         held = undefined
@@ -418,14 +460,11 @@ export const extScanSource = async (g: Gpu, feed: Feed, hwConfig: VideoDecoderCo
         drop()
         throw new Error(errors[0] ?? 'Hardware video decode failed.')
       }
-      if (wanted.size) {
-        drop()
-        return { first, last, verdict: 'refused', luma: [], rgba: new Map(), rejected: [...wanted], failed: [...wanted], passes: 1, flushed: [], ms: t }
-      }
       const enc = device.createCommandEncoder()
       enc.copyBufferToBuffer(errOut, 0, errRead, 0, 4)
       device.queue.submit([enc.finish()])
       await untilClosed(errRead.mapAsync(GPUMapMode.READ))
+      lifeSignal.throwIfAborted()
       let errCount = 0
       try {
         errCount = new Uint32Array(errRead.getMappedRange())[0]!
@@ -433,10 +472,10 @@ export const extScanSource = async (g: Gpu, feed: Feed, hwConfig: VideoDecoderCo
         errRead.unmap()
       }
       t.wall = performance.now() - w0
-      if (errCount > 0) {
-        drop()
-        return { first, last, verdict: 'refused', luma: [], rgba: new Map(), rejected: want, failed: want, passes: 1, flushed: [], ms: t }
-      }
+      // A verified first cut may close the preceding shot before an AVC flush-only tail.
+      // A mismatch anywhere in this batch invalidates that exception.
+      if (errCount > 0) return refuse(want)
+      if (wanted.size) return refuse([...wanted], flushed)
       const frames = want.map((n) => luma.get(n)!)
       return { first, last, verdict: 'frames', luma: frames, rgba: new Map(), rejected: [], failed: [], passes: 1, flushed: [], ms: t }
     } catch (error) {
@@ -444,6 +483,8 @@ export const extScanSource = async (g: Gpu, feed: Feed, hwConfig: VideoDecoderCo
         held.frame.close()
         held = undefined
       }
+      close()
+      if (error === invalid) return refuse(want)
       drop()
       throw error
     }

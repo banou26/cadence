@@ -1111,6 +1111,21 @@ in one mapping. Consume each check once, even when the new flow needs a
 second search. Combine the last check with the still-detail samples.
 No mapped view may survive the read.
 
+The experimental external-texture reader can fall back to the ordinary
+reader during startup. Preserve the verified prefix, queued group and
+any open shot. Once it supplies a cut input, release any unused probe
+and never replay that group after an error. A rejected timestamp,
+picture, display wait, cut or decision cannot switch readers.
+
+Submit each HEVC key once. The warm-up copy belongs only to AVC.
+For calibration, read the native plane relative to the visible rectangle
+returned by the copy. Check the size, format and colour metadata on
+subsequent pictures. Wait for the next decoded picture or a completed
+drain before the last verification in each batch. A flush-only AVC
+picture cannot be used. A failed verification invalidates every cut
+from that batch, including the cut immediately before a flush-only tail.
+Disposal interrupts opening and releases queued and retained frames.
+
 The library in `web/src/stream/` starts from a MediaSource initialization segment, the remuxer's time offset
 and the fragments it appends. A new run replaces the worker and starts fresh analysis.
 If the same initialization and timestamp offset still apply, the host can announce a final

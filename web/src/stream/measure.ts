@@ -99,6 +99,7 @@ type Hooks = {
   reported?: number,
   unfinished?: { shot: number, pictureRate: Window['pictureRate'] },
   probe?: (group: Group, feed: Feed) => FrameReader | undefined,
+  releaseProbe?: () => void,
   active: () => boolean,
   head: () => Pick<Clock, 'time' | 'playing' | 'paused' | 'background' | 'ended' | 'epoch' | 'mode' | 'rate' | 'pieces'>,
   yield: () => Promise<void> | undefined,
@@ -468,8 +469,22 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     capture, groupCuts: tapOn() ? undefined : find.frameGroup,
     onCut,
   })
-  const openExt = (feed: Feed) => extScanSource(g, feed, zeroCopyConfig!, {
-    gate: hooks.yield, signal: shutdown.signal, ordered: true, onCut,
+  const openExt = (feed: Feed, attempt: { clean: boolean }) => extScanSource(g, feed, zeroCopyConfig!, {
+    signal: shutdown.signal, ordered: true,
+    // Only decoder startup can switch readers. A rejected wait or cut is terminal.
+    gate: () => {
+      if (!attempt.clean) return hooks.yield()
+      attempt.clean = false
+      const wait = hooks.yield()
+      if (wait) return wait.then(() => { attempt.clean = true })
+      attempt.clean = true
+    },
+    onCut: (n, encode, kind) => {
+      const first = attempt.clean
+      attempt.clean = false
+      onCut(n, encode, kind)
+      if (first) hooks.releaseProbe?.()
+    },
   })
 
   type Refusal = { first: number, last: number, cut?: Verdict }
@@ -486,7 +501,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   // Only the first group can be split. Save active reading time across
   // the input gap, leaving the outer cursor at its original key.
   let prefix: { epoch: number, reading: number, refusal?: Refusal } | undefined
-  const scan = async (group: Group, prepared?: Feed['planes'], end = group.last, early = false) => {
+  const scan = async (group: Group, prepared?: Feed['planes'], end = group.last, early = false): Promise<void | 'interrupted'> => {
     shutdown.signal.throwIfAborted()
     const useExt = !!zeroCopyConfig && !zeroCopyDisabled && !tapOn() && !prepared && !early
     const rolling = (!stream.planes || useExt) && !prepared
@@ -511,28 +526,31 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     }
     const reader = rolling && !idle && !useExt && hooks.probe?.(group, source.feed)
     if (reader) source.feed.planes = () => reader
-    let src: FrameSource
-    try {
-      src = claim(idle ?? await (useExt ? openExt(source.feed) : open(source.feed)))
-    } catch (error) {
-      if (useExt && !shutdown.signal.aborted && hooks.active()) {
-        zeroCopyDisabled = true
-        idle = undefined
-        idleExt = false
-        release()
-        next = -1
-        return await scan(group, prepared, end, early)
-      }
-      throw error
+    const attempt = { clean: useExt && !idle }
+    let src: FrameSource | undefined
+    const retry = (error: unknown) => {
+      if (!attempt.clean || paused || shutdown.signal.aborted || !hooks.active()) throw error
+      const failed = src
+      src = undefined
+      failed?.close()
+      zeroCopyDisabled = true
+      // Rebuild the ordinary reader's lookahead. Keep the verified prefix and open shot.
+      prefix = resume
+      return scan(group, prepared, end, early)
     }
-    const epoch = resume?.epoch ?? hooks.head().epoch
-    let reading = resume?.reading ?? 0
+    try {
+      src = claim(idle ?? await (useExt ? openExt(source.feed, attempt) : open(source.feed)))
+    } catch (error) {
+      return retry(error)
+    }
     try {
       if (idle) {
         idle = undefined
         idleExt = false
         src.slide!(source.feed, source.base - base)
       }
+      const epoch = resume?.epoch ?? hooks.head().epoch
+      let reading = resume?.reading ?? 0
       base = source.base
       while (next <= end && hooks.active()) {
         const first = next
@@ -540,17 +558,13 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
         if (early && (!visiblePause() || last >= LONGEST || last - first + 1 !== AHEAD || !src.covered?.(first - base, last - base))) break
         pending = []
         const began = performance.now()
-        const got = await src.range(first - base, last - base)
+        let got
+        try {
+          got = await src.range(first - base, last - base)
+        } catch (error) {
+          return retry(error)
+        }
         if (got.verdict !== 'frames') {
-          if (useExt && got.failed.length > 0 && !shutdown.signal.aborted) {
-            await Promise.allSettled(pending)
-            await find.idle()
-            zeroCopyDisabled = true
-            src.close()
-            release()
-            next = -1
-            return await scan(group, prepared, end, early)
-          }
           forgetInputs()
           const settled = await Promise.allSettled(pending)
           await find.idle()
@@ -625,20 +639,11 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       } else if (rolling && !paused && hooks.active()) { idle = src; idleExt = useExt }
     } catch (error) {
       forgetInputs()
-      if (useExt && !shutdown.signal.aborted && hooks.active()) {
-        await Promise.allSettled(pending)
-        await find.idle()
-        zeroCopyDisabled = true
-        src.close()
-        release()
-        next = -1
-        return await scan(group, prepared, end, early)
-      }
       throw error
     } finally {
-      if (!hooks.active()) forgetInputs()
       clearSpare()
-      if (src !== idle) src.close()
+      if (src !== idle) src?.close()
+      if (!hooks.active()) forgetInputs()
     }
   }
   /** What a picture and a long camera move take, once the shot being read can no longer be ready in time. */

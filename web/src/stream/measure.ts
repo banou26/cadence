@@ -684,7 +684,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
           reading += performance.now() - began
           if (fastScan && !warming && !fast && got.luma.length >= 4 && hooks.active() && !tapOn()) {
             warming = true
-            void fastPipes(g.device).catch(() => { /* Retry when the first shot needs the programs. */ })
+            void fastPipes(g).catch(() => { /* Retry when the first shot needs the programs. */ })
           }
           for (const v of results) {
             if (tapOn()) verdicts.set(v.n, v)

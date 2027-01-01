@@ -663,24 +663,31 @@ const makePyrTextures = (device: GPUDevice) =>
 const to3x3 = (m: Affine2x3) => [m[0], m[1], m[2], m[3], m[4], m[5], 0, 0, 1]
 
 /** Compile with the normal device queue. Pipeline creation is shared with a later scan. */
-export const fastPipes = (device: GPUDevice) => Promise.all([
-  pipeline(device, 'fast lumaTo540', fastWgsl, {}, 'lumaTo540'),
-  pipeline(device, 'fast pyrDown', fastWgsl, {}, 'pyrDown'),
-  pipeline(device, 'fast contrastNorm', fastWgsl, {}, 'contrastNorm'),
-  pipeline(device, 'fast harrisBuckets', fastWgsl, {}, 'harrisBuckets'),
-  pipeline(device, 'fast pyrlkFB', fastWgsl, {}, 'pyrlkFB'),
-  pipeline(device, 'fast tileMean540', fastWgsl, {}, 'tileMean540'),
-  pipeline(device, 'fast gate540', fastWgsl, {}, 'gate540'),
-  pipeline(device, 'fast still1080', fastWgsl, {}, 'still1080'),
-  pipeline(device, 'fast markGraphic1080', fastWgsl, {}, 'markGraphic1080'),
-  pipeline(device, 'fast countGraphic1080', fastWgsl, {}, 'countGraphic1080'),
-  pipeline(device, 'fast periodic1080', fastWgsl, {}, 'periodic1080'),
-])
+export const fastPipes = ({ device, adapter }: Gpu) => {
+  // On measured Radeon adapters, sharing the samples and reducing counts
+  // four lanes per word saves work. The RTX prefers the parallel tree.
+  const info = adapter?.info
+  const tiled = info?.vendor === 'amd' && (info.architecture === 'rdna-2' || info.architecture === 'rdna-3')
+  const quality = { tiledVotes: Number(tiled) }
+  return Promise.all([
+    pipeline(device, 'fast lumaTo540', fastWgsl, {}, 'lumaTo540'),
+    pipeline(device, 'fast pyrDown', fastWgsl, {}, 'pyrDown'),
+    pipeline(device, 'fast contrastNorm', fastWgsl, {}, 'contrastNorm'),
+    pipeline(device, 'fast harrisBuckets', fastWgsl, {}, 'harrisBuckets'),
+    pipeline(device, 'fast pyrlkFB', fastWgsl, {}, 'pyrlkFB'),
+    pipeline(device, 'fast tileMean540', fastWgsl, quality, 'tileMean540'),
+    pipeline(device, 'fast gate540', fastWgsl, quality, 'gate540'),
+    pipeline(device, 'fast still1080', fastWgsl, {}, 'still1080'),
+    pipeline(device, 'fast markGraphic1080', fastWgsl, {}, 'markGraphic1080'),
+    pipeline(device, 'fast countGraphic1080', fastWgsl, {}, 'countGraphic1080'),
+    pipeline(device, 'fast periodic1080', fastWgsl, {}, 'periodic1080'),
+  ])
+}
 
 /** Keep the motion resources for one scanner until destroy. */
 export const fastOn = async (g: Gpu) => {
   const { device } = g
-  const [pLuma, pPyr, pNorm, pHarris, pLk, pMean, pGate, pStill, pMarkGraphic, pCountGraphic, pPeriodic] = await fastPipes(device)
+  const [pLuma, pPyr, pNorm, pHarris, pLk, pMean, pGate, pStill, pMarkGraphic, pCountGraphic, pPeriodic] = await fastPipes(g)
 
   const samp = device.createSampler({
     magFilter: 'linear',

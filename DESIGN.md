@@ -1149,11 +1149,18 @@ second search. Combine the last check with the still-detail samples.
 No mapped view may survive the read.
 
 The 540p check keeps two one-bit masks and five counts per 16 by 16
-block. Pack each count in six bits while reducing a word of 32 pixels.
-Four lanes make disjoint parts of each mask word. Combine the parts,
-then unpack the five counts before adding the eight words in a block.
-An individual block count can reach 256. The two masks keep the original
-row order with the first pixel in the low bit.
+block. Two rows share a word with the first pixel in its low bit. Test
+the three neighbouring rows with bit masks, reading the adjacent word
+only when the horizontal span crosses a block edge. The warp validity
+test leaves at least two pixels at every edge.
+
+On measured RDNA 2 and 3 adapters, share current luma samples in each
+workgroup, including the right and bottom neighbours for the means and
+a one-pixel border for the gradient. Four lanes make disjoint parts of a
+mask word. Pack each count in six bits for the 32 pixels of one word,
+then unpack before summing the eight words. Other adapters retain the
+direct texture reads and parallel reduction. Both paths must return the
+same masks and nine-bit block counts.
 
 The experimental external-texture reader can fall back to the ordinary
 reader during startup. Preserve the verified prefix, queued group and

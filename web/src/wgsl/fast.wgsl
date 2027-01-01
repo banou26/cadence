@@ -1,6 +1,8 @@
 // Fast Track 2 + Track 3 compute kernels for Cadence on 960x540 luma pyramids.
 // Only line comments are used (vite build rejects block comments in WGSL).
 
+override tiledVotes: bool = false;
+
 struct GateParams {
   // Affine transform mapping frame n (x, y) -> frame n+1 (x', y') at 540p
   // Forward warp of prev onto curr samples prev at M^{-1} * curr_p.
@@ -356,6 +358,9 @@ fn pyrlkFB(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l
 var<workgroup> tmAcc: array<vec4f, 256>;
 var<workgroup> tmFirst: vec4f;
 
+// Each 32 by 32 tile also reads its right and lower neighbours.
+var<workgroup> meanPixels: array<f32, 1089>;
+
 @compute @workgroup_size(16, 16)
 fn tileMean540(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) li: u32) {
   var dw = 0.0;
@@ -365,6 +370,13 @@ fn tileMean540(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) 
   var flats = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
   let wF = f32(gp.dims.x);
   let hF = f32(gp.dims.y);
+  if (tiledVotes) {
+    for (var i = li; i < 1089u; i += 256u) {
+      let p = vec2f(wid.xy * 32u + vec2u(i % 33u, i / 33u)) + 0.5;
+      meanPixels[i] = textureSampleLevel(gCurr, gSamp, p / vec2f(wF, hF), 0.0).x;
+    }
+    workgroupBarrier();
+  }
   for (var sy = 0u; sy < 2u; sy++) {
     for (var sx = 0u; sx < 2u; sx++) {
       let k = sy * 2u + sx;
@@ -374,7 +386,10 @@ fn tileMean540(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) 
         let p = vec2f(f32(x), f32(y)) + 0.5;
         let uvC = p / vec2f(wF, hF);
         let wp = vec2f(gp.inv0.x * p.x + gp.inv0.y * p.y + gp.inv0.z, gp.inv1.x * p.x + gp.inv1.y * p.y + gp.inv1.z);
-        let c = textureSampleLevel(gCurr, gSamp, uvC, 0.0).x;
+        let pixel = (2u * lid.y + sy) * 33u + 2u * lid.x + sx;
+        var c: f32;
+        if (tiledVotes) { c = meanPixels[pixel]; }
+        else { c = textureSampleLevel(gCurr, gSamp, uvC, 0.0).x; }
         let s = textureSampleLevel(gPrev, gSamp, uvC, 0.0).x;
         ds += c - s;
         if (wp.x >= 2.5 && wp.x < wF - 2.5 && wp.y >= 2.5 && wp.y < hF - 2.5) {
@@ -384,8 +399,15 @@ fn tileMean540(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) 
           vc += 1.0;
           diffs[k] = diff;
           // Approximate flatness using neighbor delta
-          let cr = textureSampleLevel(gCurr, gSamp, (p + vec2f(1.0, 0.0)) / vec2f(wF, hF), 0.0).x;
-          let cd = textureSampleLevel(gCurr, gSamp, (p + vec2f(0.0, 1.0)) / vec2f(wF, hF), 0.0).x;
+          var cr: f32;
+          var cd: f32;
+          if (tiledVotes) {
+            cr = meanPixels[pixel + 1u];
+            cd = meanPixels[pixel + 33u];
+          } else {
+            cr = textureSampleLevel(gCurr, gSamp, (p + vec2f(1.0, 0.0)) / vec2f(wF, hF), 0.0).x;
+            cd = textureSampleLevel(gCurr, gSamp, (p + vec2f(0.0, 1.0)) / vec2f(wF, hF), 0.0).x;
+          }
           if (abs(cr - c) + abs(cd - c) < 0.025) {
             flats[k] = 1.0;
           }
@@ -436,13 +458,39 @@ fn tileMean540(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) 
 @group(0) @binding(9) var<storage, read_write> currUnsupBits: array<u32>;
 
 var<workgroup> wTile: array<f32, 324>; // 18x18 warped prev + deltaL
+var<workgroup> cTile: array<f32, 324>; // current samples including the gradient halo
 var<workgroup> sTile: array<f32, 324>; // 18x18 still prev + deltaS
+
+var<workgroup> red0: array<vec4u, 256>; // stationary, unsupported, changed, valid
+var<workgroup> redBoth: array<u32, 256>; // bothUnsup
+var<workgroup> wgStatOk: array<u32, 256>;
+var<workgroup> wgUnsupOk: array<u32, 256>;
 
 // Each 32-pixel word needs six bits per count. The upper two bits
 // carry a separate flag that is used only for the stationary mask.
 var<workgroup> gateFlags: array<u32, 256>;
 var<workgroup> gateParts: array<vec3u, 32>;
 var<workgroup> wordCounts: array<u32, 8>;
+
+// Valid warped positions are two or more pixels from the edge. Each
+// word holds two 16-pixel rows. Only a tile edge needs an adjacent word.
+fn nearbyUnsupported(x: u32, y: u32) -> u32 {
+  let column = x >> 4u;
+  let bit = x & 15u;
+  let mask = (7u << bit) >> 1u;
+  var hit = 0u;
+  for (var row = y - 1u; row <= y + 1u; row++) {
+    let word = ((row >> 4u) * 60u + column) * 8u + ((row & 15u) >> 1u);
+    let shift = (row & 1u) * 16u;
+    hit |= (prevUnsupBits[word] >> shift) & 65535u & mask;
+    if (bit == 0u) {
+      hit |= (prevUnsupBits[word - 8u] >> (shift + 15u)) & 1u;
+    } else if (bit == 15u) {
+      hit |= (prevUnsupBits[word + 8u] >> shift) & 1u;
+    }
+  }
+  return min(hit, 1u);
+}
 
 fn smoothedOffset(tx: i32, ty: i32) -> vec2f {
   var sw = 0.0;
@@ -478,6 +526,7 @@ fn gate540(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
     let p = vec2f(base + vec2i(tx, ty)) + 0.5;
     let wp = vec2f(gp2.inv0.x * p.x + gp2.inv0.y * p.y + gp2.inv0.z, gp2.inv1.x * p.x + gp2.inv1.y * p.y + gp2.inv1.z);
     wTile[k] = textureSampleLevel(gPrev2, gSamp2, wp / vec2f(wF, hF), 0.0).x + deltaL;
+    if (tiledVotes) { cTile[k] = textureSampleLevel(gCurr2, gSamp2, p / vec2f(wF, hF), 0.0).x; }
     sTile[k] = textureSampleLevel(gPrev2, gSamp2, p / vec2f(wF, hF), 0.0).x + deltaS;
   }
   workgroupBarrier();
@@ -494,12 +543,14 @@ fn gate540(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
     let p = vec2f(gid.xy) + 0.5;
     let wp = vec2f(gp2.inv0.x * p.x + gp2.inv0.y * p.y + gp2.inv0.z, gp2.inv1.x * p.x + gp2.inv1.y * p.y + gp2.inv1.z);
     let valid = wp.x >= 2.5 && wp.x < wF - 2.5 && wp.y >= 2.5 && wp.y < hF - 2.5;
-    let c = textureSampleLevel(gCurr2, gSamp2, p / vec2f(wF, hF), 0.0).x;
     let lx = lid.x + 1u;
     let ly = lid.y + 1u;
     let rU = (ly - 1u) * 18u;
     let rC = ly * 18u;
     let rD = (ly + 1u) * 18u;
+    var c: f32;
+    if (tiledVotes) { c = cTile[rC + lx]; }
+    else { c = textureSampleLevel(gCurr2, gSamp2, p / vec2f(wF, hF), 0.0).x; }
 
     // 9 bilinear samples at +/-0.5 px (540p, matching +/-1.0 px at 1080p) inside wTile.
     let wc = wTile[rC + lx];
@@ -559,10 +610,21 @@ fn gate540(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
     let gxS = sr - sl;
     let gyS = sd - su;
     let gradS = sqrt(gxS * gxS + gyS * gyS) * 0.5;
-    let cr = textureSampleLevel(gCurr2, gSamp2, (p + vec2f(1.0, 0.0)) / vec2f(wF, hF), 0.0).x;
-    let cl = textureSampleLevel(gCurr2, gSamp2, (p - vec2f(1.0, 0.0)) / vec2f(wF, hF), 0.0).x;
-    let cd = textureSampleLevel(gCurr2, gSamp2, (p + vec2f(0.0, 1.0)) / vec2f(wF, hF), 0.0).x;
-    let cu = textureSampleLevel(gCurr2, gSamp2, (p - vec2f(0.0, 1.0)) / vec2f(wF, hF), 0.0).x;
+    var cr: f32;
+    var cl: f32;
+    var cd: f32;
+    var cu: f32;
+    if (tiledVotes) {
+      cr = cTile[rC + lx + 1u];
+      cl = cTile[rC + lx - 1u];
+      cd = cTile[rD + lx];
+      cu = cTile[rU + lx];
+    } else {
+      cr = textureSampleLevel(gCurr2, gSamp2, (p + vec2f(1.0, 0.0)) / vec2f(wF, hF), 0.0).x;
+      cl = textureSampleLevel(gCurr2, gSamp2, (p - vec2f(1.0, 0.0)) / vec2f(wF, hF), 0.0).x;
+      cd = textureSampleLevel(gCurr2, gSamp2, (p + vec2f(0.0, 1.0)) / vec2f(wF, hF), 0.0).x;
+      cu = textureSampleLevel(gCurr2, gSamp2, (p - vec2f(0.0, 1.0)) / vec2f(wF, hF), 0.0).x;
+    }
     let gradC = sqrt((cr - cl) * (cr - cl) + (cd - cu) * (cd - cu)) * 0.5;
     let edgeHi = max(gradS, gradC) > (14.0 / 255.0);
 
@@ -574,26 +636,8 @@ fn gate540(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
       if (em > emBadThr) {
         isUnsup = 1u;
         if (gp2.dims.z != 0u) {
-          let bwx = i32(round(wp.x - 0.5));
-          let bwy = i32(round(wp.y - 0.5));
-          var hit = 0u;
-          for (var oy = -1; oy <= 1; oy++) {
-            let py = bwy + oy;
-            if (py >= 0 && py < 540) {
-              let wgy = u32(py) >> 4u;
-              let ly2 = (u32(py) & 15u) * 16u;
-              for (var ox = -1; ox <= 1; ox++) {
-                let px = bwx + ox;
-                if (px >= 0 && px < 960) {
-                  let wgx = u32(px) >> 4u;
-                  let li2 = ly2 + (u32(px) & 15u);
-                  let uw = prevUnsupBits[(wgy * 60u + wgx) * 8u + (li2 >> 5u)];
-                  if (((uw >> (li2 & 31u)) & 1u) != 0u) { hit = 1u; }
-                }
-              }
-            }
-          }
-          isBothUnsup = hit;
+          let previous = vec2u(round(wp - 0.5));
+          isBothUnsup = nearbyUnsupported(previous.x, previous.y);
         }
       }
       let moved = gp2.inv0.w > 0.5;
@@ -610,6 +654,46 @@ fn gate540(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
 }
 
 fn storeGate(tileIndex: u32, li: u32, still: u32, unsupported: u32, both: u32, changed: u32, valid: u32, stationary: u32) {
+  if (!tiledVotes) {
+    wgStatOk[li] = stationary;
+    wgUnsupOk[li] = unsupported;
+    red0[li] = vec4u(still, unsupported, changed, valid);
+    redBoth[li] = both;
+    workgroupBarrier();
+
+    if (li < 8u) {
+      var maskS = 0u;
+      var maskU = 0u;
+      let baseI = li * 32u;
+      for (var b = 0u; b < 32u; b++) {
+        maskS |= (wgStatOk[baseI + b] << b);
+        maskU |= (wgUnsupOk[baseI + b] << b);
+      }
+      currStatBits[tileIndex * 8u + li] = maskS;
+      currUnsupBits[tileIndex * 8u + li] = maskU;
+    }
+
+    for (var stride = 128u; stride > 0u; stride >>= 1u) {
+      if (li < stride) {
+        red0[li] += red0[li + stride];
+        redBoth[li] += redBoth[li + stride];
+      }
+      workgroupBarrier();
+    }
+    if (li == 0u) {
+      let o = tileIndex * 8u;
+      outBlocks[o] = red0[0].x;
+      outBlocks[o + 1u] = red0[0].y;
+      outBlocks[o + 2u] = redBoth[0];
+      outBlocks[o + 3u] = red0[0].z;
+      outBlocks[o + 4u] = red0[0].w;
+      outBlocks[o + 5u] = 0u;
+      outBlocks[o + 6u] = 0u;
+      outBlocks[o + 7u] = 0u;
+    }
+    return;
+  }
+
   gateFlags[li] = still | (unsupported << 6u) | (both << 12u) |
     (changed << 18u) | (valid << 24u) | (stationary << 30u);
   workgroupBarrier();

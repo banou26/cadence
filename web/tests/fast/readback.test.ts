@@ -1,15 +1,32 @@
 import type { Gpu } from '../../src/device.ts'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
-import { fastOn } from '../../src/fast/index.ts'
+import { pipeline } from '../../src/device.ts'
+import { fastOn, fastPipes } from '../../src/fast/index.ts'
 
 vi.mock('../../src/device.ts', () => ({
-  pipeline: async (_: unknown, label: string) => label,
+  pipeline: vi.fn(async (_: unknown, label: string) => label),
   storage: (_: unknown, size: number) => ({ size, destroy() {} }),
   uniform: () => ({ destroy() {} }),
   bind: () => ({}),
 }))
 
 afterEach(() => vi.unstubAllGlobals())
+
+it.for([
+  ['amd', 'rdna-2', 1], ['amd', 'rdna-3', 1], ['amd', '', 0],
+  ['nvidia', 'blackwell', 0], ['apple', 'apple', 0], ['', '', 0],
+] as const)('selects the measured quality programs for %s %s', async ([vendor, architecture, tiledVotes]) => {
+  const build = vi.mocked(pipeline)
+  build.mockClear()
+  const device = {} as GPUDevice
+  await fastPipes({ device, adapter: { info: { vendor, architecture } } } as Gpu)
+  const steps = build.mock.calls.filter(([, , , , entry]) => entry === 'tileMean540' || entry === 'gate540')
+  expect(steps).toHaveLength(2)
+  for (const args of steps) {
+    expect(args[0]).toBe(device)
+    expect(args[3]).toEqual({ tiledVotes })
+  }
+})
 
 // A command trace can check both dependencies without requiring an adapter.
 // Distinct gate readings exercise offsets at the first join and final flush.

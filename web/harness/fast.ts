@@ -64,28 +64,62 @@ fn testCounts(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index)
   storeGate(id.x, lane, bits & 1u, (bits >> 1u) & 1u, (bits >> 2u) & 1u,
     (bits >> 3u) & 1u, (bits >> 4u) & 1u, (bits >> 5u) & 1u);
 }
+
+@compute @workgroup_size(16, 16)
+fn testNeighbours(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x < 956u && id.y < 536u) {
+    outBlocks[id.y * 956u + id.x] = nearbyUnsupported(id.x + 2u, id.y + 2u);
+  }
+}
 `
-    const pipe = await pipeline(device, 'check gate counts', code, {}, 'testCounts')
     const group: GPUBuffer[] = [storage(device, patterns)]
     const results = [6, 7, 9].map(index => {
       const buffer = storage(device, blocks * 32)
       group[index] = buffer
       return buffer
     })
-    dispatch(device, pipe, bind(device, pipe, group), [blocks])
     let differences = 0
-    for (const [kind, buffer] of results.entries()) {
-      const actual = new Uint32Array(await read(device, buffer))
-      const expected = new Uint32Array(actual.length)
-      for (let i = 0; i < patterns.length; i++) {
-        const flags = patterns[i]!
-        if (kind === 1) {
-          const base = (i >> 8) * 8
-          for (let k = 0; k < 5; k++) expected[base + k]! += (flags >> k) & 1
-        } else if (flags & (kind === 0 ? 32 : 2)) expected[i >> 5]! |= 1 << (i & 31)
+    const blank = new Uint32Array(blocks * 8).fill(0xa5a5a5a5)
+    for (const tiledVotes of [0, 1]) {
+      const pipe = await pipeline(device, 'check gate counts', code, { tiledVotes }, 'testCounts')
+      for (const buffer of results) device.queue.writeBuffer(buffer, 0, blank)
+      dispatch(device, pipe, bind(device, pipe, group), [blocks])
+      for (const [kind, buffer] of results.entries()) {
+        const actual = new Uint32Array(await read(device, buffer))
+        const expected = new Uint32Array(actual.length)
+        for (let i = 0; i < patterns.length; i++) {
+          const flags = patterns[i]!
+          if (kind === 1) {
+            const base = (i >> 8) * 8
+            for (let k = 0; k < 5; k++) expected[base + k]! += (flags >> k) & 1
+          } else if (flags & (kind === 0 ? 32 : 2)) expected[i >> 5]! |= 1 << (i & 31)
+        }
+        for (let i = 0; i < actual.length; i++) if (actual[i] !== expected[i]) differences++
       }
-      for (let i = 0; i < actual.length; i++) if (actual[i] !== expected[i]) differences++
     }
-    return { words: blocks * 24, differences, errors: [...uncaptured] }
+
+    // Expand the set pixels on a flat grid, independent of how the shader reads a neighbourhood.
+    const mask = new Uint32Array(60 * 34 * 8)
+    const expected = new Uint32Array(956 * 536)
+    for (let y = 0; y < 540; y++) {
+      for (let x = 0; x < 960; x++) {
+        if (random() > 0.04) continue
+        const tile = Math.floor(y / 16) * 60 + Math.floor(x / 16)
+        const lane = (y % 16) * 16 + x % 16
+        mask[tile * 8 + Math.floor(lane / 32)]! |= 1 << (lane % 32)
+        for (let j = Math.max(2, y - 1); j <= Math.min(537, y + 1); j++) {
+          for (let i = Math.max(2, x - 1); i <= Math.min(957, x + 1); i++) expected[(j - 2) * 956 + i - 2] = 1
+        }
+      }
+    }
+    const pipe = await pipeline(device, 'check neighbouring mask bits', code, {}, 'testNeighbours')
+    const words: GPUBuffer[] = []
+    const result = storage(device, expected.byteLength)
+    words[7] = result
+    words[8] = storage(device, mask)
+    dispatch(device, pipe, bind(device, pipe, words), [60, 34])
+    const actual = new Uint32Array(await read(device, result))
+    for (let i = 0; i < expected.length; i++) if (actual[i] !== expected[i]) differences++
+    return { words: blocks * 48, neighbours: expected.length, differences, errors: [...uncaptured] }
   } finally { device.destroy() }
 }

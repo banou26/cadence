@@ -367,9 +367,9 @@ onBoth('the pinned kernels\' words', (power) => {
 })
 
 onBoth('the experimental camera tracker', (power) => {
-  it('counts a whole block and places each pixel at the matching bit in both masks', async () => {
+  it('counts a whole block and checks every valid three by three mask neighbourhood', async () => {
     const r = await call(page, 'gateWords', [power])
-    expect(r).toEqual({ words: 6288, differences: 0, errors: [] })
+    expect(r).toEqual({ words: 12576, neighbours: 956 * 536, differences: 0, errors: [] })
   })
 
   it('follows a four-pixel pan and rejects a featureless repeat', async () => {

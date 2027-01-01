@@ -11,7 +11,7 @@ import { mapAsync } from '@banou/ponyfill/webgpu'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { around } from '../gate/evidence.ts'
 import { limitText } from '../gate/moved.ts'
-import { AUTO_SHARE, isGraphic, lastingOf, longOf, looksOf, OFF, SLOW, speedOf, stepBetween } from '../gate/order.ts'
+import { AUTO_SHARE, isGraphic, lastingOf, longOf, looksOf, medianOf, OFF, SLOW, speedOf, stepBetween } from '../gate/order.ts'
 import { H, SUPPORT, W } from '../host.ts'
 import { instantsOf } from '../record/timeline.ts'
 import { matrixOf, mul } from '../record/track.ts'
@@ -141,13 +141,6 @@ export const cornerDisp = (m: Affine2x3): number => {
     if (d2 > best) best = d2
   }
   return Math.sqrt(best) * 2
-}
-
-const medianOf = (arr: Float32Array, len: number): number => {
-  if (len <= 0) return 0
-  const copy = arr.subarray(0, len).slice().sort()
-  const mid = len >> 1
-  return len & 1 ? copy[mid]! : 0.5 * (copy[mid - 1]! + copy[mid]!)
 }
 
 /** Deterministic single-point consensus translation fit + 3-iter Huber IRLS. */

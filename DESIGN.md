@@ -1122,6 +1122,11 @@ count ties the current minimum the fit cannot win. A rejected candidate
 can leave the scoring order partially rearranged. Keep all samples,
 refinement sums, masks and final errors in the original order.
 
+For a median of point offsets or residuals, partition a copy at the
+upper middle value. For an even count, average it with the largest value
+in the lower partition in double precision. Only the active prefix
+counts. Preserve the typed sort order for negative zero and NaN.
+
 Submit the preceding pair's quality check before overwriting its older
 pyramid with the next drawing. Read its counts and the new corner flow
 in one mapping. Consume each check once, even when the new flow needs a

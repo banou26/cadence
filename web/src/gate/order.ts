@@ -149,12 +149,31 @@ export const rankOf = (count: number) => Math.trunc(0.3 * count) + 1
 /** layers.noise from its eight 30th percentiles: 3.6 times their median, within 3 to 8 codes. */
 export const noiseOf = (lows: number[]) => clip(3.6 * median(lows), 3 / 255, 8 / 255)
 
-/** The k-th smallest (from 1) of float32 values, exactly (torch.kthvalue): a selection in place on a copy (Hoare's
- * partition about the middle of three), linear in the count, not a sort. */
-export const kth = (values: Float32Array, k: number) => {
-  const v = Float32Array.from(values)
+/** Median of the first len float32 values, preserving the input and averaging an even pair in doubles. */
+export const medianOf = (values: Float32Array, len: number) => {
+  if (len <= 0) return 0
+  const v = values.slice(0, len)
+  const mid = len >> 1
+  // Typed sort places NaN last and negative zero first among equal zeros.
+  for (let i = 0; i < len; i++) {
+    if (Number.isNaN(v[i]) || Object.is(v[i], -0)) {
+      v.sort()
+      return len & 1 ? v[mid]! : 0.5 * (v[mid - 1]! + v[mid]!)
+    }
+  }
+  const upper = selectAt(v, mid)
+  if (len & 1) return upper
+  // The lower partition is unordered. Its maximum is the other middle value.
+  let lower = v[0]!
+  for (let i = 1; i < mid; i++) lower = Math.max(lower, v[i]!)
+  return 0.5 * (lower + upper)
+}
+
+/** The k-th smallest float32 value, counting from one as in torch.kthvalue. Preserves the input. */
+export const kth = (values: Float32Array, k: number) => selectAt(Float32Array.from(values), k - 1)
+
+const selectAt = (v: Float32Array, want: number) => {
   let lo = 0, hi = v.length - 1
-  const want = k - 1
   while (lo < hi) {
     const mid = (lo + hi) >> 1
     const a = v[lo]!, b = v[mid]!, c = v[hi]!

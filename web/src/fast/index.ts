@@ -171,31 +171,64 @@ export const fitTranslation = (
   const width = right - left, height = bottom - top
   const diameter2 = width * width + height * height
   const tight = diameter2 <= 0.35 * 0.35 && diameter2 <= thresh2
-  let bestMisses = n + 1
-  let bestClip = Infinity
-  let tx = tight ? dx[0]! : medianOf(dx, n)
-  let ty = tight ? dy[0]! : medianOf(dy, n)
-  // Each distinct point outside the central cluster can prove one miss.
-  // Use the subset only to reject a fit. Ties need the original summation order.
+  const mx = tight ? dx[0]! : medianOf(dx, n)
+  const my = tight ? dy[0]! : medianOf(dy, n)
+  let tx = mx, ty = my
+  let bestMisses = 0, bestClip = 0
+  const bounded = n <= MAX_CORNERS && thresh >= 0.1 && thresh <= 1 && Number.isFinite(diameter2)
   const edge = new Uint32Array(Math.ceil(n / 4))
   let count = 0
+  let norm = 0, zeros = 0, gx = 0, gy = 0
+  const radius = 0.1 * thresh
+  let xx = 0, xy = 0, yy = 0
+  // Score the median first. Each point contributes to at most one
+  // of the two estimates below, even if the probe list fills early.
   if (!tight) {
-    for (let i = 0; i < n && count < edge.length; i++) {
-      const x = dx[i]! - tx, y = dy[i]! - ty
-      if (x * x + y * y > 0.5 * thresh2) edge[count++] = i
+    for (let i = 0; i < n; i++) {
+      const x = dx[i]! - mx, y = dy[i]! - my
+      const d2 = x * x + y * y
+      const inlier = d2 <= thresh2
+      const r = inlier ? Math.sqrt(d2) : thresh
+      if (!inlier) bestMisses++
+      bestClip += r
+      if (count === edge.length) continue
+      if (d2 > 0.5 * thresh2) edge[count++] = i
+      else if (d2 === 0) zeros++
+      else {
+        const ux = x / r, uy = y / r
+        norm += r
+        gx += ux
+        gy += uy
+        const w = 0.5 / (r + radius)
+        xx += w * ux * ux
+        xy += w * ux * uy
+        yy += w * uy * uy
+      }
     }
   }
-  // Equal support still competes on total clipped residual. Visit the median first.
-  candidates: for (let c = tight ? n : -step; c < n; c += step) {
-    const cx = c < 0 ? tx : dx[c]!
-    const cy = c < 0 ? ty : dy[c]!
-    if (bestMisses < count) {
-      let probeMisses = 0
+  candidates: for (let c = tight ? n : 0; c < n; c += step) {
+    const cx = dx[c]!, cy = dy[c]!
+    if (cx === tx && cy === ty) continue
+    if (bestMisses <= count) {
+      let probeMisses = 0, cost = 0
       for (let z = 0; z < count; z++) {
         const i = edge[z]!
         const x = dx[i]! - cx, y = dy[i]! - cy
-        if (x * x + y * y <= thresh2) continue
-        if (++probeMisses > bestMisses) continue candidates
+        const d2 = x * x + y * y
+        if (d2 <= thresh2) cost += Math.sqrt(d2)
+        else if (++probeMisses > bestMisses) continue candidates
+      }
+      // When the probes already tie, every other point must be an inlier
+      // to win. Only skip clear losses. Close scores need the ordered sum.
+      if (bounded && probeMisses === bestMisses) {
+        const a = cx - mx, b = cy - my
+        const dist = Math.sqrt(a * a + b * b)
+        // For a residual r*u and offset p, the part of |r*u-p| beyond
+        // r-u.p is at least cross(u,p)^2 / (2*(r+|p|)). Accumulate at
+        // one radius, scaling down the bound for longer offsets.
+        const bend = a * a * yy - 2 * a * b * xy + b * b * xx
+        const inner = norm + zeros * dist - a * gx - b * gy + (dist <= radius ? bend : bend * (radius / dist))
+        if (dist <= 2 * thresh && probeMisses * thresh + cost + inner > bestClip + n * thresh * 1e-9) continue
       }
     }
     let misses = 0

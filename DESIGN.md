@@ -1114,9 +1114,25 @@ Only say that the share exceeds the limit when the reported value does.
 The experimental tracker fits each translation from the median and then
 the sampled displacements in order. Check up to a quarter of the points
 whose squared distance from the median exceeds half the squared cutoff.
-Stop scoring a candidate only after it has more misses than the leader.
-Otherwise score the full set in source order. Equal support can still win
-on clipped error. If the whole displacement box fits within both the inlier
+Reject a translation when the probes miss more points than the
+leader. When they tie, every remaining point must be an inlier to win.
+Bound the sum of those distances from below before scoring a tie.
+Count only points distinct from the probes. Ignore any tail left after
+filling the probe list. A point at the median contributes the distance
+D to the new offset p. For a nonzero residual r*u from the median
+with unit direction u, its distance from p is at least
+
+    r - dot(u, p) + cross(u, p)^2 / (2 * (r + D)).
+
+Squaring the distance and subtracting the squared projection leaves
+the squared cross product. The sum of the distance and projection is
+at most 2 * (r + D). Accumulate the quadratic term at one tenth of the
+cutoff and scale that term by this radius divided by D for longer
+offsets. This can only decrease the lower bound. Use the bound on
+finite displacements with at most 1020 samples, cutoff in [0.1, 1]
+and D no larger than twice the cutoff. Leave a rounding margin of
+1e-9 times the sample count times the cutoff. Score all remaining
+ties in source order. If the whole displacement box fits within both the inlier
 and unit-weight radii, every candidate gives the same first weighted mean.
 For similarity fits the first tie wins and at least 12 inliers are needed.
 When counting misses, test the previous misses first. As soon as the

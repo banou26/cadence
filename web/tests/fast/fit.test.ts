@@ -78,3 +78,34 @@ it('rejects translations that miss the final point before summing all residuals'
   expect(fit.inliers).toBe(n)
   expect(roots.mock.calls.length).toBeLessThan(n * 8)
 })
+
+it('bounds the clipped cost of a tied translation away from the median', () => {
+  const n = 320, zero = new Float32Array(n)
+  const x = Float32Array.from(zero, (_, i) => [0.25, 0, -0.25, 0][i % 4]!)
+  const y = Float32Array.from(zero, (_, i) => [0, 0.25, 0, -0.25][i % 4]!)
+  using roots = vi.spyOn(Math, 'sqrt')
+  const fit = fitTranslation(zero, zero, x, y, n)
+  expect(fit.m).toEqual([1, 0, 0, 0, 1, 0])
+  expect(fit.inliers).toBe(n)
+  expect(fit.sumSq).toBe(n / 16)
+  expect(roots.mock.calls.length).toBeLessThan(n * 8)
+})
+
+it('keeps a better translation when the probes leave room to improve support', () => {
+  const x = new Float32Array([0, 0.375, 0.125, -0.375, 0.125, 0.625, -0.25, -0.625, -0.125])
+  const zero = new Float32Array(x.length)
+  const fit = fitTranslation(zero, zero, x, x.map(v => -v), x.length)
+  expect(fit.mask).toEqual(new Uint8Array([1, 1, 1, 1, 1, 0, 1, 0, 1]))
+  expect(fit.m[2]).toBeCloseTo(-0.027968836324285092, 12)
+  expect(fit.m[5]).toBeCloseTo(0.027968836324285092, 12)
+})
+
+it('scales the residual bound down for a long offset from the median', () => {
+  const x = new Float32Array([0, -0.5, -0.375, 0.5, -0.5, 0.375])
+  const y = new Float32Array([-0.125, 0, 0.125, -0.125, 0, -0.125])
+  const zero = new Float32Array(x.length)
+  const fit = fitTranslation(zero, zero, x, y, x.length)
+  expect(fit.inliers).toBe(x.length)
+  expect(fit.m[2]).toBeCloseTo(-0.14074055082600354, 12)
+  expect(fit.m[5]).toBeCloseTo(-0.03167021341656379, 12)
+})

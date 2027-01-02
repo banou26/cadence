@@ -1141,6 +1141,16 @@ with the selected holds. Even when the display uses the check grid,
 apply the held share limit to the fractional outputs of the displayed
 core. Leave the whole instants out of both counts.
 
+On a translation track, a rest of more than four drawings next to
+a step of at least two full-size pixels can share one position. Each
+step in the rest must move at most 1/64 pixel, with at least 40
+matches, at least 90% support, enough corners and less than 0.02%
+change on the 540p grid. Every position must lie within 1/32 pixel
+of the first. Use the first position for the whole rest before
+constructing the curve. Keep the measured pairs, quality counts and
+overlap unchanged. This prevents a noisy final repeat from pulling
+the next movement into the still drawing.
+
 Only the reference worker can defer a linked shot for later checks.
 The fast worker returns complete readings for any attempt another
 setting can select. Changing settings uses those readings directly.

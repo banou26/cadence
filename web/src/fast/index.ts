@@ -16,7 +16,7 @@ import { AUTO_SHARE, isGraphic, lastingOf, longOf, looksOf, medianOf, OFF, SLOW,
 import { stepsBack } from '../gate/policy.ts'
 import { H, IDENTITY, SUPPORT, W } from '../host.ts'
 import { timeOf } from '../record/timeline.ts'
-import { curveOf, matrixOf, mul } from '../record/track.ts'
+import { curveOf, matrixOf, mul, REST } from '../record/track.ts'
 import fastWgsl from '../wgsl/fast.wgsl?raw'
 
 const W540 = 960
@@ -617,6 +617,33 @@ const NO_TRACK = 'no moving track was found'
 type Fit = PairMeta & { ok: number, normalized: boolean }
 
 const votes = (p: Fit) => Math.round(p.ok * p.inl)
+
+// Tracking noise can divide a long rest into short holds. The curve would
+// put the last knot between drawings and start the next pan too early.
+const settleRests = (matrices: Float64Array, pairs: Fit[], gates: GateRes[]) => {
+  let first = 0
+  let drift = 0
+  for (let i = 0; i <= pairs.length; i++) {
+    const p = pairs[i]
+    if (p && p.cornerStep1080 <= 1 / 64 && p.inl >= 0.9 && p.ok >= 40 && !p.lowCorners &&
+        gates[i]!.changedShare < STILL_1080_THR) {
+      const dx = matrices[9 * (i + 1) + 2]! - matrices[9 * first + 2]!
+      const dy = matrices[9 * (i + 1) + 5]! - matrices[9 * first + 5]!
+      drift = Math.max(drift, dx * dx + dy * dy)
+      continue
+    }
+    if (i - first >= REST && drift <= (1 / 32) ** 2 &&
+        ((pairs[first - 1]?.cornerStep1080 ?? 0) >= 2 || (p?.cornerStep1080 ?? 0) >= 2)) {
+      for (let j = first + 1; j <= i; j++) {
+        matrices[9 * j + 2] = matrices[9 * first + 2]!
+        matrices[9 * j + 5] = matrices[9 * first + 5]!
+      }
+    }
+    first = i + 1
+    drift = 0
+  }
+}
+
 const redrawSize = (g: GateRes) => g.changedShare >= 0.02 && g.changedShare < 0.35
 const steady = (p: Fit, g: GateRes) =>
   !p.lowCorners && p.inl >= 0.75 && votes(p) >= 20 && p.cornerStep1080 < 0.15 && g.changedShare < SUPPORT
@@ -1489,6 +1516,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
         matrices.set(cur, (i + 1) * 9)
       }
       const model: Track['model'] = anySim ? 'similarity' : maxCorner < 0.05 ? 'identity' : 'translation'
+      if (model === 'translation' && maxCorner >= 2) settleRests(matrices, pairMeta, rawGates)
       const track: Track = {
         model,
         support: 1,

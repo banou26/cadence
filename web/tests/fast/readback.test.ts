@@ -6,6 +6,7 @@ import { pipeline } from '../../src/device.ts'
 import { fastOn, fastPipes } from '../../src/fast/index.ts'
 import { outputsIn } from '../../src/record/index.ts'
 import { checkedAt, stepAt, timeOf } from '../../src/record/timeline.ts'
+import { matrixOf, runs, sample } from '../../src/record/track.ts'
 import { displayChoice, selectShot } from '../../src/stream/selection.ts'
 
 vi.mock('../../src/stream/engine.ts', () => ({ fastScan: true }))
@@ -44,6 +45,8 @@ type Grid = {
   motion: 'pan' | 'redraw' | 'jump' | 'opposed' | 'zoom' | 'turn' | 'cut' | 'secondary' | 'stationary' | 'drag' | 'blob' | 'mixed',
 }
 type Trial = {
+  steps?: number[]
+  changedAt?: number
   pause?: 'stepped' | 'continuous' | 'before' | 'after'
   stop?: number
   stopAfterGates?: number
@@ -64,7 +67,7 @@ type Trial = {
 }
 const run = async (count: number, {
   stop = Infinity, stopAfterGates = Infinity, fail = Infinity, retry = false, overlap, grid, area, small = false,
-  sample, full, detected, shifts, hits = 2000, hitSlot, priority, live = () => true, pause,
+  sample, full, detected, shifts, hits = 2000, hitSlot, priority, live = () => true, pause, steps, changedAt,
 }: Trial = {}) => {
   vi.stubGlobal('GPUBufferUsage', { UNIFORM: 1, COPY_DST: 2, COPY_SRC: 4, STORAGE: 8, MAP_READ: 16 })
   vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 1, STORAGE_BINDING: 2 })
@@ -150,7 +153,8 @@ const run = async (count: number, {
             const scattered = retry === 'redraw' && pair === 3
             for (let n = 0; n < (scattered ? 22 : 1020); n++) {
               // One disputed jump in a run of holds, then a real pan of one pixel per frame.
-              const dx = pause ? flag === 'blob' && n % 20 < 9 ? 3 : pause !== 'continuous' && pair === 6 ? 0 : 6
+              const dx = steps ? steps[pair]! / 2
+                : pause ? flag === 'blob' && n % 20 < 9 ? 3 : pause !== 'continuous' && pair === 6 ? 0 : 6
                 : retry === 'redraw' ? scattered ? 7 * (n + 1) : pair >= 7 ? 0.5 : 0
                 : retry === 'zoom' ? 0.5
                 : flag === 'jump' ? 80
@@ -188,7 +192,7 @@ const run = async (count: number, {
             if (at !== 1020 * 16 || size !== 60 * 34 * 8) throw new Error('Wrong vote range')
             const block = new Uint32Array(60 * 34 * 5)
             gates++
-            block[3] = overlap ? 9 : gates
+            block[3] = steps ? Number(changedAt === gates - 1) : overlap ? 9 : gates
             block[4] = 100
             if (sample === 'layer') block[2] = 2
             if ((full || sample === 'plain' || sample === 'graphic') && gates === 2) {
@@ -271,6 +275,35 @@ const run = async (count: number, {
     fast.destroy()
   }
 }
+
+it('keeps a long rest on the last drawing before a fast turn despite subpixel tracking noise', async () => {
+  const rest = [0.004, -0.004, 0.004, -0.004, 0.004, 0]
+  for (const reverse of [false, true]) {
+    const steps = [...rest, 12, -10, 8, 6, 4, 4]
+    if (reverse) steps.reverse()
+    const { r } = await run(steps.length + 1, { steps })
+    expect(r.verdict).toBe('moved')
+    const track = r.shot!.moved!.tracks[0]!
+    expect(runs(track)).toContainEqual(reverse ? [6, 12] : [0, 6])
+    expect(sample(track, 6)).toEqual(matrixOf(track, 6))
+    expect(sample(track, reverse ? 6.4 : 5.6)).toEqual(matrixOf(track, 6))
+    expect(Math.abs(sample(track, reverse ? 5.6 : 6.4)[2]! - matrixOf(track, 6)[2]!)).toBeGreaterThan(1)
+  }
+})
+
+it('preserves short holds, accumulated drift, redrawn detail and gradual departures', async () => {
+  for (const [rest, departure, changedAt] of [
+    [[0.004, -0.004, 0], 12, undefined],
+    [[0.012, 0.012, 0.012, 0.012, 0.012, 0], 12, undefined],
+    [[0.004, -0.004, 0.004, -0.004, 0.004, 0], 12, 3],
+    [[0.004, -0.004, 0.004, -0.004, 0.004, 0], 1, undefined],
+  ] as const) {
+    const steps = [...rest, departure, 6, 6, 6, 6]
+    const { r } = await run(steps.length + 1, { steps, changedAt })
+    expect(runs(r.track!)).toContainEqual([rest.length - 1, rest.length])
+    expect(matrixOf(r.track!, 1)[2]).toBeCloseTo(rest[0], 4)
+  }
+})
 
 it.for([30, 36, 40, 48, 60, 120] as const)('checks a whole pose between two source copies at %i fps', async rate => {
   for (const offset of [0, 1, 2]) {

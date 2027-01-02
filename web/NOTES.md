@@ -18327,3 +18327,27 @@ Check the leading share against all explainable textured blocks. With
 12/52 from one admitted the tie. Adding the unexplained fraction to
 twice the leading share matched integer comparisons for all 18663280
 possible count combinations with one to 480 textured blocks.
+
+## A pan that starts during a rest, 2 January 2027
+
+In one 1080p shake, e3552efd measured successive translations below
+0.006 pixels while the drawing was still. The final pair differed
+by less than 0.001 pixel in both axes. Its short hold moved the last
+whole drawing by 3.13 pixels as the curve led into a 12.07 pixel step.
+
+At one point in the lower right, the source moved down eight pixels
+without moving sideways. Full-size checks on five nearby patches in
+both directions preferred that displacement among 16641 candidates
+within 16 pixels on each axis at quarter-pixel steps. The planned
+positions moved right 1.68 pixels then left 3.01. The second step
+projected 0.94 pixels backwards along the first. Both steps were
+forward along the source motion.
+
+Replay the same recorded samples with a single position for the long
+rest. The whole drawing lands exactly on the source. The horizontal
+steps are now 1.52 and -1.97 pixels and the vertical steps 3.98 and
+2.85. Of 221 local observations on two overlapping grids, ten showed
+a correction of more than half a pixel along the previous step before
+the change and none after. These are point measurements on a single
+transition. The source has several motions and one camera transform
+cannot reproduce every path.

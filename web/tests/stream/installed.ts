@@ -9,7 +9,7 @@ import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { chromium, webkit } from 'playwright'
 import { selectVideo } from '../../tools/select-video.ts'
-import { checkScenes, installedChecks } from './scenes.ts'
+import { checkScenes, installedChecks, installedEngine } from './scenes.ts'
 import { checkSizes } from './sizes.ts'
 
 const { root, clip, engine, player, sizes, scenes } = installedChecks(process.argv.slice(2))
@@ -128,11 +128,9 @@ const check = async (page: Page, origin: string, fallback: boolean) => {
     assert.equal(await buffer.inputValue(), '500')
     await advanced.getByRole('button', { name: 'Reset' }).click()
     assert.equal(await buffer.inputValue(), '300')
-    const paths = await workerPaths()
-    assert(paths && paths.length === 1 && files.has(paths[0]!), 'Expected exactly one Cadence worker')
-    assert.match(paths[0]!, /\/(?:reference-)?worker-.*\.js$/)
-    const reference = paths[0]!.includes('/reference-worker-')
-    if (process.env.CADENCE_EXPECT_WORKER) assert.equal(reference ? 'reference' : 'fast', process.env.CADENCE_EXPECT_WORKER)
+    const engine = installedEngine(await workerPaths(), files)
+    const reference = engine === 'reference'
+    if (process.env.CADENCE_EXPECT_WORKER) assert.equal(engine, process.env.CADENCE_EXPECT_WORKER)
     assert.equal(await checks.getByRole('combobox').count(), reference ? 8 : 4)
     const percent = (label: string) => checks.getByRole('spinbutton', { name: label + ' (%)', exact: true })
     const limits = ['Frame error', 'Shot error', 'Independent motion', 'Skipped frames']

@@ -137,6 +137,14 @@ const cases: Scene[] = [
  * still have to come at the same times of the film. */
 export const SPEED = Number(process.env.CADENCE_SPEED ?? 1)
 
+/** Check which Cadence asset the installed player used across all of its seeks. */
+export const installedEngine = (paths: readonly string[] | undefined, files: ReadonlySet<string>) => {
+  const asset = paths?.[0]
+  assert(asset && new Set(paths).size === 1 && files.has(asset), 'Expected one Cadence worker URL across all runs')
+  assert.match(asset, /\/(?:reference-)?worker-.*\.js$/)
+  return asset.includes('/reference-worker-') ? 'reference' : 'fast'
+}
+
 /** Select suites for an installed player. An empty list runs every default case, undefined skips that suite. */
 export const installedChecks = (args: string[]) => {
   const only = args[0]?.startsWith('--') ? args[0] : undefined

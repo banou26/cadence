@@ -6,7 +6,17 @@ import { join } from 'node:path'
 import { expect, it } from 'vite-plus/test'
 import { append, frameOffset, intervalOf, windowOf } from '../../src/stream/window.ts'
 import { readScene, saveScene, videoEnd } from '../../tools/scene.ts'
-import { checkArchive, checkPan, checkPlayback, checkScenes, installedChecks, sceneDecision, sourceTimeline } from './scenes.ts'
+import { checkArchive, checkPan, checkPlayback, checkScenes, installedChecks, installedEngine, sceneDecision, sourceTimeline } from './scenes.ts'
+
+it('accepts new Cadence workers after seeks only when they load the same asset', () => {
+  const fast = '/assets/worker-abcd.js', reference = '/assets/reference-worker-efgh.js'
+  const loaded = new Set([fast, reference, '/assets/worker-subtitles.js'])
+  expect(installedEngine([fast, fast, fast], loaded)).toBe('fast')
+  expect(installedEngine([reference, reference], loaded)).toBe('reference')
+  for (const paths of [undefined, [], [fast, reference], ['/assets/worker-missing.js'], ['/assets/player.js']]) {
+    expect(() => installedEngine(paths, loaded)).toThrow()
+  }
+})
 
 it('can run the player alone without starting the size or private clip checks', () => {
   const args = ['app', 'live.mkv', 'chromium']

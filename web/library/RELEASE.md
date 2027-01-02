@@ -16,8 +16,11 @@ It accepts versions ending in `-alpha.N`. The license remains `UNLICENSED`.
 
 The script packs the copy, checks its file list, and runs an offline `npm publish --dry-run`
 with an explicit `--tag alpha`. It also installs that tarball into an empty TypeScript
-consumer and checks the ESM exports and both Vite worker URLs. Each worker must be a separate
-file on the page's origin with the same bytes as the build. No upload or registry change occurs.
+consumer and checks the ESM exports and Vite worker URLs. In alpha.36,
+`worker.js` and the compatibility import `fast-worker.js` must resolve to the
+same Fast asset. The previous worker ships separately as `reference-worker.js`.
+Both assets must load from the page's origin with the same bytes as the build.
+No upload or registry change occurs.
 
 On success the output contains `package/` and its verified tarball. Use that tarball
 for local integration tests.

@@ -9,10 +9,11 @@ const integrity = 'sha512-' + 'a'.repeat(86) + '=='
 const report = { name, version, integrity, filename: 'banou-cadence-' + version + '.tgz' }
 
 describe('the npm release archive', () => {
-  it('keeps the regular worker URL and makes the fast worker separately selectable', () => {
+  it('routes both standard and explicit fast imports to one file and keeps the reference worker selectable', () => {
     const manifest = JSON.parse(readFileSync(new URL('../library/package.json', import.meta.url), 'utf8'))
     expect(manifest.exports['./worker.js']).toBe('./dist/worker.js')
-    expect(manifest.exports['./fast-worker.js']).toBe('./dist/fast-worker.js')
+    expect(manifest.exports['./fast-worker.js']).toBe('./dist/worker.js')
+    expect(manifest.exports['./reference-worker.js']).toBe('./dist/reference-worker.js')
   })
 
   it('checks npm 11 and npm 12 reports against the local version', () => {

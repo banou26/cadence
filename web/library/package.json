@@ -17,7 +17,8 @@
       "import": "./dist/index.js"
     },
     "./worker.js": "./dist/worker.js",
-    "./fast-worker.js": "./dist/fast-worker.js"
+    "./fast-worker.js": "./dist/worker.js",
+    "./reference-worker.js": "./dist/reference-worker.js"
   },
   "files": ["dist"]
 }

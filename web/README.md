@@ -23,23 +23,24 @@ The [optional decoder](./decoder/README.md) supplies native planes for HEVC and 
 give the analyser only RGB. Cadence also prefers it for H.264 pictures above 2,073,600 pixels
 to keep large reads off the browser's playback path. It is distributed separately.
 
-## Build the experimental worker
+## Choose a worker
 
-`npm run build:lib` packages both `@banou/cadence/worker.js` (default)
-and `@banou/cadence/fast-worker.js` (experimental) in `library/dist/`.
-The build requires identical host code and two distinct standalone workers.
-For local comparisons, `npm run build:fast` builds the experimental pair
-as `index.js` and `worker.js` in `library/fast-dist/`. Each command leaves
-the other directory untouched. The fast worker measures motion from tracked
-corners and uses shorter overlapping sections. Its decisions, frame holds
-and device coverage can differ from the default.
+From alpha.36, `@banou/cadence/worker.js` uses **Fast**. It tracks corners
+between adjacent drawings and checks short overlapping sections. Import
+`@banou/cadence/reference-worker.js` for the previous worker, which checks
+individual output pictures. They can smooth different parts of the same pan.
+See [worker selection](library/GUIDE.md#choose-a-worker) for the differences.
 
-The experimental HEVC texture path is limited to Apple adapters.
-Other adapters use the optional decoder for HEVC. A worker's ready
-message identifies the available plane reader. The experimental
-analysis can also use textures from WebCodecs. For H.264 the fast worker
-keeps portable decoding whenever the native probe fails. On NVIDIA it
-keeps the verified plane reader even if the probe passes.
+`npm run build:lib` writes one host and both standalone workers to
+`library/dist/`. The existing `@banou/cadence/fast-worker.js` import aliases
+`worker.js`. If you copy assets directly, use `dist/worker.js` for Fast or
+`dist/reference-worker.js` for the reference worker. `npm run build:fast`
+still writes just the host and Fast to `library/fast-dist/`.
+
+Fast can scan WebCodecs textures directly. For HEVC this is limited to
+Apple adapters. For H.264 the native plane probe must pass first, and NVIDIA
+adapters keep the verified plane reader. A worker's ready message identifies
+the available plane reader.
 
 ## Publish an alpha
 

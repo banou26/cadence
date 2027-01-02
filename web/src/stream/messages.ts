@@ -38,22 +38,24 @@ export type CadenceEvent =
 export type CadenceCheck = 'edge' | 'blob' | 'stuck' | 'torn' | 'carried' | 'dragged'
 /** Skip just the flagged picture, leave the shot original, or keep the interpolation despite the warning. */
 export type CadenceAction = 'skip' | 'shot' | 'keep'
-/** Omitted checks use skip. Edge depth is in pixels, from 1 to 32, default 16. Percentages from 0 to 100
- * are inclusive. Omit them for the conservative defaults. */
+/** Omitted checks use skip. Fast reports blob, carried and dragged. The reference worker also checks
+ * edge, stuck and torn. Percentages from 0 to 100 are inclusive. Omit them for the conservative defaults. */
 export type CadenceChecks = Readonly<Partial<Record<CadenceCheck, CadenceAction>> & {
-  edgeDepth?: number, fallback?: boolean
+  /** Reference worker only. Edge depth in pixels, from 1 to 32, default 16. */
+  edgeDepth?: number
+  fallback?: boolean
   /** Percent of in-between pictures allowed to be held before falling back. Default 50. */
   heldPercent?: number
   /** Unsupported pixels allowed on one frame. Replaces the local blob test only when specified. */
   frameErrorPercent?: number
   /** Mean unsupported pixels across the shot, in percent. Default 1. */
   shotErrorPercent?: number
-  /** Reversed motions allowed among measured motions, in percent. Default 10. */
+  /** Reference worker only. Reversed motions allowed among measured motions, in percent. Default 10. */
   reversedPercent?: number
-  /** Check individual reversals even when the shot average passes. Default true. */
+  /** Reference worker only. Check individual reversals even when the shot average passes. Default true. */
   dragEverywhere?: boolean
   /** Allow a whole-image attempt despite this much independent motion, in percent. It replaces Auto's limit (3%, or 0.5%
-   * in a small video). Raising this limit can trigger checks on buffered shots and move drawings that should stay still. */
+   * in a small video). Raising this limit may move drawings that should stay still. */
   independentPercent?: number
 }>
 
@@ -86,7 +88,7 @@ export type Clock = {
   bufferMs?: number,
   /** Motion blur mode for newly drawn pictures. */
   motionBlur?: CadenceMotionBlur,
-  /** Enable overlapping analysis windows for complete shots longer than 360 frames. */
+  /** Use overlapping sections after 48 source frames with Fast or 360 with the reference worker. */
   pieces?: boolean,
   /** First frame of the shot the page has actually shown in this epoch. */
   joined?: number,

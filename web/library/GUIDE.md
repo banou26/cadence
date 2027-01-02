@@ -5,21 +5,20 @@ already receives. On a checked pan, tilt or zoom, it repositions the source draw
 [selected picture rate](#picture-rate), 60 pictures per second by default.
 The video element supplies every other picture, the playback clock and the sound.
 
-The examples and analysis details below describe the default worker.
-An [experimental fast worker](#experimental-fast-worker) is available separately.
+**From alpha.36, `@banou/cadence/worker.js` uses Fast.** The examples use this
+default. To keep the earlier analysis, [choose the reference worker](#choose-a-worker).
 
 There is no analysis file, filename match, media URL, upload or persistent analysis cache. The first run
-starts with an empty timeline. Analysis looks ahead in buffered video. It needs the next cut or the end of
-the stream to check a complete shot, so playback can reach a shot before it is ready.
+starts with an empty timeline. Analysis looks ahead in buffered video. Fast can
+check [sections of a shot](#long-shots) before the next cut. A cut or the end of
+the stream closes the remaining section.
 
-Cadence never pauses the video to catch up. Picture checks already running can finish up to two seconds
-into a pan if at least half the pan and a second of video remain. Cadence leaves a shot original when the
-last shots show that it could not be checked in time. Until the video ends, a pause or a jump back can give
-such a shot another chance, if it has at most 360 frames. Where the analysis would stay behind playback, Cadence
-skips ahead to where it has time again, and the part it leaves out stays original. The final shot can start its
-checks during playback while at least a second remains. On a short clip, pausing can give the worker time to finish.
-A camera move that changes its speed or sways can escape the first search. When no other shot waits, Cadence
-searches a shot without a camera move once more, from each frame to the next.
+Cadence never pauses the video to catch up. Fast normally finishes a section
+before playback reaches it. At normal speed or slower it can still join the
+opening section if at least half the section and one second remain. Both
+workers can check the final shot during playback while at least a second remains.
+If the worker falls behind, it skips ahead and the original video keeps playing.
+A pause or jump back can give a buffered whole shot another chance.
 
 When entering a pan already on screen, including after a pause, seek or mode change, the overlay waits
 for a whole source picture it can match to the video surface. This also applies when the pan passed
@@ -72,49 +71,43 @@ Other bundlers can copy `dist/worker.js` from the installed package to a public 
 its URL to `attachCadence`. Give the worker a new URL whenever the library changes so the browser loads
 both files from the same build. The worker can start additional workers at that URL for portable decoding.
 
-### Experimental fast worker
+### Choose a worker
 
-Keep `@banou/cadence/worker.js` for the default analysis. To try the fast worker,
-replace the worker import in either example with this one.
+| Worker | Import from `@banou/cadence/` | File to copy | How it checks motion |
+| --- | --- | --- | --- |
+| Fast (default) | `worker.js` | `dist/worker.js` | Tracks corners in both directions and checks adjacent drawings. |
+| Reference | `reference-worker.js` | `dist/reference-worker.js` | Links motion across the shot and checks individual output pictures. |
+
+The existing `@banou/cadence/fast-worker.js` import is an alias for the default.
+If your build copied `dist/fast-worker.js` directly, update that path to `dist/worker.js`.
+To use the previous analysis, replace the worker import in either example.
 
 ```ts
-import workerUrl from '@banou/cadence/fast-worker.js?no-inline&url'
+import workerUrl from '@banou/cadence/reference-worker.js?no-inline&url'
 ```
 
-Other bundlers can serve `dist/fast-worker.js`. Pass its URL to the same
-`attachCadence` function. Use one worker per attachment. Switching engines requires a
-fresh attachment and the original input events. The player's built-in hook keeps its own worker.
+Both workers use the same `attachCadence` function, renderer and playback
+settings. They can smooth different shots and hold different pictures.
+Switching engines requires a fresh attachment and the original input events.
+If analysis fails, the original video continues. Cadence never switches
+workers automatically. The player's built-in hook uses its own bundled version.
 
-The fast worker skips motion fitting for sections shorter than five drawings.
+Fast skips motion fitting for sections shorter than five drawings.
 It can also stop after checking the first pair and sampling the section for
 motion. In those cases it keeps the original drawings and omits the
 unmeasured independent motion percentage.
 
-The fast worker tracks corners and checks motion between adjacent drawings. With
-`longShots` enabled, it can decide the first 36 drawings once it has seen the shot
-continue past 48. Sections overlap by 12 drawings on each side. It can also read
-video textures directly on supported devices. Which shots are smoothed and which
-pictures stay original can differ from the default. If analysis fails, the original
-video continues. Cadence never loads the other worker automatically.
-
-During a rapid pan, the fast worker can start from a large shift measured
+During a rapid pan, Fast can start from a large shift measured
 while looking for scene cuts. Each corner still needs a measurement in
 both directions. If different parts of the picture move against each
 other, Auto can keep the affected instants on their original drawings
 and resume smoothing when the motion agrees again. A long pause before
 a pan stays still even when the measured positions differ slightly.
 
-With the fast worker, Custom keeps every warning on a pair of drawings
-unless the relevant check allows it. Use `carried` for stationary detail,
-`dragged` for motion against the camera and `blob` for an unsupported patch.
-A frame error limit replaces the local patch check. Corner votes detect
-direction directly and do not measure the percentage of pixels reversing
-between output pictures. A foreground moving against a pan can also
-prevent smoothing for the whole section. An explicit `independentPercent`
-overrides that section decision. The `dragged` setting still applies to
-individual pairs. Only the Keep preset can release warnings for a
-camera step over 150 pixels at 1080p or a second motion track. A cut or
-redraw without a verified camera step stays original in every mode.
+The reference worker can look again at a whole shot where the first search
+missed a change of speed or a sway. When no other shot waits, it checks
+adjacent drawings. Picture checks already running can finish up to two seconds
+into a pan if at least half the pan and one second of video remain.
 
 ## Use the existing player engine
 
@@ -294,70 +287,101 @@ in the video or a busy page can still interrupt interpolation.
 
 ## Long shots
 
-Cadence analyses shots longer than 360 source frames by default. At 24 fps
-that is 15 seconds. It checks sections of about five seconds with one second
-of overlap on each side. Each section has its own decision. A pan can start
-or stop looking smooth partway through a shot. If adjacent measurements
+With `longShots` on (default), Cadence can analyse a shot in overlapping sections.
+At 24 fps, Fast can decide the first 1.5 seconds once the shot continues
+past two seconds of buffered video. Playback can start immediately.
+
+| Worker | Start dividing after | Full section | Margin on each side |
+| --- | ---: | ---: | ---: |
+| Fast | 48 drawings | 36 drawings | 12 drawings |
+| Reference | 360 drawings | 120 drawings | 24 drawings |
+
+The final section takes any remaining drawings. The checks include the available
+margins, but only the section's own pictures enter playback. If adjacent measurements
 disagree by more than a pixel at a corner, Cadence leaves the in-between
-pictures at that join original.
+pictures at that join original. A pan can start or stop looking smooth mid-shot.
 
-Pass `longShots: false` when attaching, or call `cadence.setLongShots(false)`
-to leave long shots original. Switching back on can restore sections already
-checked in the buffer. It cannot recover pictures discarded while analysis
-was off. Seeking into a shot leaves its incomplete opening original.
-
-For long shots the checks below apply to each section including its margins.
-Only the section's own pictures enter playback. If a section was declined
-for independent motion before its picture checks ran, raising the limit
-later cannot recover that section without a new analysis.
+Pass `longShots: false` when attaching to analyse complete shots up to 360
+drawings as a whole and leave longer shots original. Calling
+`cadence.setLongShots(false)` also disables already divided sections.
+Switching back on can restore checked sections still in the buffer. It cannot
+recover discarded pictures. Seeking into a shot leaves its incomplete opening original.
 
 ## Control the display
 
 Choose `mode` when attaching, or call `cadence.setMode(mode)` while playing.
+For a shot divided into sections, each section gets its own decision.
 
 | Mode | Picture |
 | --- | --- |
 | `auto` (default) | Keep flagged frames original. Keep the whole shot original if more than half the in-between pictures fail. |
-| `strict` | Keep the whole shot original if even one picture is flagged. An edge defect counts once it reaches 8 pixels into the frame here, and 16 in Auto. |
+| `strict` | Keep the whole shot original if even one picture is flagged. |
 | `original` | Hide all enhancement while continuing to analyse the stream. |
 | `keep` | Interpolate verified camera moves despite independent motion, frame errors and shot error. This can move drawings that should stay still or show other artifacts. |
 
 You can also give `mode` or `setMode` an object. Each check accepts `'skip'` (original frame), `'shot'`
 (original shot) or `'keep'` (interpolate despite the warning). Omitted checks use `'skip'`. A picture beside a skipped one
-is skipped too where the picture would step back between them. For example,
-this keeps the original shot if it would tear a drawing and uses a more sensitive edge check.
+is skipped too where the picture would step back between them. This example keeps
+the original shot if interpolation would move detail that should stay still.
 
 ```ts
 import type { Cadence } from '@banou/cadence'
 
 export function chooseChecks(cadence: Cadence) {
-  cadence.setMode({ torn: 'shot', edgeDepth: 4 })
+  cadence.setMode({ carried: 'shot' })
 }
 ```
 
 | Option | Meaning |
 | --- | --- |
-| `edge` | Missing or mismatched detail at the edge of a frame |
-| `blob` | A patch with too many invented pixels |
-| `stuck` | Moving detail left in place |
-| `torn` | A torn outline or moving drawing |
+| `blob` | A patch with too many pixels the measured motion cannot explain |
 | `carried` | Motion applied to a drawing that should stay still |
-| `dragged` | A change in motion that the interpolation reverses. Normally `'skip'` requires a reversal at a neighbouring change too. Across a short hold, most of the motion at the two steps together must reverse. |
-| `edgeDepth` | Minimum depth at which an edge defect counts, an integer from 1 to 32 pixels, default 16 |
+| `dragged` | A change in motion that interpolation reverses |
 | `fallback` | Keep the shot original when the skipped share exceeds `heldPercent`, default true |
 | `heldPercent` | Maximum share of skipped in-between pictures before fallback, default 50 |
-| `frameErrorPercent` | Maximum share of unsupported pixels on an in-between picture. Overrides the `blob` test for a 15 by 15 pixel patch with more than 100 unsupported pixels. Omit to keep that test. |
+| `frameErrorPercent` | Maximum share of unsupported pixels on an in-between picture. Overrides the local `blob` test. |
 | `shotErrorPercent` | Maximum mean share of unsupported pixels over all in-between pictures, including skipped ones, default 1 |
-| `reversedPercent` | Maximum share of the moving detail that is taken back at a change of source frame, default 10 |
-| `dragEverywhere` | With `dragged: 'skip'`, check each change of source frame even when the shot average passes, default true |
 | `independentPercent` | Maximum share of the picture that holds still or follows another motion during a camera move. Omit for Auto's test, which requires less than 3%, or 0.5% in a small video. |
 
 All percentages take numbers from 0 to 100, including decimals. A value exactly at a custom limit
 passes that check. For example, to allow up to 3% unsupported pixels both on one frame and across the shot,
-call `cadence.setMode({ frameErrorPercent: 3, shotErrorPercent: 3 })`. A pixel is unsupported when neither
-source frame accounts for its colour at that position under the measured motion. A compact visible defect
+call `cadence.setMode({ frameErrorPercent: 3, shotErrorPercent: 3 })`. Unsupported pixels disagree with
+what neighbouring drawings show under the measured motion. A compact visible defect
 can fit within a small percentage. Other checks continue to apply. Setting `blob` to `'keep'` leaves the
 shot average in force. Setting it to `'shot'` rejects the whole shot if any frame crosses the frame limit.
+
+### Fast checks
+
+Fast uses the measurements on adjacent drawings for all in-between pictures
+of that pair. It keeps each warning unless the relevant check allows it.
+An explicit frame error limit replaces only the local patch test. A second
+motion track or a camera step over 150 pixels at 1080p still holds the affected
+pictures unless the viewer selects the Keep preset. An unverified step at a
+cut or redraw stays original in every mode.
+
+Fast detects reversals from the direction of tracked corners. A foreground
+moving against a pan can also prevent smoothing for the whole section, even
+below Auto's independent motion limit. An explicit `independentPercent`
+can override that section decision on a measured attempt. The `dragged`
+setting still applies to individual pairs.
+
+### Reference checks
+
+The reference worker checks the pixels of each proposed picture. Its local
+`blob` test flags more than 100 unsupported pixels in a 15 by 15 patch.
+The following controls apply only to this worker.
+
+| Option | Meaning |
+| --- | --- |
+| `edge` | Missing or mismatched detail at the edge of a frame |
+| `stuck` | Moving detail left in place |
+| `torn` | A torn outline or moving drawing |
+| `edgeDepth` | Minimum depth at which an edge defect counts, an integer from 1 to 32 pixels. Auto and Custom use 16 by default. Strict uses 8. |
+| `reversedPercent` | Maximum share of moving detail taken back at a change of source frame, default 10 |
+| `dragEverywhere` | With `dragged: 'skip'`, check each change of source frame even when the shot average passes, default true |
+
+Normally `dragged: 'skip'` requires a reversal at a neighbouring change too.
+Across a short hold, most of the motion at the two steps together must reverse.
 
 With `dragged: 'skip'`, one step that reverses most of the moving detail and exceeds
 `reversedPercent` can also cause a skip in three cases.
@@ -372,27 +396,36 @@ With `dragged: 'skip'`, one step that reverses most of the moving detail and exc
   position halfway through the hold. Beyond the first or last such position, Cadence skips
   pictures where extending the adjacent step would move a corner by more than half a pixel.
 
-Independent motion is a separate measurement. Auto requires less than 3%, and less than 0.5% in a video of up
-to 960 pixels wide or 540 high, where thin lettering is too soft to be found. Credits, a caption, black bars
-or another graphic that stands still stays where it is while the picture moves behind it. Such a graphic can hide
-ground that no neighbouring picture shows. An in-between picture is skipped where that ground would show more than half
-a pixel off, so under a fast camera large text can leave the whole shot original.
-On a shot Auto leaves original for its independent motion, Keep and your own limit check
-the pictures only when the fastest motion is at least 0.6 pixel a frame and the camera move covers at least
+### Independent motion
+
+Auto requires less than 3% independent motion. The limit drops to 0.5% for
+video up to 960 pixels wide or 540 high, where thin lettering is harder to
+detect. Both workers try to keep fixed graphics such as credits and black
+bars in place. When a large graphic hides the background, the reference
+worker holds pictures where that area would be more than half a pixel off.
+
+The reference worker can defer checking a whole shot Auto declines for
+independent motion. To check it under Keep or a custom limit, the fastest
+motion must reach 0.6 pixel a frame and the camera move must cover at least
 0.6% of the picture.
 If all sampled steps favor stationary detail on at least 0.5% of the picture,
 the proposed move needs three direct matches between adjacent source pictures.
 This check applies when there are at least three distinguishable steps to sample.
 If the motion fails this check, the whole shot stays original even in Keep.
+Divided sections have no deferred pass.
+
 The Keep preset allows both independent motion and shot error up to 100%. Choosing `'keep'`
 for each individual check in Custom still respects Custom's separate percentage limits.
 For example, `cadence.setMode({ independentPercent: 5 })` lets Cadence check a whole-picture move
 even where 4.5% of the frame appears to hold still. This can move a drawing that should stay in place.
-It never enables the layered renderer. When you raise the limit or choose Keep, the worker can finish
-the frame checks for a buffered camera move it previously declined for independent motion. It reuses
+It never enables the layered renderer. Fast applies the new setting to its
+existing pair measurements. When you raise the limit or choose Keep, the
+reference worker can finish deferred checks for a buffered camera move. It reuses
 the measured tracks, reads the buffered packets again and verifies the pictures. Playback continues
 on the original while the checks run. Pausing can give a current shot more time. Lowering or removing
 the limit immediately rechecks eligibility. Unverified pictures and incomplete checks stay original.
+
+### Plans, decisions and statistics
 
 Invalid options throw before changing the current mode.
 `cadence.plans()` returns the selected shots in the current buffer, each with `start` and `end` in seconds,
@@ -422,8 +455,8 @@ counts section events. `shots` counts each reported parent once, even if the
 first section left the buffer before it could be reported. `approved` counts
 the parent once if Auto approved any reported section. `held` counts Auto's flagged outputs.
 A shot analysed again in a new run counts again. A shot left for lack of time can still convert after a pause
-or a jump back, and one without a camera move after a second search. Only `plans()` and `decisions()` show that:
-its event and these counters stay as they were.
+or a jump back. The reference worker can also find a camera move on a second search.
+These updates appear in `plans()` and `decisions()`. Events and counters stay as they were.
 `received` counts active pictures delivered to the page, `shown`
 counts transfers to the visible canvas including unmodified source copies, `queued` counts waiting pictures, `expired` counts late or excess
 pictures and pictures passed over while matching a late start, and `discarded` counts interruptions
@@ -446,7 +479,8 @@ the pan.
 once available. Cadence uses the declared BT.601 matrix or defaults to BT.709
 until it can compare colours. The `srgb` variants match a measured brightness curve.
 The `truncated` variants compensate for a player dropping the low bits of ten-bit video.
-These adjustments affect display only. The motion checks always use the original source planes.
+These adjustments affect display only. Fast can measure motion from video textures or decoded
+planes. The reference worker uses decoded planes.
 
 When entering mid-pan, the surface timestamp usually identifies the drawing. If that timestamp lags
 by more than a frame and a half, Cadence needs both a matching presentation timestamp and matching
@@ -473,9 +507,10 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   24000/1001 fps timeline. Decimal 23.976 timestamps are also supported. At a nominal rate of
   60 pictures per second the target is 2.5 pictures per source frame. Every rate uses the
   actual presentation timestamps.
-- The worker measures the complete picture on a 1920 by 1080 grid, then moves the
-  original drawing at its display size. It preserves the aspect ratio, including
-  anamorphic video. A square-pixel 4K UHD video gets a 3840 by 2160 overlay.
+- Both workers use 1920 by 1080 analysis coordinates. Fast tracks corners on
+  a 960 by 540 grid. Both move the original drawing at its display size
+  and preserve the aspect ratio, including anamorphic video. A square-pixel
+  4K UHD video gets a 3840 by 2160 overlay.
   The overlay scales down proportionally above 8,388,608 pixels or 8192 pixels
   on a side. A 7680 by 4320 input uses a 3840 by 2160 overlay.
   The video element always keeps the original. One decoded picture
@@ -490,6 +525,10 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   loads only when needed. Replace older decoder files when upgrading. A decoder
   without the `dimensions` export supports only 1920 by 1080. The module assumes
   limited-range BT.709 when the bitstream omits the colour tags.
+- Fast can scan WebCodecs textures directly on supported hardware. H.264
+  requires a successful native plane probe and NVIDIA adapters keep the
+  plane reader. HEVC texture scans are limited to Apple adapters. Still
+  supply the decoder for HEVC. Rendering needs the decoded planes.
 - H.264 needs an IDR picture at least every 480 frames (20 seconds at 24 fps). Open-GOP H.264 (x264
   `--open-gop`), whose later random access points are not IDR pictures, therefore stays original. When
   480 frames arrive after an IDR picture without another one, the host gets `original` with the reason
@@ -516,40 +555,32 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
 - Auto leaves a shot original when 3% of the picture or more holds still or moves on its own (0.5% in
   a video of up to 960 pixels wide or 540 high). It also checks for fixed
   patterns that could flicker when the camera moves by exactly one repeat.
-  The frame checks support up to eight moving tracks plus the stationary track.
-  Shots beyond that track limit and incomplete shots
-  stay original. Checking resumes at the next shot. Unsupported formats stay original.
+  Fast checks a single camera track and looks for conflicting motion.
+  The reference worker can check up to eight moving tracks plus the stationary track.
+  Incomplete shots and unsupported formats stay original.
   Slow hardware can leave more shots original. WebGPU availability alone cannot guarantee 60 fps.
 - During a pan, a change of pose can pull the camera sideways. A turn
-  can also look like a new pose. Cadence rechecks doubtful steps on the
+  can also look like a new pose. The reference worker rechecks doubtful steps on the
   same part of the picture, both for continuous pans and for pans that
   move every two or three drawings. At a fade it checks several steps
   together. If the film confirms a rest where the camera was expected
-  to start or finish moving, the drawing stays in place. Cadence keeps
+  to start or finish moving, the drawing stays in place. The reference worker keeps
   two camera estimates separate when combining them would turn a
   measured stop into a brief movement back.
-- When a zoom changes speed and the tracker loses the painting, Cadence can
+- When a zoom changes speed and the tracker loses the painting, the reference worker can
   measure adjacent drawings again over the whole picture. This requires one
   clearly dominant zoom. The recovered move ends where the drawings no longer
   confirm it.
-- A shot whose independent motion reads within a fraction of a point of Auto's limit on one graphics card
-  can be decided differently on another. When that limit was 0.5%, on seven measured episodes (5,444
-  shots), a Mac with an Apple GPU and a PC with an RTX 5090 decided 4 shots differently, apart from
-  shots given up for time.
-- The offline converter allows less than 0.5% of independent motion, so Auto converts pans that it leaves
-  original. The small part of the picture that does not follow the camera is then carried with it on the
-  pictures between source frames. In eight episodes about 100 shots convert this way. Text, bars or another
-  graphic standing still over the moving picture stays in place, or the shot stays original. In the middle of a
-  move Auto can miss one that shows for up to 0.6 seconds (a small one 0.8), or up to 1.5 in a shot of 15 seconds.
-  It can also miss one that the camera carries by less than a pixel or two while it shows. The pictures in which a
-  missed one would shake by half a pixel or more stay original, but for a few while it is still faint. In a video of
-  up to 960 pixels wide or 540 high they do only from 3 pixels of a 1080p picture on.
+- A shot near Auto's independent motion limit can get different decisions
+  on different graphics cards. The offline converter uses 0.5% at all sizes.
+  In a moving picture, short-lived or faint text can escape detection and
+  move with the camera. Compare against Original if an overlay seems to shake.
 - The stream retains at most 90 seconds or 256 MiB of compressed video. Chrome itself refuses to hold more
   than about 150 MB of a video. `@banou/media-player` up to 0.10.85 then restarts its stream about once a
   second, so above about 25 Mb/s most shots stay original there. Later versions wait for room instead.
   Input waiting for the worker is capped at 48 MiB. With WebCodecs, analysis and display share up to 180
   decoded frames within 640 MiB during active scans. At most 120 spare frames remain when idle.
-  The checks of a shot can also keep copies of the frames they compare, up to
+  The reference worker's checks can also keep copies of the frames they compare, up to
   86 where one part stands still, 267 MB at 1080p and 535 MB at 10 bit or 4K, and about 105 where another part moves on
   its own. The display can take an entire checked shot when it is ready to start preparation, or
   at the end of the video. Otherwise the scanner can reuse the space immediately. With

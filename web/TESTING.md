@@ -25,13 +25,14 @@ separate label. A worker that stops before judging a shot leaves a failed record
 
 Set `CADENCE_OUT` to a fresh results directory for the GPU run. Set `CADENCE_GOLDEN` to the reference arrays and `CADENCE_POLICY_GOLDEN` to the policy cases. Tests that need missing fixtures can be skipped. `CADENCE_HOLD` lists files that prevent a run, separated by `:`. The rig uses Chrome's normal WebGPU features unless `CADENCE_DEVELOPER=1` is set.
 
-To verify the actual installed packages, build the [example](../examples/media-player/README.md) and run
-the following from `web/`. Use the file path printed by the first command as `$clip`. On Linux run the
-last command through `rig/run.sh` inside the memory cap.
+Build the [example](../examples/media-player/README.md) and run the following from
+`web/`. Use the file path printed by the first command as `$clip`. On Linux run
+the last command through `rig/run.sh` inside the memory cap. The default build
+uses Fast from alpha.36.
 
 ```sh
 "$cap" -m 12 cadence-clip ../run tests/stream/clip.py
-"$cap" -m 12 cadence-installed npm run test:player -- ../examples/media-player "$clip"
+"$cap" -m 12 cadence-installed npm run test:player -- --player ../examples/media-player "$clip"
 ```
 
 On a Mac with WebGPU, append `webkit` after `"$clip"` to exercise the same flow in WebKit.
@@ -39,11 +40,13 @@ The check opens the built app, supplies only the generated file, seeks beyond th
 checks the pictures, mode switches and playback buffer, revisits the buffered ending, and plays again without WebGPU.
 It rejects any request for video or analysis data. Only the checker knows when the synthetic pans start.
 
-To run just this player check, use `npm run test:player -- --player ../examples/media-player "$clip"`
-under the same cap. This exits after the live and fallback checks. Run the sizes and saved scenes
-separately with `test:sizes` and `test:scenes` when distributing them across machines.
+The `--player` option stops after live playback and fallback. The size and
+scene expectations below use the reference worker. Build the example
+with `npm run build -- --mode reference` and repeat the command without
+`--player` for the full reference check, or use `test:sizes` and `test:scenes`
+separately. Run `npm run build` again to return to Fast.
 
-The installed check also generates short versions of the synthetic pan from 176 by 144
+The full reference check also generates short versions of the synthetic pan from 176 by 144
 through UHD, including both 480-line and 576-line anamorphic video. It verifies the
 output dimensions, aspect ratio, all 150 delivered pictures and one continuous visible
 interval. It measures the pan distance in the pixels of the first in-between after a
@@ -81,9 +84,10 @@ From `web/`, run the following with a local reference directory and the
 decoder that matches the build. This optional check runs one clip at a
 time in a fresh worker on a visible pause, with Auto and long shots on.
 It compares all shot events and the final decisions and plans, including
-the output positions held after a closer search. Keep clips and reference
-data outside Git. The reference machine and browser should match the
-test machine and browser for exact numerical comparisons.
+the output positions held after a closer search. Keep clips and expected
+data outside Git. Match the worker, machine and browser that produced
+the expected decisions. Use `library/dist/reference-worker.js` for decisions
+recorded with the default worker through alpha.35.
 
 ```sh
 "$cap" -m 12 corpus node tests/stream/corpus.ts "$CORPUS" library/dist/worker.js "$CADENCE_DECODER"
@@ -104,6 +108,8 @@ rejects missing, extra or changed input and incomplete output.
 
 Keep private clips outside the checkout. The [case list](tests/stream/scenes.ts) records
 the original shot edges in milliseconds, video fingerprints, settings and expected decisions.
+These counts apply to the reference worker. Fast uses shorter sections and
+different checks. Compare its decisions at the same source timestamps.
 The installed player gets only the short MKV. The test pauses playback for analysis, verifies
 both cuts and the planned output and hold counts, then watches for gaps on the playing surface.
 A missing or changed clip, a missed analysis deadline or a disabled worker fails the check.
@@ -124,7 +130,7 @@ example with the code under test. From `web/` with the memory cap above, run
 
 ```sh
 CADENCE_CLIPS="${CADENCE_CLIPS:-$HOME/.local/share/cadence/regressions}"
-(cd ../examples/media-player && "$cap" -m 12 scenes-install npm run pack:local && "$cap" -m 12 scenes-build npm run build)
+(cd ../examples/media-player && "$cap" -m 12 scenes-install npm run pack:local && "$cap" -m 12 scenes-build npm run build -- --mode reference)
 "$cap" -m 12 scenes npm run test:scenes -- ../examples/media-player "$CADENCE_CLIPS" chromium
 ```
 

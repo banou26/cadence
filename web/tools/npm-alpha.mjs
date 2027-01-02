@@ -29,7 +29,7 @@ try {
   cpSync(join(library, 'dist'), join(stage, 'dist'), { recursive: true })
   writeFileSync(join(stage, 'package.json'), JSON.stringify(pkg, null, 2) + '\n')
   const packed = packedRelease(npm(stage, 'pack', '--json', '--pack-destination', scratch), pkg)
-  const files = ['README.md', 'package.json', 'dist/index.js', 'dist/worker.js', 'dist/fast-worker.js', 'dist/index.d.ts', 'dist/messages.d.ts', 'dist/colour.d.ts']
+  const files = ['README.md', 'package.json', 'dist/index.js', 'dist/worker.js', 'dist/reference-worker.js', 'dist/index.d.ts', 'dist/messages.d.ts', 'dist/colour.d.ts']
   assert.deepEqual(packed.files.map((f) => f.path).sort(), files.sort())
   const tarball = join(scratch, packed.filename)
   const dry = JSON.parse(npm(stage, 'publish', tarball, '--dry-run', '--tag=alpha', '--access=public', '--json'))
@@ -40,21 +40,22 @@ try {
   npm(consumer, 'install', '--no-save', '--package-lock=false', tarball)
   const installed = join(consumer, 'node_modules', pkg.name)
   for (const file of files) assert(readFileSync(join(installed, file)).equals(readFileSync(join(stage, file))), file)
-  const workerSource = readFileSync(join(installed, 'dist/worker.js'), 'utf8')
-  const fastSource = readFileSync(join(installed, 'dist/fast-worker.js'), 'utf8')
-  assert(fastSource && fastSource !== workerSource, 'Expected a distinct fast worker')
+  const fastSource = readFileSync(join(installed, 'dist/worker.js'), 'utf8')
+  const referenceSource = readFileSync(join(installed, 'dist/reference-worker.js'), 'utf8')
+  assert(fastSource && fastSource !== referenceSource, 'Expected distinct Fast and reference workers')
   for (const name of ['source/check', 'link/places']) {
     const bytes = readFileSync(join(web, 'src', name + '.wasm'))
     assert(WebAssembly.validate(bytes), 'Invalid module ' + name)
     const encoded = bytes.toString('base64')
-    assert(workerSource.includes(encoded), 'Missing inline module in the regular worker: ' + name)
+    assert(referenceSource.includes(encoded), 'Missing inline module in the reference worker: ' + name)
     assert.equal(fastSource.includes(encoded), name === 'source/check', 'Unexpected fast worker module set for ' + name)
   }
   execFileSync(process.execPath, ['--input-type=module', '--eval', `
     import assert from 'node:assert/strict'
     import { attachCadence } from '@banou/cadence'
     assert.equal(typeof attachCadence, 'function')
-    for (const name of ['worker.js', 'fast-worker.js']) {
+    assert.equal(import.meta.resolve('@banou/cadence/worker.js'), import.meta.resolve('@banou/cadence/fast-worker.js'))
+    for (const name of ['worker.js', 'reference-worker.js']) {
       assert.equal(import.meta.resolve('@banou/cadence/' + name), new URL(name, import.meta.resolve('@banou/cadence')).href)
     }
   `], { cwd: consumer, stdio: 'inherit' })
@@ -63,9 +64,10 @@ try {
   writeFileSync(entry, `import { attachCadence, type CadenceOptions, type PlaybackOutput } from '@banou/cadence'
 import workerUrl from '@banou/cadence/worker.js?no-inline&url'
 import fastWorkerUrl from '@banou/cadence/fast-worker.js?no-inline&url'
-export { attachCadence, workerUrl, fastWorkerUrl }
-export function attach(options: Omit<CadenceOptions, 'workerUrl'>, output: PlaybackOutput, fast = false) {
-  const cadence = attachCadence({ ...options, workerUrl: fast ? fastWorkerUrl : workerUrl })
+import referenceWorkerUrl from '@banou/cadence/reference-worker.js?no-inline&url'
+export { attachCadence, workerUrl, fastWorkerUrl, referenceWorkerUrl }
+export function attach(options: Omit<CadenceOptions, 'workerUrl'>, output: PlaybackOutput, reference = false) {
+  const cadence = attachCadence({ ...options, workerUrl: reference ? referenceWorkerUrl : workerUrl })
   cadence.onOutput(output)
   return cadence
 }
@@ -80,7 +82,8 @@ export function attach(options: Omit<CadenceOptions, 'workerUrl'>, output: Playb
   assert(main, 'Vite did not build the consumer entry')
   const module = await import(pathToFileURL(join(consumer, 'dist', main.fileName)))
   assert.equal(typeof module.attachCadence, 'function')
-  for (const [name, url] of [['worker.js', module.workerUrl], ['fast-worker.js', module.fastWorkerUrl]]) {
+  assert.equal(module.fastWorkerUrl, module.workerUrl)
+  for (const [name, url] of [['worker.js', module.workerUrl], ['reference-worker.js', module.referenceWorkerUrl]]) {
     const worker = output.find((o) => o.type === 'asset' && '/demo/' + o.fileName === url)
     assert(worker, 'Vite must emit a separate same-origin file for ' + name)
     assert(readFileSync(join(consumer, 'dist', worker.fileName)).equals(readFileSync(join(stage, 'dist', name))), 'Worker bytes changed for ' + name)

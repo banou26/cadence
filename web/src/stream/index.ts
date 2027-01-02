@@ -15,7 +15,7 @@ export type CadenceOptions = {
   video: HTMLVideoElement
   /** A dedicated, initially hidden overlay. Position it over the video with the same object fit. */
   canvas: HTMLCanvasElement
-  /** Same-origin URL of @banou/cadence/worker.js or the experimental @banou/cadence/fast-worker.js. */
+  /** Same-origin URL of @banou/cadence/worker.js (Fast) or @banou/cadence/reference-worker.js. */
   workerUrl: string | URL
   /** Optional WebAssembly decoder for HEVC and missing I420 planes. Preferred on H.264 pictures
    * above 2,073,600 samples of luma to avoid delaying playback. Supplying this URL also enables
@@ -23,7 +23,7 @@ export type CadenceOptions = {
   decoderUrl?: string | URL
   /** Initial display mode. Defaults to auto. */
   mode?: CadenceMode
-  /** Analyse shots longer than 360 frames in overlapping sections. Defaults to true. */
+  /** Analyse shots in overlapping sections after 48 source frames with Fast or 360 with the reference worker. Defaults to true. */
   longShots?: boolean
   /** How far ahead to queue finished pictures. Defaults to 300 ms. Does not delay playback. */
   bufferMs?: number
@@ -55,7 +55,7 @@ export type CadenceStats = {
 export type Cadence = {
   /** Pass directly to the media player's onOutput. The player keeps ownership of every buffer. */
   onOutput: (output: PlaybackOutput) => void
-  /** Switch without interrupting playback. The worker can finish skipped checks on buffered shots. */
+  /** Switch without interrupting playback. Fast reuses its measurements. The reference worker can finish deferred checks. */
   setMode: (mode: CadenceMode) => void
   /** Disable long-shot plans immediately. Re-enabling cannot recover input already discarded. */
   setLongShots: (enabled: boolean) => void

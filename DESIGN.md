@@ -1080,23 +1080,27 @@ the stuck patch does not judge them. ep-a518 keeps a 1 px hairline 2 px off a co
 
 ## 7. Live analysis in a host player
 
-The package exports two standalone workers with one shared host. The
-player supplies the URL for `worker.js` by default. A host can opt into
-`fast-worker.js` when it attaches. A failure leaves the original video
-playing. Never switch between workers within a running analysis.
+The package exports two standalone workers with one shared host. From
+alpha.36, `@banou/cadence/worker.js` selects Fast. The existing
+`@banou/cadence/fast-worker.js` import resolves to the same file,
+`dist/worker.js`. The previous analysis is available through
+`@banou/cadence/reference-worker.js` (`dist/reference-worker.js`).
+The host supplies one URL when it attaches. A failure leaves the original
+video playing. Never switch between workers within a running analysis.
 
-The regular library uses the reference live analysis and its 120-frame
-sections with 24-frame margins. The separate experimental build selects
-the sparse tracker, its direct pair checks and 36-frame sections with
-12-frame margins together. The first section can start when the next
-drawing proves that a shot has continued beyond the first 48 pictures.
+Fast uses the sparse corner tracker, direct pair checks and 36-frame
+sections with 12-frame margins. With section analysis enabled, the first
+section can start when the next drawing proves that a shot has continued
+beyond the first 48 pictures. The reference worker links tracks and checks
+individual output pictures. It divides shots longer than 360 frames into
+120-frame sections with 24-frame margins.
 Each section owns only its core. A cut or the true end resolves the tail.
 The worker keeps the same engine and section geometry for its lifetime.
 If section analysis is enabled partway through a shot, use all its
 retained drawings from the true start and catch up on complete cores.
 Once the scan has discarded an overlong shot, wait for the next cut.
 
-In the experimental fast tracker, use the verified corner matches to
+In the fast tracker, use the verified corner matches to
 check for a foreground object moving against a pan. Only consider a
 translation of at least 10 pixels on the 1080p grid with at least 75%
 support. Of the outliers moving at least two pixels and at most half
@@ -1179,7 +1183,7 @@ grid. They do not contribute to the window-wide rejection for
 failed pairs or sustained secondary motion. Retain their readings
 for Custom and Keep, including when most of the window is flagged.
 
-The experimental tracker fits each translation from the median and then
+The fast tracker fits each translation from the median and then
 the sampled displacements in order. On bounded data, when the median
 misses over a tenth of the points and fewer than half the points are
 already known exact repeats of the median, count support first. Test
@@ -1262,7 +1266,7 @@ on a grid with coordinates fp + h, where h = (0.5, 0.5). Use f = 2
 for the full-size track. Use f = 1 on the inverse step sent to the
 texture samplers. Both grids must keep the same physical zoom centre.
 
-In each direction of the experimental optical flow, reduce the source
+In each direction of the fast tracker's optical flow, reduce the source
 gradient products and mean once per pyramid level. The 5 by 5 patch
 and its derivatives are fixed for that level. Keep the original tree
 order for each sum. Use fixed strides of 16, 8, 4, 2 and 1 over 32
@@ -1383,7 +1387,7 @@ I420 input program. An early plane prefix or fallback still waits for
 that program before preparing its first picture. An interrupted query
 must not start a new compilation.
 
-The experimental external-texture reader can fall back to the ordinary
+The fast worker's external-texture reader can fall back to the ordinary
 reader during startup. Preserve the verified prefix, queued group and
 any open shot. Once it supplies a cut input, release any unused probe
 and never replay that group after an error. A rejected timestamp,
@@ -1408,7 +1412,7 @@ Keep the selected portable decoder for scanning and display. On NVIDIA
 continue with the verified plane reader in either case. A single AMD
 adapter can still scan a verified AVC stream using textures.
 
-Use the experimental HEVC texture scan only on an Apple adapter.
+Use the fast worker's HEVC texture scan only on an Apple adapter.
 With other or unknown adapters keep the portable decoder and its
 background reads. The desktop decoder can return stale HEVC surfaces
 on both texture reads even when the timestamps match. A successful
@@ -1458,7 +1462,7 @@ The page acknowledges the latest sample it has considered, even a grey it
 ignored. Count unexpired offers towards the bounded colour wait only while
 in flight or queued. No additional decode or video copy is needed.
 
-After the first batch of at least four verified inputs, the experimental
+After the first batch of at least four verified inputs, the fast
 worker can start compiling the motion programs alongside the remaining
 reads. Share the device's compiler limit and retry failed preparation
 only on demand. The fast scanner has no scout queue and skips its completion probe.
@@ -1467,7 +1471,7 @@ external-texture readings. Before reading a completed motion mapping,
 wait for any display work that arrived since submission. A rejected
 wait releases the mapping.
 
-Adjacent experimental sections can reuse results where their 12-frame
+Adjacent sections in Fast can reuse results where their 12-frame
 margins overlap. Require the same frame numbers and immutable luma
 buffers across the overlap. First solve at least three pairs in the new
 section. The last three transforms must match exactly, as must the
@@ -3998,7 +4002,7 @@ All lanes must finish reading a tile before any replace it, even on a
 partial band. Keep four bits per track. A diagnostic check with several
 tracks uses independent reads.
 
-While playing, the motion search must reach the full picture checks before the shot starts. Checks
+In the reference worker, the motion search must reach the full picture checks before the shot starts. Checks
 already under way can finish up to two seconds into the shot, provided at least half the source
 span and at least one second of video remain. Measure this span from the first to the last source
 timestamp. After a true end the final shot can start its checks during playback with at least a
@@ -4019,8 +4023,8 @@ the first less likely. Skip nothing during a pause or a seek, nor where reading 
 seconds of film. The first shot after a skip is partial, as after a seek. So skip nothing either where less of the
 video is left behind the landing than such a move needs. What was left out stays original and gets no second chance.
 
-Pairs of frames 2 to 8 apart can lose a camera move whose steps change much from one pair to the next: a
-pan that eases out and then rests, a very quick one, a camera that sways. When the scan has nothing left to
+In the reference worker, pairs of frames 2 to 8 apart can miss a change in speed or direction.
+This happens during a rapid pan, a pan that slows to a stop or a camera sway. When the scan has nothing left to
 measure, take a whole shot that was linked this way and has no moving track, and link each of its frames to
 the next one. Leave out the steps within a pair at rest, where standing still explains at least nine tenths
 of the points. Price the look by the steps that are left and by the pairs that set the noise threshold, which
@@ -4328,19 +4332,22 @@ list of eligible shots and invalidates every queued picture, including replies t
 The Auto decisions and counts remain available for comparison. The current decisions include each
 refusal and the independent motion share where measured. Nothing outside this window is saved.
 
-Live Auto counts a missing block or a mismatched fill at the edge from 16 analysis pixels deep.
+The reference worker checks for edge damage, stuck detail and tears on individual outputs.
+Its Auto mode counts a missing block or a mismatched fill at the edge from 16 analysis pixels deep.
 The same threshold applies in Custom unless the viewer sets `edgeDepth` (1 to 32 pixels).
 Strict keeps the reference's 8, so it can leave a shot original in which Auto holds nothing.
 Keep the measurements at every depth so a viewer can change the threshold without a new scan.
 The fill itself and the other checks are unchanged. A thinner strip can show a slight break in
 an outline at the edge, but need not interrupt an otherwise smooth pan.
 
-The live custom mode can set inclusive percentage limits for held outputs, reversed motions, the mean
-unsupported share across the shot and the unsupported share of one output. Only an explicit output
-limit replaces the local made up patch test. The shot average still includes every in-between output
-as moved. Individual changes are checked even where the shot passes its reversal limit, unless the mode turns that off.
+Custom accepts inclusive percentage limits for held outputs, the mean unsupported share
+across the shot and the unsupported share of one output. Only an explicit output limit
+replaces the local made up patch test. The shot average still includes every in-between
+output as moved. Fast assigns each pair's measurements to its fractional outputs.
+Only the reference worker measures a reversed motion percentage. It checks individual
+changes even where the shot passes its reversal limit, unless the mode turns that off.
 
-A separate independent motion limit can request the whole-picture checks on a shot that Auto
+In the reference worker a separate independent motion limit can request the whole-picture checks on a shot that Auto
 would leave original for its measured share on another track. Auto requires below
 3%, or 0.5% for a small picture. The custom limit replaces just this test. The speed and support bar of an
 extra attempt (the fastest track at least 0.6 px a frame, the lead at least 0.6% of the frame), colour evidence and
@@ -4423,7 +4430,7 @@ same commit and worker file decided 4 of 5,444 shots differently on the two mach
 time: the three above and Tongari Boushi 01 at 13:43.8, which the Mac converts at 0.4957% as the
 reference does and the PC leaves original (web/NOTES.md, 19 Dec 2026).
 
-Before accepting or saving a live camera move, compare the solved steps with the direct
+In the reference worker, before accepting or saving a live camera move, compare the solved steps with the direct
 alignments between adjacent source pictures. A guess, a redraw and an alignment over two
 or four steps cannot confirm the intervening motion. Consider the steps a pixel or more
 from the identity at a corner, as in the independent motion check. When at least three
@@ -4569,10 +4576,13 @@ array. The decoder can supply any later pictures in order. If the required histo
 the display window, start again from the compressed video. A new shot clears the texture index.
 Shots that do not fit have an independent presentation reader.
 
-For a complete shot keep the single analysis through frame 359. On frame 360
-without a cut, start using the reference's 120-frame cores and 24-frame margins.
-Decide the first two sections at once and each following one when its right
-margin arrives. At a cut or the true stream end, finish the remaining section.
+With section analysis on, Fast starts using 36-frame cores and 12-frame margins
+at frame 48, counting from zero. The reference worker keeps a shot whole
+through frame 359. At frame 360 without a cut, it starts using 120-frame cores
+and 24-frame margins and decides the first two sections at once. Each worker
+decides subsequent sections when the right margin arrives. With this setting
+off from the start, both workers keep shots of up to 360 frames whole and
+leave longer ones original. At a cut or the true stream end, finish any remaining section.
 Only the last section at the stream end gets the extra output. A partial shot
 after a seek cannot establish these boundaries. Turning long-shot analysis off
 releases the outstanding window and keeps the remainder original until a cut.

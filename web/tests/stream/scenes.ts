@@ -466,7 +466,7 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
     await verify(0, true)
     const advanced = page.locator('details.advanced')
     await advanced.locator('summary').click()
-    const toggle = advanced.getByRole('checkbox', { name: 'Analyze shots longer than 15 seconds' })
+    const toggle = advanced.getByRole('checkbox', { name: 'Analyze long shots in sections' })
     await toggle.uncheck()
     await verify(1, false)
     await toggle.check()

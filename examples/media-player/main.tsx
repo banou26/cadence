@@ -54,7 +54,7 @@ const Advanced = ({ ms, change, longShots, setLongShots }: {
       <p id="buffer-cost">About {frames} frames ahead at 60 fps · {mib} MiB at 1080p (1×)</p>
       {setLongShots && <label className="long-shots">
         <input type="checkbox" checked={longShots} onChange={(e) => setLongShots(e.currentTarget.checked)} />
-        Analyze shots longer than 15 seconds
+        Analyze long shots in sections
       </label>}
     </details>
   )
@@ -110,7 +110,7 @@ const shotDescription = (trial: Trial) => {
       const state = video.paused ? 'Paused. ' : stats.visible ? '' : 'Waiting for a checked frame. '
       return `Selected shot · ${state}${held} of ${plan.outputs} planned frames stay original under these checks.`
     }
-    return current ? originalReason(current) : 'Cadence needs a complete shot to make a decision. Pausing lets the checks catch up.'
+    return current ? originalReason(current) : 'Checking the video ahead. Pausing gives Cadence more time.'
   }
   return { current, last, description: describe() }
 }

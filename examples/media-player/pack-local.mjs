@@ -12,7 +12,7 @@ const run = (cwd, ...args) => execFileSync('npm', args, { cwd, stdio: 'inherit' 
 // An explicit player directory supplies its existing build. Never change a sibling checkout.
 const inputs = [{
   name: '@banou/cadence', source: join(web, 'library'),
-  required: ['dist/index.js', 'dist/worker.js', 'dist/fast-worker.js', 'dist/index.d.ts', 'dist/messages.d.ts'],
+  required: ['dist/index.js', 'dist/worker.js', 'dist/reference-worker.js', 'dist/index.d.ts', 'dist/messages.d.ts'],
 }]
 if (process.argv[2]) inputs.push({
   name: '@banou/media-player', source: resolve(process.argv[2]),

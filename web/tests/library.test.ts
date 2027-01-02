@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { withoutComments } from '../library/vite.config.ts'
-import { compileLibrary, fastWorkerFor } from '../tools/fast-worker.ts'
+import { compileLibrary, referenceWorkerFor } from '../tools/workers.ts'
 import { tokenize } from './wgsl/lint.ts'
 
 const web = join(import.meta.dirname, '..')
@@ -66,7 +66,7 @@ describe('the kernels of the package', () => {
 })
 
 describe('the library build', () => {
-  const compile = async (mode: 'production' | 'fast') => {
+  const compile = async (mode: 'production' | 'fast' | 'reference') => {
     const { host, worker } = await compileLibrary(mode)
     const license = readFileSync(new URL('../LICENSE', import.meta.resolve('@banou/ponyfill/webgpu')), 'utf8')
     expect(worker.includes(license.trim())).toBe(true)
@@ -77,26 +77,30 @@ describe('the library build', () => {
     return { host, worker }
   }
 
-  it('rejects a different host, a missing worker or a duplicate of the regular worker', () => {
-    const regular = { host: 'shared', worker: 'regular' }
-    expect(() => fastWorkerFor(regular, { host: 'other', worker: 'fast' })).toThrow(/hosts differ/)
-    expect(() => fastWorkerFor(regular, { host: 'shared', worker: '' })).toThrow(/distinct workers/)
-    expect(() => fastWorkerFor(regular, regular)).toThrow(/distinct workers/)
+  it('rejects a different host, a missing worker or a duplicate of the default worker', () => {
+    const fast = { host: 'shared', worker: 'fast' }
+    expect(() => referenceWorkerFor(fast, { host: 'other', worker: 'reference' })).toThrow(/hosts differ/)
+    expect(() => referenceWorkerFor(fast, { host: 'shared', worker: '' })).toThrow(/distinct workers/)
+    expect(() => referenceWorkerFor(fast, fast)).toThrow(/distinct workers/)
   })
 
   it('shares one host and keeps each analysis engine in its own worker', async () => {
-    const regular = await compile('production'), fast = await compile('fast')
-    expect(fastWorkerFor(regular, fast) === fast.worker).toBe(true)
+    const fast = await compile('production')
+    const explicit = await compile('fast')
+    expect(fast.worker === explicit.worker).toBe(true)
+    expect(fast.host === explicit.host).toBe(true)
+    const reference = await compile('reference')
+    expect(referenceWorkerFor(fast, reference) === reference.worker).toBe(true)
     for (const name of ['source/check', 'link/places']) {
       const encoded = readFileSync(join(web, 'src', name + '.wasm')).toString('base64')
-      expect(regular.worker.includes(encoded), name).toBe(true)
+      expect(reference.worker.includes(encoded), name).toBe(true)
       expect(fast.worker.includes(encoded), name).toBe(name === 'source/check')
     }
     for (const { name, text } of kernels) {
       const source = withoutComments(text, name)
-      const experimental = name === 'fast.wgsl' || name === 'ext-cut.wgsl'
-      expect(regular.worker.includes(source), name).toBe(!experimental)
-      if (experimental) expect(fast.worker.includes(source), name).toBe(true)
+      const fastOnly = name === 'fast.wgsl' || name === 'ext-cut.wgsl'
+      expect(reference.worker.includes(source), name).toBe(!fastOnly)
+      if (fastOnly) expect(fast.worker.includes(source), name).toBe(true)
       if (name === 'gate.wgsl' || name === 'drag.wgsl' || name === 'tracks.wgsl') {
         expect(fast.worker.includes(source), name).toBe(false)
       }

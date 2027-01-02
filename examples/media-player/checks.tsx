@@ -8,7 +8,8 @@ const checks: Record<CadenceCheck, string> = {
   carried: 'Unwanted drawing motion',
   dragged: 'Reversed motion',
 }
-const keys = Object.keys(checks) as CadenceCheck[]
+const reference = import.meta.env.MODE === 'reference'
+const keys: CadenceCheck[] = reference ? Object.keys(checks) as CadenceCheck[] : ['blob', 'carried', 'dragged']
 
 const limits = [
   ['frameErrorPercent', 'Frame error (%)', 'Patch test'],
@@ -29,17 +30,17 @@ const Action = ({ label, value, choose }: { label: string, value?: CadenceAction
   </label>
 )
 
-/** Live controls for the six frame checks and the separate limits on motion and frame defects. */
+/** Show only the readings the selected worker measures. */
 export const Checks = ({ options, change }: { options: CadenceChecks, change: (c: CadenceChecks) => void }) => {
   const action = (key: CadenceCheck) => options[key] ?? 'skip'
-  const same = keys.every((key) => action(key) === action('edge'))
+  const same = keys.every((key) => action(key) === action('blob'))
   const chooseAll = (next: CadenceAction) => change({ ...options, ...Object.fromEntries(keys.map((k) => [k, next])) })
   const relaxed = keys.some((key) => action(key) === 'keep') || options.frameErrorPercent !== undefined
     || (options.shotErrorPercent ?? 1) > 1 || (options.independentPercent ?? 0) >= 0.5 || (options.reversedPercent ?? 10) > 10
   return (
     <section className="checks" aria-label="Frame checks">
       <div className="all">
-        <Action label="All checks" value={same ? action('edge') : undefined} choose={chooseAll} />
+        <Action label="All checks" value={same ? action('blob') : undefined} choose={chooseAll} />
         <button type="button" onClick={() => change({})}>Reset to Auto defaults</button>
       </div>
       <div className="individual">
@@ -47,7 +48,7 @@ export const Checks = ({ options, change }: { options: CadenceChecks, change: (c
           choose={(next) => change({ ...options, [key]: next })} />)}
       </div>
       <div className="individual thresholds">
-        {limits.map(([key, label, placeholder]) => (
+        {limits.map(([key, label, placeholder]) => !reference && key === 'reversedPercent' ? null : (
           <label key={key}>{label}
             <input type="number" min="0" max="100" step="any" inputMode="decimal" placeholder={placeholder}
               disabled={(key === 'heldPercent' && options.fallback === false)
@@ -58,24 +59,23 @@ export const Checks = ({ options, change }: { options: CadenceChecks, change: (c
               }} />
           </label>
         ))}
-        <label>Edge depth
+        {reference && <label>Edge depth
           <select value={options.edgeDepth ?? 16} onChange={(e) => change({ ...options, edgeDepth: Number(e.currentTarget.value) })}>
             {Array.from({ length: 32 }, (_, i) => <option key={i} value={i + 1}>{i + 1} px</option>)}
           </select>
-        </label>
+        </label>}
       </div>
       <div className="limits">
         <label><input type="checkbox" checked={options.fallback ?? true}
           onChange={(e) => change({ ...options, fallback: e.currentTarget.checked })} />
           Keep the original shot above the skipped frame limit
         </label>
-        <label><input type="checkbox" checked={options.dragEverywhere ?? true} disabled={action('dragged') !== 'skip'}
+        {reference && <label><input type="checkbox" checked={options.dragEverywhere ?? true} disabled={action('dragged') !== 'skip'}
           onChange={(e) => change({ ...options, dragEverywhere: e.currentTarget.checked })} />
           Check reversals at every frame change
-        </label>
+        </label>}
       </div>
-      <p className="caption">Frame and shot errors count unsupported pixels. Clear a limit to restore its default.
-        Raising the independent motion limit can trigger more checks on buffered scenes.</p>
+      <p className="caption">Clear a limit to restore its default.</p>
       {relaxed && <p role="status">Relaxed checks can show artifacts or move a drawing that should stay still.</p>}
     </section>
   )

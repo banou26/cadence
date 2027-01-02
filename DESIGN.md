@@ -1266,6 +1266,16 @@ eight tracking pixels. Otherwise start at the peak. A contrast retry
 can use the peak even when the previous estimate was close. The shift
 itself never counts as a verified corner or a final transform.
 
+Before retrying for contrast, check the primary translation against
+the nonzero phase estimate. Require 120 detected corners, at least
+40 matches and at least the integer part of 45% of the detected
+corners. At least 40 matches must support a translation within one
+cut cell of the estimate on each axis. In this case, skip the retry
+if at least 75% of matches support the translation. Otherwise the
+contrast translation must have at least as many inliers to replace
+it. When evidence is sparse or the peak disagrees, use the original
+contrast search and selection rules.
+
 Retrying a poor travel estimate from zero uses the same source corners.
 A contrast search finds new corners on normalized images. Consecutive
 contrast searches reuse the shared drawing's normalized pyramid, even

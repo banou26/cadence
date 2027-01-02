@@ -47,6 +47,7 @@ type Grid = {
 type Trial = {
   steps?: number[]
   changedAt?: number
+  contrast?: { primary: number, retry: number, total?: number }
   pause?: 'stepped' | 'continuous' | 'before' | 'after'
   stop?: number
   stopAfterGates?: number
@@ -67,7 +68,7 @@ type Trial = {
 }
 const run = async (count: number, {
   stop = Infinity, stopAfterGates = Infinity, fail = Infinity, retry = false, overlap, grid, area, small = false,
-  sample, full, detected, shifts, hits = 2000, hitSlot, priority, live = () => true, pause, steps, changedAt,
+  sample, full, detected, shifts, hits = 2000, hitSlot, priority, live = () => true, pause, steps, changedAt, contrast,
 }: Trial = {}) => {
   vi.stubGlobal('GPUBufferUsage', { UNIFORM: 1, COPY_DST: 2, COPY_SRC: 4, STORAGE: 8, MAP_READ: 16 })
   vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 1, STORAGE_BINDING: 2 })
@@ -171,6 +172,14 @@ const run = async (count: number, {
               word[n * 4 + 1] = zoom ? (y - 269.5) / 128 : turn ? (x - 479.5) / 128 : 0
               word[n * 4 + 2] = x
               word[n * 4 + 3] = lost ? 0 : y
+              if (contrast) {
+                const normalized = labels.includes('fast contrastNorm')
+                const support = normalized ? contrast.retry : contrast.primary
+                const matched = normalized ? 240 : contrast.total ?? 160
+                // Normalization finds more corners, including independent redraws.
+                word[n * 4] = n >= support ? (n % 19) * 2 - 17 : normalized ? 20 : 24 + (n % 2 ? 0.3125 : -0.3125)
+                if (n >= matched) word[n * 4 + 2] = word[n * 4 + 3] = 0
+              }
               if (retry === 'zoom' && pair === 3) {
                 // A fifth of the points agree on a zoom. The rest
                 // move across it by different amounts.
@@ -485,6 +494,31 @@ it('seeds a fast pan in the correct direction without treating the cut shift as 
   const { seeds, r } = await run(5, { shifts, grid: { rate: 60, offset: 1, motion: 'pan' } })
   expect(seeds).toEqual([[-4, 84], [0, 0], [-40, -24], [0, 0]])
   expect(r.track?.matrices?.at(-7)).toBe(16)
+})
+
+it('avoids contrast work for a well-supported pan close to the independent phase reading', async () => {
+  const contrast = { primary: 120, retry: 80 }
+  const shifts = new Map<number, [number, number]>([1, 2, 3, 4].map(n => [n, [0, 6]]))
+  const { r, submissions } = await run(5, { contrast, shifts })
+  expect(submissions.flat()).not.toContain('fast contrastNorm')
+  expect(r.track!.matrices!.at(-7)).toBeCloseTo(192)
+  for (const peak of [[0, 0], [0, -6], [0, 8]] as const) {
+    const other = new Map<number, [number, number]>([1, 2, 3, 4].map(n => [n, [...peak]]))
+    const trial = await run(5, { contrast, shifts: other })
+    expect(trial.r.stats.fadeFallbacks).toBe(4)
+  }
+  const dim = await run(5, { shifts, contrast: { primary: 90, retry: 70, total: 110 } })
+  expect(dim.r.stats.fadeFallbacks).toBe(4)
+})
+
+it('counts agreeing corners before replacing a plausible phase match with a contrast fit', async () => {
+  const shifts = new Map<number, [number, number]>([1, 2, 3, 4].map(n => [n, [0, 6]]))
+  for (const retry of [80, 100]) {
+    const { r, submissions } = await run(5, { shifts, contrast: { primary: 100, retry } })
+    expect(submissions.filter(s => s.includes('fast contrastNorm'))).toHaveLength(4)
+    expect(r.stats.fadeFallbacks).toBe(retry < 100 ? 0 : 4)
+    expect(r.track!.matrices!.at(-7)).toBeCloseTo(retry < 100 ? 192 : 160)
+  }
 })
 
 it('tries zero after a poor phase match but keeps the cut estimate for contrast recovery', async () => {

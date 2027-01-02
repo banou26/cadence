@@ -18381,3 +18381,28 @@ final transform, inlier mask and errors. A separate exhaustive scorer
 checked the first winner on 4747 cases. Replaying the recorded matches
 in either direction of clip order kept all 189 selected similarities
 and all 241 positive secondary detections out of 1012 checked.
+
+On a Ryzen AI 9 HX 370 in Node 26.14.0 the two orders saved 7.40%
+and 6.56% of similarity CPU time against the same two controls.
+Counting all fits gave 4.55% and 5.39%. In two nine-round series
+including selection and secondary checks, the median paired savings
+were 4.45% and 5.20%. Each order retained every measured outcome.
+
+## Counting the corners that agree on a tilt, 2 January 2027
+
+In a tilt accelerating from a pause, the first three steps measured
+7, 21.75 and 37.75 pixels upwards by phase correlation and full-size
+residuals. The next eight steps were inside the following section.
+The first of those measured 55.75 pixels. At e3552efd the translation
+had 107 inliers out of 115 matches. Contrast normalization found
+241 matches but only 90 translation inliers. Counting all matches
+favoured the second estimate and the support dropped low enough to
+reject the earlier section with the start of the tilt.
+
+In a separate replay of the same inputs, requiring the replacement
+to have at least the same number of translation inliers raised the
+median final support from 47.24% to 84%. All 36 earlier drawings
+returned to the accepted range. The following 24 remained accepted.
+A high-support primary fit confirmed by the independent phase peak
+can also avoid the contrast pass. A synthetic test verifies all
+four such passes are skipped while a weak or distant fit still retries.

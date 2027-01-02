@@ -1374,8 +1374,12 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
 
       let preTr = ok >= 6 ? fitTranslation(p0x, p0y, p1x, p1y, ok, 0.75) : undefined
 
-      // Proactive fade/flash fallback via Z-score local-contrast normalization.
-      if (init < 120 || ok < Math.max(40, Math.floor(0.45 * Math.max(1, init))) || (preTr !== undefined && preTr.medErr > 0.25)) {
+      // A contrast search can add many corners but fewer votes for the
+      // actual pan. One cell on the cut grid is four tracking pixels.
+      const sparse = init < 120 || ok < Math.max(40, Math.floor(0.45 * init))
+      const support = !sparse && (dx !== 0 || dy !== 0) && preTr && preTr.inliers >= 40 &&
+        Math.abs(preTr.m[2] - dx) <= 4 && Math.abs(preTr.m[5] - dy) <= 4 ? preTr.inliers : 0
+      if (sparse || (preTr && preTr.medErr > 0.25 && support < 0.75 * ok)) {
         const retry = priority?.()
         if (retry) await retry
         if (!wanted()) return late(i + 1)
@@ -1390,7 +1394,8 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
         encodeFlow(enc, pnViews, cnViews, dx, dy)
         const { init: nInit, ok: nOk } = await readPair(enc, 'retry')
         const nTr = nOk >= 6 ? fitTranslation(np0x, np0y, np1x, np1y, nOk, 0.75) : undefined
-        if ((nOk > ok * 1.15 && nOk >= 20) || (nOk >= 30 && preTr !== undefined && nTr !== undefined && nTr.medErr < preTr.medErr * 0.75)) {
+        if (nTr && nTr.inliers >= support &&
+            ((nOk > ok * 1.15 && nOk >= 20) || (nOk >= 30 && preTr && nTr.medErr < preTr.medErr * 0.75))) {
           p0x.set(np0x.subarray(0, nOk))
           p0y.set(np0y.subarray(0, nOk))
           p1x.set(np1x.subarray(0, nOk))

@@ -8,11 +8,11 @@ import { measureOn, type Decision } from '../../src/stream/measure.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
 
 vi.mock('../../src/stream/engine.ts', () => ({ fastScan: true }))
-const mock = vi.hoisted(() => ({ support: vi.fn(async () => ({})), source: vi.fn(), cuts: vi.fn(), analyze: vi.fn(), prepare: vi.fn() }))
+const mock = vi.hoisted(() => ({ support: vi.fn(async () => ({})), source: vi.fn(), cuts: vi.fn(), analyze: vi.fn(), prepare: vi.fn(), tracker: vi.fn() }))
 vi.mock('../../src/analyse/compile.ts', () => ({ compileScan: async () => {} }))
 vi.mock('../../src/analyse/cuts-gpu.ts', () => ({ AHEAD: 6, cutScan: mock.cuts }))
 vi.mock('../../src/fast/index.ts', () => ({
-  fastPipes: mock.prepare, fastOn: async () => ({ analyze: mock.analyze, destroy() {} }),
+  fastPipes: mock.prepare, fastOn: mock.tracker,
 }))
 vi.mock('../../src/source/ext-scan.ts', () => ({
   canZeroCopy: mock.support,
@@ -31,6 +31,7 @@ const rig = async (fault: string, prefix = false, enableAt?: number, signal?: Ab
   const reports: Decision[] = []
   const bad = new Error(fault)
   mock.prepare.mockReset().mockResolvedValue(undefined)
+  mock.tracker.mockReset().mockResolvedValue({ analyze: mock.analyze, destroy() {} })
   mock.analyze.mockClear()
   const stop = () => { throw bad }
   let pos = 0, start = 0, live = 0, peak = 0
@@ -85,6 +86,8 @@ const rig = async (fault: string, prefix = false, enableAt?: number, signal?: Ab
     }
   })
   const releaseProbe = vi.fn()
+  const display = Promise.withResolvers<void>()
+  let waiting = false
   const reader = await measureOn({} as Gpu, stream, {
     signal, releaseProbe,
     active: () => true,
@@ -93,6 +96,7 @@ const rig = async (fault: string, prefix = false, enableAt?: number, signal?: Ab
       return { epoch: 1, time: 0, playing: false, paused: true, mode: 'auto', rate: 1, pieces: enableAt !== undefined && pos >= enableAt }
     },
     yield: () => {
+      if (waiting) return display.promise
       if (fault === 'yield') stop()
       if (fault === 'wait') return Promise.reject(bad)
       if (fault === 'startup') return Promise.resolve()
@@ -113,7 +117,12 @@ const rig = async (fault: string, prefix = false, enableAt?: number, signal?: Ab
       }
     } finally { await reader.destroy() }
   }
-  return { scan, opened, closed, frames, decisions, restart, releaseProbe, bad, reports, peak: () => peak, live: () => live }
+  const block = () => {
+    waiting = true
+    return mock.tracker.mock.calls[0]?.[1]?.()
+  }
+  return { scan, opened, closed, frames, decisions, restart, releaseProbe, bad, reports, peak: () => peak, live: () => live,
+    block, dispose: () => reader.pause('dispose'), display }
 }
 
 it.for(['open', 'startup'] as const)('recovers a clean %s failure without discarding the verified prefix', async fault => {
@@ -262,4 +271,23 @@ it('uses planes if the optional texture probe rejects without cancellation', asy
   expect(r.opened).toEqual([false])
   expect(r.decisions).toEqual([2, 11])
   expect(r.live()).toBe(0)
+})
+
+it('releases a motion wait on disposal even if display never finishes', async () => {
+  const r = await rig('none')
+  mock.analyze.mockImplementationOnce(async () => {
+    const wait = r.block()
+    r.dispose()
+    expect(wait).toBeInstanceOf(Promise)
+    await wait
+  })
+  const result = r.scan().catch((error: unknown) => error)
+  try {
+    expect(await Promise.race([result, nextTurn()])).toMatchObject({ name: 'AbortError' })
+    expect(r.live()).toBe(0)
+    expect(r.decisions).toEqual([])
+  } finally {
+    r.display.resolve()
+    await result
+  }
 })

@@ -749,7 +749,7 @@ export const fastPipes = ({ device, adapter }: Gpu) => {
 }
 
 /** Keep the motion resources for one scanner until destroy. */
-export const fastOn = async (g: Gpu) => {
+export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined) => {
   const { device } = g
   const [pLuma, pPyr, pNorm, pHarris, pLk, pMean, pGate, pStill, pMarkGraphic, pCountGraphic, pPeriodic] = await fastPipes(g)
 
@@ -1092,6 +1092,8 @@ export const fastOn = async (g: Gpu) => {
     encodeBuildFrame(batch, luma[0]!, viewsA)
 
     for (let i = 0; i < nPairs; i++) {
+      const wait = priority?.()
+      if (wait) await wait
       if (!wanted()) return late(i)
       const pViews = (i & 1) === 0 ? viewsA : viewsB
       const cViews = (i & 1) === 0 ? viewsB : viewsA
@@ -1114,6 +1116,9 @@ export const fastOn = async (g: Gpu) => {
 
       // If whip-pan warm start yielded too few corners, retry once from zero offset.
       if (useWarm && ok < 60) {
+        const retry = priority?.()
+        if (retry) await retry
+        if (!wanted()) return late(i + 1)
         const enc = device.createCommandEncoder()
         encodeFlow(enc, pViews, cViews)
         const { init: zInit, ok: zOk } = await readPair(enc, false, true)
@@ -1131,6 +1136,9 @@ export const fastOn = async (g: Gpu) => {
 
       // Proactive fade/flash fallback via Z-score local-contrast normalization.
       if (init < 120 || ok < Math.max(40, Math.floor(0.45 * Math.max(1, init))) || (preTr !== undefined && preTr.medErr > 0.25)) {
+        const retry = priority?.()
+        if (retry) await retry
+        if (!wanted()) return late(i + 1)
         const enc = device.createCommandEncoder()
         // The previous target is now the source, even if the first fit won.
         if (normalizedFrame !== i) encodeNormFrame(enc, pViews[0]!, pnViews)
@@ -1291,6 +1299,9 @@ export const fastOn = async (g: Gpu) => {
     // Evaluate compact 1080p 3x3 rough(id) check over up to 8 evenly spaced pairs in one encoder.
     let maxStill1080Share = 0
     if (nPairs > 0) {
+      const wait = priority?.()
+      if (wait) await wait
+      if (!wanted()) return late(nPairs)
       const nPick = Math.min(8, nPairs)
       const picked: number[] = []
       const seen = new Set<number>()
@@ -1368,6 +1379,9 @@ export const fastOn = async (g: Gpu) => {
       if (fastest >= SLOW && track.matrices && nPairs >= 4 && maxStill1080Share >= STILL_1080_THR) {
         const looks = looksOf(track).slice(0, 30)
         if (looks.length > 0) {
+          const wait = priority?.()
+          if (wait) await wait
+          if (!wanted()) return
           for (let k = 0; k < looks.length; k++) {
             const [n, m] = looks[k]!
             const fwd = stepBetween((q) => matrixOf(track, q), n, m)
@@ -1481,6 +1495,7 @@ export const fastOn = async (g: Gpu) => {
     }
 
     let result = await assess()
+    if (!result) return late(nPairs)
     let retried = false
     if (result.decided.refuse === NO_TRACK) {
       const changes: number[] = []
@@ -1504,6 +1519,8 @@ export const fastOn = async (g: Gpu) => {
           const seed = through + 1 !== start
           const last = Math.min(nPairs - 1, start + 2)
           for (let i = seed ? start - 1 : start; i <= last; i++) {
+            const wait = priority?.()
+            if (wait) await wait
             if (!wanted()) return late(nPairs)
             const even = (i & 1) === 0
             const left = even ? viewsA : viewsB, right = even ? viewsB : viewsA
@@ -1523,6 +1540,7 @@ export const fastOn = async (g: Gpu) => {
         tauNorm = rawGates[nPairs - 1]!.tauNext
         if (!wanted()) return late(nPairs)
         result = await assess()
+        if (!result) return late(nPairs)
       }
     }
     const { track, fastest, decided, gateRes, zone, zoneBlocks } = result
@@ -1533,6 +1551,9 @@ export const fastOn = async (g: Gpu) => {
         if (pairMeta[p - 1]!.cornerStep1080 >= 1.0 && pairMeta[p]!.cornerStep1080 >= 1.0) cands.push(p)
       }
       if (cands.length > 0) {
+        const wait = priority?.()
+        if (wait) await wait
+        if (!wanted()) return late(nPairs)
         const nPick = Math.min(4, cands.length)
         const picked: number[] = []
         const seen = new Set<number>()

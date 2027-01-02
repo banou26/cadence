@@ -1,4 +1,5 @@
 import type { Gpu } from '../../src/device.ts'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import { pipeline } from '../../src/device.ts'
 import { fastOn, fastPipes } from '../../src/fast/index.ts'
@@ -36,8 +37,19 @@ it.for([
 // Distinct gate readings exercise offsets at the first join and final flush.
 type Overlap = 'same' | 'changed' | 'shifted' | 'tail' | 'diverged'
 type Grid = { rate: 60 | 120, offset: number, motion: 'pan' | 'redraw' | 'jump' | 'opposed' }
-const run = async (count: number, stop = Infinity, fail = Infinity, retry: boolean | 'contrast' | 'redraw' = false,
-  overlap?: Overlap, grid?: Grid) => {
+type Trial = {
+  stop?: number
+  stopAfterGates?: number
+  fail?: number
+  retry?: boolean | 'contrast' | 'redraw'
+  overlap?: Overlap
+  grid?: Grid
+  priority?: (sent: string[][]) => Promise<void> | undefined
+  live?: () => boolean
+}
+const run = async (count: number, {
+  stop = Infinity, stopAfterGates = Infinity, fail = Infinity, retry = false, overlap, grid, priority, live = () => true,
+}: Trial = {}) => {
   vi.stubGlobal('GPUBufferUsage', { UNIFORM: 1, COPY_DST: 2, COPY_SRC: 4, STORAGE: 8, MAP_READ: 16 })
   vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 1, STORAGE_BINDING: 2 })
   vi.stubGlobal('GPUMapMode', { READ: 1 })
@@ -129,13 +141,12 @@ const run = async (count: number, stop = Infinity, fail = Infinity, retry: boole
       }
     },
   }
-  const fast = await fastOn({ device } as unknown as Gpu)
-  let calls = 0
+  const fast = await fastOn({ device } as unknown as Gpu, () => priority?.(submissions))
   const luma = Array.from({ length: overlap ? 84 : count }, () => ({} as GPUBuffer))
   const pass = (samples: GPUBuffer[], a: number, core: [number, number]) => {
     const b = a + samples.length - 1, offset = grid?.offset ?? 0, step = stepAt(grid?.rate ?? 60)
     const span = outputsIn(a + offset, b + offset, Infinity, step)
-    return fast.analyze(samples, { frames: [a, b], ...span, step }, offset, () => ++calls <= stop, false, core)
+    return fast.analyze(samples, { frames: [a, b], ...span, step }, offset, () => live() && submissions.length < stop && gates < stopAfterGates, false, core)
   }
   try {
     if (overlap) {
@@ -157,7 +168,7 @@ const run = async (count: number, stop = Infinity, fail = Infinity, retry: boole
 
 it.for(['same', 'tail', 'changed', 'shifted', 'diverged'] as const)('only reuses a verified overlap (%s)', async kind => {
   const count = kind === 'tail' ? 24 : 60
-  const { r, submissions } = await run(count, Infinity, Infinity, false, kind)
+  const { r, submissions } = await run(count, { overlap: kind })
   const saved = kind === 'same' ? 20 : kind === 'tail' ? 19 : 0
   expect(submissions.filter(s => s.includes('fast pyrlkFB'))).toHaveLength(count - 1 - saved)
   expect(r.pairs).toBe(count - 1)
@@ -181,7 +192,7 @@ it('reads each gate with the following flow and flushes the last one exactly onc
 })
 
 it('retries from zero and then normalizes without reading the preceding gate twice', async () => {
-  const { r, submissions, thresholds } = await run(5, Infinity, Infinity, true)
+  const { r, submissions, thresholds } = await run(5, { retry: true })
   expect(submissions.filter(s => s.includes('fast pyrlkFB'))).toHaveLength(6)
   expect(submissions.filter(s => s.includes('fast harrisBuckets'))).toHaveLength(5)
   expect(submissions[2]).not.toContain('fast harrisBuckets')
@@ -192,7 +203,7 @@ it('retries from zero and then normalizes without reading the preceding gate twi
 })
 
 it('reuses a normalized drawing only on consecutive contrast searches', async () => {
-  const { r, submissions } = await run(5, Infinity, Infinity, 'contrast')
+  const { r, submissions } = await run(5, { retry: 'contrast' })
   const counts = submissions.map(s => s.filter(p => p === 'fast contrastNorm').length)
   expect(counts.filter(Boolean)).toEqual([2, 1, 2])
   expect(r.stats.fadeFallbacks).toBe(3)
@@ -200,18 +211,18 @@ it('reuses a normalized drawing only on consecutive contrast searches', async ()
 })
 
 it('stops after the last requested flow without submitting its unused gate', async () => {
-  const { r, submissions, mapped } = await run(5, 2)
+  const { r, submissions, mapped } = await run(5, { stop: 2 })
   expect(r.why).toBe('already playing')
   expect(submissions.filter(s => s.includes('fast gate540'))).toHaveLength(1)
   expect(mapped).toHaveLength(2)
 })
 
 it('unmaps the shared result even after an unexpected read failure', async () => {
-  await expect(run(4, Infinity, 2)).rejects.toThrow('Read failed')
+  await expect(run(4, { fail: 2 })).rejects.toThrow('Read failed')
 })
 
 it('keeps a weak redraw on its original drawing while recovering the surrounding pan', async () => {
-  const { r, gates, submissions } = await run(13, Infinity, Infinity, 'redraw')
+  const { r, gates, submissions } = await run(13, { retry: 'redraw' })
   expect(r.verdict).toBe('moved')
   expect(r.pairs).toBe(12)
   expect(r.track?.matrices?.at(-7)).toBe(5)
@@ -222,23 +233,23 @@ it('keeps a weak redraw on its original drawing while recovering the surrounding
 })
 
 it('stops a redraw check after rebuilding its preceding mask and releases a failed read', async () => {
-  const { r, gates } = await run(13, 13, Infinity, 'redraw')
+  const { r, gates } = await run(13, { stopAfterGates: 13, retry: 'redraw' })
   expect(r.pairs).toBe(12)
   expect(r.why).toBe('already playing')
   expect(r.shot).toBeUndefined()
   expect(gates).toBe(13)
-  await expect(run(13, Infinity, 16, 'redraw')).rejects.toThrow('Read failed')
+  await expect(run(13, { fail: 16, retry: 'redraw' })).rejects.toThrow('Read failed')
 })
 
 it.for([258 * 4, 64])('unmaps a failed %i-byte quality read on the redraw retry', async size => {
-  const { mapped } = await run(13, Infinity, Infinity, 'redraw')
+  const { mapped } = await run(13, { retry: 'redraw' })
   expect(mapped.slice(-2)).toEqual([258 * 4, 64])
   const last = mapped.lastIndexOf(size)
-  await expect(run(13, Infinity, last + 1, 'redraw')).rejects.toThrow('Read failed')
+  await expect(run(13, { fail: last + 1, retry: 'redraw' })).rejects.toThrow('Read failed')
 })
 
 const measured = async (motion: Grid['motion'], offset: number, rate: Grid['rate']) => {
-  const { r } = await run(13, Infinity, Infinity, motion === 'redraw' ? 'redraw' : false, undefined, { motion, offset, rate })
+  const { r } = await run(13, { retry: motion === 'redraw' && 'redraw', grid: { motion, offset, rate } })
   expect(r.verdict).toBe(motion === 'opposed' ? 'repeat' : 'moved')
   return { ...r.shot!, independentShare: r.independentShare, autoRefusal: r.autoRefusal }
 }
@@ -277,5 +288,38 @@ it('refuses a fast fallback with opposed motion or a faulty pair outside the ret
   for (const rate of [60, 30] as const) {
     expect(displayChoice(selectShot(opposed, 1, 'keep')!, opposed, 1, 'auto', stepAt(rate)).reason).toBe(opposed.autoRefusal)
     expect(displayChoice(plan, pan, 1, 'keep', stepAt(rate)).reason).toBe('incomplete motion check')
+  }
+})
+
+it.for([false, true, 'contrast', 'redraw'] as const)('offers display priority before every submission, including retries (%s)', async retry => {
+  const visits: number[] = []
+  const { submissions } = await run(13, { retry, priority: sent => {
+    visits.push(sent.length)
+    return undefined
+  } })
+  expect(visits).toEqual(submissions.map((_, k) => k))
+})
+
+it.for(['resume', 'expired'])('waits for display after a flow, then checks the deadline (%s)', async action => {
+  const display = Promise.withResolvers<void>()
+  let sent: string[][] | undefined
+  let expired = false
+  const pass = run(8, { live: () => !expired, priority: submissions => {
+    if (submissions.length !== 1) return
+    sent = submissions
+    return display.promise
+  } })
+  try {
+    await nextTurn()
+    expect(sent).toHaveLength(1)
+    expired = action === 'expired'
+  } finally { display.resolve() }
+  const { submissions, r } = await pass
+  if (expired) {
+    expect(submissions).toHaveLength(1)
+    expect(r.why).toBe('already playing')
+  } else {
+    expect(submissions.length).toBeGreaterThan(1)
+    expect(r.pairs).toBe(7)
   }
 })

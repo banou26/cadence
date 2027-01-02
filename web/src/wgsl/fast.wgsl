@@ -303,7 +303,8 @@ fn reduceResidual(li: u32) {
   workgroupBarrier();
 }
 
-fn runDir(pStart: vec2f, pInit: vec2f, forward: bool, li: u32) -> vec2f {
+fn runDir(pStart: vec2f, pInit: vec2f, forward: bool, li: u32) -> vec3f {
+  var solved = 0.0;
   if (li == 0u) { lkCurP = pInit; }
   workgroupBarrier();
   let isActive = li < 25u;
@@ -338,6 +339,7 @@ fn runDir(pStart: vec2f, pInit: vec2f, forward: bool, li: u32) -> vec2f {
     let mean0 = h.w * (1.0 / 25.0);
     let det = h.x * h.y - h.z * h.z;
     if (!(det > 1e-6)) { continue; }
+    solved = 1.0;
     let iters = select(6, 7, lv == 0u);
     for (var it = 0; it < iters; it++) {
       let q1 = lkCurP * invS;
@@ -367,7 +369,7 @@ fn runDir(pStart: vec2f, pInit: vec2f, forward: bool, li: u32) -> vec2f {
       workgroupBarrier();
     }
   }
-  return lkCurP;
+  return vec3f(lkCurP, solved);
 }
 
 @compute @workgroup_size(32)
@@ -381,13 +383,15 @@ fn pyrlkFB(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l
   let p0 = pt.xy;
   let pInit = clamp(p0 + vec2f(lkP.initDx, lkP.initDy), vec2f(0.0), vec2f(959.0, 539.0));
   let p1 = runDir(p0, pInit, true, li);
-  if (li == 0u) { lkFwdP = p1; }
+  if (li == 0u) { lkFwdP = p1.xy; }
   workgroupBarrier();
   let pb = runDir(lkFwdP, p0, false, li);
   if (li == 0u) {
-    let err = length(p0 - pb);
+    let err = length(p0 - pb.xy);
     let inb = lkFwdP.x >= 1.0 && lkFwdP.x < 959.0 && lkFwdP.y >= 1.0 && lkFwdP.y < 539.0;
-    let ok = inb && err < 0.55;
+    // If every level was singular, the output is only the initial
+    // guess. The reverse guess starts exactly at the original corner.
+    let ok = inb && p1.z > 0.0 && pb.z > 0.0 && err < 0.55;
     // Corners are at least four pixels from the boundary. Zero x means
     // no corner, zero y means the return trip rejected its motion.
     lkFlows[idx] = vec4f(lkFwdP - p0, p0.x, select(0.0, p0.y, ok));

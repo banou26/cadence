@@ -59,16 +59,31 @@ fn testFlowSums(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_inde
   } finally { device.destroy() }
 }
 
-// A flat texture keeps the initial displacement. At x=955 it hits the
-// excluded edge. An empty slot must overwrite the previous match too.
+// The seed matches the strong points. At x=955 it hits the excluded edge.
+// A nine-code spot passes corner detection but cannot support a flow solve.
 const flowMarkers = async (device: GPUDevice) => {
-  const view = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING }).createView()
+  const points = [
+    [4, 4, 210, 210], [954, 535, 210, 210], [955, 40, 210, 210],
+    [48, 56, 137, 137], [80, 56, 137, 146], [112, 56, 146, 137], [144, 56, 128, 128],
+  ] as const
+  const usage = GPUTextureUsage.TEXTURE_BINDING
+  const flat = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage }).createView()
+  const pyramid = (side: 0 | 1) => {
+    const pixels = new Uint8Array(960 * 540 * 4).fill(128)
+    for (const [x, y, a, b] of points) pixels[4 * (y * 960 + x + 4 * side)] = side ? b : a
+    const size: [number, number] = [960, 540]
+    const image = device.createTexture({ size, format: 'rgba8unorm', usage: usage | GPUTextureUsage.COPY_DST })
+    device.queue.writeTexture({ texture: image }, pixels, { bytesPerRow: 960 * 4 }, size)
+    return [image.createView(), flat, flat, flat]
+  }
   const samp = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
-  const corners = storage(device, new Float32Array([4, 4, 1, 1, 954, 535, 1, 1, 955, 535, 1, 1, 50, 50, 0, 0]))
-  const result = storage(device, new Float32Array(16).fill(23))
+  const slots = points.flatMap(([x, y]) => [x, y, 1, 1])
+  slots.push(50, 50, 0, 0)
+  const corners = storage(device, new Float32Array(slots))
+  const result = storage(device, new Float32Array(slots.length).fill(23))
   const initial = uniform(device, new Float32Array([4, -0, 0, 0]))
   const flow = await pipeline(device, 'fast pyrlkFB', fastWgsl, {}, 'pyrlkFB')
-  dispatch(device, flow, bind(device, flow, [...Array.from({ length: 8 }, () => view), samp, corners, result, initial]), [4])
+  dispatch(device, flow, bind(device, flow, [...pyramid(0), ...pyramid(1), samp, corners, result, initial]), [slots.length / 4])
   return Array.from(new Float32Array(await read(device, result)))
 }
 

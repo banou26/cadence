@@ -1222,7 +1222,22 @@ lanes. Synchronize after each addition stage. Combining stages can
 change the rounded result and the determinant decision.
 All lanes can skip refinement at this level when
 the determinant would prevent every update. Continue at the next level
-with the previous position.
+with the previous position. A corner can vote only if each direction
+solved at least one level. Otherwise the return trip can appear exact
+simply because it began at the original location.
+
+Keep the cut detector's phase estimates for adjacent pairs within the
+buffered input, indexed by the second drawing. Discard them as the
+window advances and on a scanner restart. Never use a cut or a reading
+against an older drawing. For a shift of at least six cells along one
+axis, require at least 10% of blocks to be textured in both pictures.
+The leading peak must explain at least a quarter of those blocks and
+a strict majority of those matched by any shift. Convert rows and
+columns on the 240 by 135 grid to y and x at four times that scale.
+Keep a reliable previous estimate when both coordinates are within
+eight tracking pixels. Otherwise start at the peak. A contrast retry
+can use the peak even when the previous estimate was close. The shift
+itself never counts as a verified corner or a final transform.
 
 Retrying a poor travel estimate from zero uses the same source corners.
 A contrast search finds new corners on normalized images. Consecutive
@@ -1413,7 +1428,19 @@ weak translation across an otherwise stationary drawing. Retry once
 only with two well supported rests on each side of that step, and a
 second redraw three pairs away on either side. A suspect translation
 has fewer than eight supporting corners and less than 15% support.
-Exclude cuts, similarities, secondary motion and opposing motion.
+Exclude cuts, similarities, secondary motion and opposing motion from
+this translation test.
+
+An isolated similarity fit can instead follow a redraw while the
+background barely moves. Require a zero phase peak with at least 90%
+support on at least half a picture of textured blocks. A step of 12
+to 150 full-size pixels with under 25% support must have a majority
+of the judged corners lagging behind it. Exclude cuts and opposing
+motion. The two pairs on each side must each move less than 1.5 pixels
+with at least 20 inliers and 75% support, under 2% change, no shortage
+of corners and no opposing motion. Remove the rejected fit from the
+count of similarities as well as the track.
+
 Keep the original drawing at every in-between pose of the suspect
 pair, even after changes of mode or output rate.
 

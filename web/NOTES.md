@@ -18299,3 +18299,31 @@ message arrived a median 11.75 ms later but the first decision arrived
 Whole-clip throughput was 4.81x before and 4.81x after rounding. Both
 experiments preserved the shot decisions, selected ranges and holds.
 The HEVC comparison describes the portable path only.
+
+## Initial estimates and measured motion, 2 January 2027
+
+The fast worker at 1c1e32d4 could accept an initial guess whenever no
+pyramid level had a usable gradient matrix. A single spot of 137 on a
+128 background on the 540p grid scores 0.000934 for corner detection.
+Its finest forward determinant is only 0.00000039. Move it two cells
+right. The M6 shader returned either zero or six cells with a successful
+return trip, according to the supplied guess. Reject when either direction
+never solved. Strong stationary and moving points still pass. The marker
+test caught both the old worker and each one-sided check in Chromium 159,
+WebKit 26.5 and Firefox 153. The four-pixel pan passed throughout.
+
+That check alone lost the middle of a rapid tilt. In the 44-drawing
+interval, the cut detector already had a vertical shift of 21 cells
+at one step. An independent full-resolution residual search measured
+169.25 pixels. Starting the tracker at 168 and checking both directions
+gave 169.3 pixels with 445 matches. With the previous start it kept only
+five matches and could not measure that motion. A second interval had
+137 inliers on a turn but a contrast retry from zero selected a near-rest
+with just nine inliers. Starting the retry at the same phase estimate
+preserved the first fit. The nearby whole drawing then stayed in place.
+
+Check the leading share against all explainable textured blocks. With
+52 textured blocks, 12 unexplained and 20 supporting the peak, subtracting
+12/52 from one admitted the tie. Adding the unexplained fraction to
+twice the leading share matched integer comparisons for all 18663280
+possible count combinations with one to 480 textured blocks.

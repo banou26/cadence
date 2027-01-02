@@ -3,6 +3,7 @@
 // JS RANSAC + 4-DoF similarity + Huber IRLS, and direct 540p +/-0.5 px bidirectional 3-frame gate.
 
 import type { Gpu } from '../device.ts'
+import type { Shift } from '../analyse/cuts.ts'
 import type { GateAsk } from '../analyse/shadow.ts'
 import type { Held, PairFlag, Reading, Readings, Shot } from '../record/index.ts'
 import type { Track } from '../record/track.ts'
@@ -620,13 +621,22 @@ const redrawSize = (g: GateRes) => g.changedShare >= 0.02 && g.changedShare < 0.
 const steady = (p: Fit, g: GateRes) =>
   !p.lowCorners && p.inl >= 0.75 && votes(p) >= 20 && p.cornerStep1080 < 0.15 && g.changedShare < SUPPORT
 
-/** An isolated, poorly supported translation between holds, with another redraw on the same threes. */
-export const heldRedraw = (pairs: readonly Fit[], counts: readonly GateRes[], i: number) => {
+/** An isolated redraw between steady steps. A weak zoom also needs independent evidence that the background stayed put. */
+export const heldRedraw = (pairs: readonly Fit[], counts: readonly GateRes[], i: number, shift?: Shift) => {
   if (i < 2 || i + 2 >= pairs.length || pairs.length !== counts.length) return false
   const p = pairs[i]!, g = counts[i]!
-  if (p.isSim || p.lowCorners || p.secRigid || p.opposed ||
-      !(p.cornerStep1080 >= 1.5 && p.cornerStep1080 <= 150 && p.inl < 0.15 && votes(p) < 8 &&
-        g.emShare >= 0.02 && redrawSize(g))) return false
+  if (p.lowCorners || p.opposed || !(p.cornerStep1080 <= 150 && g.emShare >= 0.02 && redrawSize(g))) return false
+  if (p.isSim) {
+    if (shift?.[0] !== 0 || shift[1] !== 0 || !(p.inl < 0.25 && p.cornerStep1080 >= 12 && p.dragRatio > 0.5)) return false
+    for (let j = i - 2; j <= i + 2; j++) {
+      if (j === i) continue
+      const q = pairs[j]!
+      if (q.lowCorners || q.opposed || !(q.inl >= 0.75 && votes(q) >= 20 &&
+          q.cornerStep1080 < 1.5 && counts[j]!.changedShare < 0.02)) return false
+    }
+    return true
+  }
+  if (p.secRigid || !(p.cornerStep1080 >= 1.5 && p.inl < 0.15 && votes(p) < 8)) return false
   for (let k = 1; k <= 2; k++) {
     if (!steady(pairs[i - k]!, counts[i - k]!) || !steady(pairs[i + k]!, counts[i + k]!)) return false
   }
@@ -1128,6 +1138,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
     wanted: () => boolean,
     smallSource = false,
     core: readonly [number, number] = span.frames,
+    shifts?: ReadonlyMap<number, Shift>,
   ): Promise<FastResult> => {
     const t0 = performance.now()
     const count = luma.length
@@ -1239,9 +1250,14 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
       const prevUnsup = (i & 1) === 0 ? unsupA : unsupB
       const currUnsup = (i & 1) === 0 ? unsupB : unsupA
 
-      const useWarm = prevOk >= 80 && prevInl >= 0.45 && prevCenterStep1080 >= 12
-      const initDx = useWarm ? prevTx540 : 0
-      const initDy = useWarm ? prevTy540 : 0
+      // Cut shifts are [row, column] on the 240 by 135 grid. Preserve a
+      // close prior fit, but follow the new peak through a fast turn.
+      const shift = shifts?.get(span.frames[0] + i + 1)
+      const prior = prevOk >= 80 && prevInl >= 0.45 && prevCenterStep1080 >= 12
+      const dx = shift ? shift[1] * 4 : 0, dy = shift ? shift[0] * 4 : 0
+      const seed = (dx !== 0 || dy !== 0) && (!prior || Math.max(Math.abs(dx - prevTx540), Math.abs(dy - prevTy540)) >= 8)
+      const initDx = seed ? dx : prior ? prevTx540 : 0
+      const initDy = seed ? dy : prior ? prevTy540 : 0
 
       encodeBuildFrame(batch, luma[i + 1]!, cViews)
       encodeCorners(batch, pViews[0]!)
@@ -1254,7 +1270,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
       let normalized = false
 
       // If whip-pan warm start yielded too few corners, retry once from zero offset.
-      if (useWarm && ok < 60) {
+      if ((seed || prior) && ok < 60) {
         const retry = priority?.()
         if (retry) await retry
         if (!wanted()) return late(i + 1)
@@ -1284,7 +1300,9 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
         encodeNormFrame(enc, cViews[0]!, cnViews)
         normalizedFrame = i + 1
         encodeCorners(enc, pnViews[0]!)
-        encodeFlow(enc, pnViews, cnViews)
+        // A contrast retry from zero can lose the camera entirely and
+        // replace a well-supported fast pan with a handful of still points.
+        encodeFlow(enc, pnViews, cnViews, dx, dy)
         const { init: nInit, ok: nOk } = await readPair(enc, 'retry')
         const nTr = nOk >= 6 ? fitTranslation(np0x, np0y, np1x, np1y, nOk, 0.75) : undefined
         if ((nOk > ok * 1.15 && nOk >= 20) || (nOk >= 30 && preTr !== undefined && nTr !== undefined && nTr.medErr < preTr.medErr * 0.75)) {
@@ -1396,7 +1414,8 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
       pairMeta.push(meta)
 
       batch = device.createCommandEncoder()
-      // The motion seed depends only on this fit and its support. The gate reads
+      // The same drawings have the same cut estimates. Only the previous
+      // fit and its support can change the next starting position. The gate reads
       // three motions and the previous mask. That mask uses the preceding pair's
       // threshold, which comes from the tile means one pair further back.
       if (shared && i >= 2 && i + 1 < limit && ok === shared.fits[i]!.ok && inlRatio === shared.fits[i]!.inl &&
@@ -1604,15 +1623,16 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
     if (result.decided.refuse === NO_TRACK) {
       const changes: number[] = []
       for (let i = 2; i + 2 < nPairs; i++) {
-        if (heldRedraw(pairMeta, rawGates, i)) changes.push(i)
+        if (heldRedraw(pairMeta, rawGates, i, shifts?.get(span.frames[0] + i + 1))) changes.push(i)
       }
       if (changes.length) {
         retried = true
-        // A weak translation cannot seed the following optical flow. Keep
+        // A weak fit cannot seed the following optical flow. Keep
         // the raw overlap cache unchanged for the next section.
         for (const i of changes) {
+          if (pairMeta[i]!.isSim) simPairs--
           pairMats[i] = [1, 0, 0, 0, 1, 0]
-          pairMeta[i] = { ...pairMeta[i]!, redraw: true, lowCorners: true, dx1080: 0, dy1080: 0,
+          pairMeta[i] = { ...pairMeta[i]!, redraw: true, lowCorners: true, isSim: false, dx1080: 0, dy1080: 0,
             step1080: 0, cornerStep1080: 0, dragRatio: 0, dragJudged: 0, secRigid: false, opposed: false }
         }
 

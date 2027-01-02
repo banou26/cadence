@@ -86,6 +86,24 @@ describe('isolated redraws', () => {
       expect(heldRedraw(fits, counts, 4)).toBe(false)
     }
   })
+
+  it('holds an isolated weak zoom only with a strong stationary reading and steady neighbours', () => {
+    const { fits, counts } = run()
+    Object.assign(fits[4]!, { isSim: true, ok: 280, inl: 0.21, dragRatio: 0.58, dragJudged: 280 })
+    for (const n of [2, 3, 5, 6]) {
+      fits[n]!.cornerStep1080 = 1.25
+      counts[n]!.changedShare = 0.008
+    }
+    expect(heldRedraw(fits, counts, 4, [0, 0])).toBe(true)
+    expect(heldRedraw(fits, counts, 4)).toBe(false)
+    expect(heldRedraw(fits, counts, 4, [0, 6])).toBe(false)
+    for (const patch of [{ inl: 0.25 }, { dragRatio: 0.5 }, { opposed: true }, { isSim: false }]) {
+      const changed = fits.map((fit, i) => i === 4 ? { ...fit, ...patch } : fit)
+      expect(heldRedraw(changed, counts, 4, [0, 0])).toBe(false)
+    }
+    counts[2]!.changedShare = 0.02
+    expect(heldRedraw(fits, counts, 4, [0, 0])).toBe(false)
+  })
 })
 
 describe('fast math helpers', () => {

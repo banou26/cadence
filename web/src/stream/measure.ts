@@ -3,6 +3,7 @@ import type { Feed, FrameReader } from '../source/decode.ts'
 import type { Capture, CutWriter, Scanned } from '../source/i420.ts'
 import type { FrameSource } from '../source/index.ts'
 import type { Shot } from '../record/index.ts'
+import type { Shift } from '../analyse/cuts.ts'
 import type { Verdict } from '../analyse/cuts-gpu.ts'
 import type { GateAsk, Gated, Linked, SectionBuffers } from '../analyse/shadow.ts'
 import type { Scouted } from '../scout/index.ts'
@@ -112,6 +113,17 @@ type Hooks = {
   decision: (result: Decision) => void,
 }
 
+// Fast turns can leave large areas uncovered. Require the leading shift
+// to explain a majority of the blocks that any displacement matched.
+const phaseHint = ({ pair, cut }: Verdict) => {
+  if (cut || pair?.back !== 1 || !pair.lead) return
+  const { lead, tells, led, unexplained } = pair
+  const distance = Math.max(Math.abs(lead[0]), Math.abs(lead[1]))
+  if (distance === 0) return tells >= 0.5 && led >= 0.9 ? lead : undefined
+  // Subtracting the unexplained share from one can round a tie into a win.
+  if (distance >= 6 && tells >= 0.1 && led >= 0.25 && 2 * led + unexplained > 1) return lead
+}
+
 /** Scan closed decode groups in order. A shot can cross any number of appends. Only the cut detector or
  * the true end of the input can close it. Long shots can read the compressed window again. */
 export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
@@ -169,6 +181,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   // shot's gate's held outputs
   const planeHashes = new Map<number, Promise<string>>()
   const verdicts = new Map<number, Verdict>()
+  // Key each cut estimate by the second drawing of the pair. A second
+  // chance can decode new luma buffers for the same buffered pictures.
+  const shifts = fastScan ? new Map<number, Shift>() : undefined
   let gateHeld: Gated['held'] | undefined
   // The scan batch can cross a cut. Key each upload by its own luma,
   // never by a decoder slot that can be filled again before judgment.
@@ -339,7 +354,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
         return wait && untilAbort(shutdown.signal)(wait)
       })
       const beganFast = performance.now()
-      const r = await fast.analyze(luma, span, offset, wanted, size.width <= 960 || size.height <= 540, part?.core)
+      const r = await fast.analyze(luma, span, offset, wanted, size.width <= 960 || size.height <= 540, part?.core, shifts)
       const doneFast = performance.now()
       free(source.base)
       shutdown.signal.throwIfAborted()
@@ -633,9 +648,17 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       next = group.first
       const whole = next === 0 && stream.fromStart
       find.restart(next, whole)
+      shifts?.clear()
       verified = undefined
       discardUntilCut = !whole
       if (tapOn()) { verdicts.clear(); planeHashes.clear() }
+    }
+    if (shifts) {
+      const first = stream.groups[0]?.first ?? stream.next
+      for (const n of shifts.keys()) {
+        if (n > first) break
+        shifts.delete(n)
+      }
     }
     const reader = rolling && !idle && !useExt && hooks.probe?.(group, source.feed)
     if (reader) source.feed.planes = () => reader
@@ -729,6 +752,10 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
               frame.destroy()
             } else {
               frames.push(frame)
+              if (shifts) {
+                const shift = phaseHint(v)
+                if (shift) shifts.set(v.n, shift)
+              }
               if (!fastScan && !warming && frames.length >= 4 && v.pair?.led && v.pair.lead?.some(Boolean) && visiblePause()) {
                 warming = true
                 void seedPipes(g.device).catch(() => { /* A search can retry on demand. */ })

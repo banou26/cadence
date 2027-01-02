@@ -48,11 +48,12 @@ type Trial = {
   stop?: number
   stopAfterGates?: number
   fail?: number
-  retry?: boolean | 'contrast' | 'redraw'
+  retry?: boolean | 'contrast' | 'redraw' | 'zoom'
   overlap?: Overlap
   sample?: 'plain' | 'graphic' | 'rest' | 'layer'
   full?: number[]
   detected?: number
+  shifts?: ReadonlyMap<number, [number, number]>
   hits?: number
   hitSlot?: number
   grid?: Grid
@@ -63,7 +64,7 @@ type Trial = {
 }
 const run = async (count: number, {
   stop = Infinity, stopAfterGates = Infinity, fail = Infinity, retry = false, overlap, grid, area, small = false,
-  sample, full, detected, hits = 2000, hitSlot, priority, live = () => true, pause,
+  sample, full, detected, shifts, hits = 2000, hitSlot, priority, live = () => true, pause,
 }: Trial = {}) => {
   vi.stubGlobal('GPUBufferUsage', { UNIFORM: 1, COPY_DST: 2, COPY_SRC: 4, STORAGE: 8, MAP_READ: 16 })
   vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 1, STORAGE_BINDING: 2 })
@@ -74,6 +75,7 @@ const run = async (count: number, {
   const buffers: Copy[] = []
   const thresholds: number[] = []
   const inverses: Float32Array[] = []
+  const seeds: number[][] = []
   let readOutputs = false
   let flows = 0
   let second = false
@@ -110,6 +112,7 @@ const run = async (count: number, {
     },
     queue: {
       writeBuffer(_dest: Copy, _start: number, data: ArrayBufferView | ArrayBuffer) {
+        if (data instanceof Float32Array) seeds.push(Array.from(data.slice(0, 2)))
         if (data instanceof ArrayBuffer && data.byteLength === 48) {
           const row = new Float32Array(data)
           thresholds.push(row[7]!)
@@ -142,12 +145,14 @@ const run = async (count: number, {
             if (at !== 0 || size !== 1020 * 16) throw new Error('Wrong flow range')
             if (!labels.includes('fast contrastNorm')) pair++
             const flag = pause && marked(pair) ? 'blob' : pair === 3 ? grid?.motion : undefined
-            const lost = flag === 'cut' || retry && retry !== 'redraw' && (retry === 'contrast' ? [1, 3, 6] : [2, 3]).includes(++flows)
+            const lost = flag === 'cut' || retry && retry !== 'redraw' && retry !== 'zoom' &&
+              (retry === 'contrast' ? [1, 3, 6] : [2, 3]).includes(++flows)
             const scattered = retry === 'redraw' && pair === 3
             for (let n = 0; n < (scattered ? 22 : 1020); n++) {
               // One disputed jump in a run of holds, then a real pan of one pixel per frame.
               const dx = pause ? flag === 'blob' && n % 20 < 9 ? 3 : pause !== 'continuous' && pair === 6 ? 0 : 6
                 : retry === 'redraw' ? scattered ? 7 * (n + 1) : pair >= 7 ? 0.5 : 0
+                : retry === 'zoom' ? 0.5
                 : flag === 'jump' ? 80
                 : flag === 'secondary' && n % 16 === 0 ? 1
                 : flag === 'drag' && n % 5 < 2 ? 0
@@ -162,6 +167,13 @@ const run = async (count: number, {
               word[n * 4 + 1] = zoom ? (y - 269.5) / 128 : turn ? (x - 479.5) / 128 : 0
               word[n * 4 + 2] = x
               word[n * 4 + 3] = lost ? 0 : y
+              if (retry === 'zoom' && pair === 3) {
+                // A fifth of the points agree on a zoom. The rest
+                // move across it by different amounts.
+                const scale = 0.02 + (n * 73 % 101) / 500
+                word[n * 4] = n % 5 ? -(y - 270) * scale : (x - 480) / 32
+                word[n * 4 + 1] = n % 5 ? (x - 480) * scale : (y - 270) / 32
+              }
               if (detected !== undefined && n >= 54) {
                 word[n * 4] = 15
                 if (n >= detected) word[n * 4 + 2] = -0
@@ -207,6 +219,10 @@ const run = async (count: number, {
               block[1] = gates === 4 ? 6 : 0
               block[3] = [1, 4, 7].includes(gates) ? 14 : 0
             }
+            if (retry === 'zoom') {
+              block[1] = gates === 4 ? 6 : 1
+              block[3] = gates === 4 ? 14 : 0
+            }
             const packed = new Uint32Array(dest.bytes, at, size / 4)
             for (let b = 0; b < 60 * 34; b++) {
               const i = b * 5
@@ -236,7 +252,7 @@ const run = async (count: number, {
     return fast.analyze(samples, {
       frames: [a, b], first: span.first, step,
       get outputs() { readOutputs = true; return span.outputs },
-    }, offset, () => live() && submissions.length < stop && gates < stopAfterGates, small, core)
+    }, offset, () => live() && submissions.length < stop && gates < stopAfterGates, small, core, shifts)
   }
   try {
     if (overlap) {
@@ -249,7 +265,7 @@ const run = async (count: number, {
     const from = overlap === 'shifted' ? 26 : overlap ? 24 : 0
     const r = await pass(luma.slice(overlap ? 24 : 0, (overlap ? 24 : 0) + count), from,
       overlap ? [from + 12, from + (overlap === 'tail' ? count - 1 : 47)] : [0, count - 1])
-    return { r, submissions, mapped, gates, thresholds, inverses, readOutputs }
+    return { r, submissions, mapped, gates, thresholds, inverses, readOutputs, seeds }
   } finally {
     expect(buffers.every(b => !b.mapped)).toBe(true)
     fast.destroy()
@@ -418,6 +434,26 @@ it('retries from zero and then normalizes without reading the preceding gate twi
   expect(thresholds).toEqual([1.5 / 255, 5 * 2.5 / 1024, 6 * 2.5 / 1024, 7 * 2.5 / 1024].map(Math.fround))
 })
 
+it('seeds a fast pan in the correct direction without treating the cut shift as a fit', async () => {
+  const shifts = new Map<number, [number, number]>([[1, [21, -1]], [3, [-6, -10]], [4, [0, 0]]])
+  const { seeds, r } = await run(5, { shifts, grid: { rate: 60, offset: 1, motion: 'pan' } })
+  expect(seeds).toEqual([[-4, 84], [0, 0], [-40, -24], [0, 0]])
+  expect(r.track?.matrices?.at(-7)).toBe(16)
+})
+
+it('tries zero after a poor phase match but keeps the cut estimate for contrast recovery', async () => {
+  const { seeds } = await run(5, { shifts: new Map([[2, [-7, -9]]]), retry: true })
+  expect(seeds).toEqual([[0, 0], [-36, -28], [0, 0], [-36, -28], [7, 0], [7, 0]])
+})
+
+it('keeps a precise preceding fit when the new peak lies within two cut cells', async () => {
+  const grid = { motion: 'jump', rate: 60, offset: 0 } as const
+  const close = await run(6, { grid, shifts: new Map([[5, [0, 21]]]) })
+  const far = await run(6, { grid, shifts: new Map([[5, [0, 22]]]) })
+  expect(close.seeds[4]).toEqual([80, 0])
+  expect(far.seeds[4]).toEqual([88, 0])
+})
+
 it('reuses a normalized drawing only on consecutive contrast searches', async () => {
   const { r, submissions } = await run(5, { retry: 'contrast' })
   const counts = submissions.map(s => s.filter(p => p === 'fast contrastNorm').length)
@@ -447,6 +483,18 @@ it('keeps a weak redraw on its original drawing while recovering the surrounding
   expect(r.shot?.moved?.held?.every(h => h.required)).toBe(true)
   expect(gates).toBe(16)
   expect(submissions.filter(s => s.includes('fast pyrlkFB'))).toHaveLength(13)
+})
+
+it('removes a rejected zoom from both the track and its similarity count', async () => {
+  const before = await run(13, { retry: 'zoom' })
+  expect(before.r.why).toBe('no moving track was found')
+  expect(before.r.stats.simPairs).toBe(1)
+  const { r } = await run(13, { retry: 'zoom', shifts: new Map([[4, [0, 0]]]) })
+  expect(r.verdict).toBe('moved')
+  expect(r.shot?.moved?.held?.filter(h => h.required).map(h => h.k)).toEqual([8, 9])
+  expect(r.stats.simPairs).toBe(0)
+  expect(r.track?.model).toBe('translation')
+  expect(r.diag?.simFrac).toBe(0)
 })
 
 it('stops a redraw check after rebuilding its preceding mask and releases a failed read', async () => {

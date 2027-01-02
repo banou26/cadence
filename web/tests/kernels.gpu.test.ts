@@ -399,7 +399,15 @@ onBoth('the experimental camera tracker', (power) => {
   it('follows a four-pixel pan and rejects a featureless repeat', async () => {
     const r = await call(page, 'fastPan', [power])
     expect(r.errors).toEqual([])
-    expect(r.markers).toEqual([4, 0, 4, 4, 4, 0, 954, 535, 4, 0, 955, 0, 0, 0, 0, 0])
+    // Keep the corner but reject the seed if either direction never solved.
+    expect(r.markers.filter((_, i) => i % 4 >= 2)).toEqual([
+      4, 4, 954, 535, 955, 0, 48, 0, 80, 0, 112, 0, 144, 0, 0, 0,
+    ])
+    expect(r.markers.slice(-4)).toEqual([0, 0, 0, 0])
+    for (const i of [0, 4]) {
+      expect(r.markers[i]).toBeCloseTo(4, 2)
+      expect(r.markers[i + 1]).toBeCloseTo(0, 2)
+    }
     expect(r.blank).toBe('repeat')
     expect(r.model).toBe('translation')
     expect(r.pairs).toBe(5)

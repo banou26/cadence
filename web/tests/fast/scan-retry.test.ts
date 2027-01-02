@@ -51,11 +51,23 @@ const rig = async (fault: string, { prefix = false, enableAt, signal, cuts = [3]
       }
       const finished = cuts.includes(n) ? finish(n - 1) : undefined
       if (finished) start = n
-      return Promise.resolve({ n, finished })
+      const pair = fault === 'hints' ? {
+        lead: n <= 2 ? [0, 0] : n === 3 ? [-2, 5] : [-7, 9],
+        back: n === 6 ? 2 : 1,
+        tells: n === 1 ? 0.49 : n === 7 ? 0.09 : 0.7,
+        led: n === 8 ? 0.24 : n === 10 ? 0.31 : 0.95,
+        unexplained: n === 10 ? 0.64 : 0.04,
+        // Of 52 textured blocks, 40 are explained. Subtracting
+        // the unexplained share from one rounds the tie down.
+        ...(n === 9 || n === 11 ? { tells: Math.fround(52 / 480), led: (n === 9 ? 20 : 21) / 52, unexplained: 12 / 52 } : {}),
+      } : undefined
+      return Promise.resolve({ n, finished, cut: n === 0 || !!finished, pair })
     },
   }))
-  mock.analyze.mockImplementation(async (luma: GPUBuffer[]) => {
+  const hints: [number, [number, number]][][] = []
+  mock.analyze.mockImplementation(async (luma: GPUBuffer[], ...args: unknown[]) => {
     if (fault === 'judgment') stop()
+    if (fault === 'hints' && args[5] instanceof Map) hints.push([...args[5]])
     return { why: luma.length < 5 ? 'short' : 'still camera' }
   })
   mock.source.mockImplementation(async (ext: boolean, o: ExtScanOptions) => {
@@ -125,7 +137,7 @@ const rig = async (fault: string, { prefix = false, enableAt, signal, cuts = [3]
     waiting = true
     return mock.tracker.mock.calls[0]?.[1]?.()
   }
-  return { scan, opened, closed, frames, decisions, restart, releaseProbe, bad, reports, peak: () => peak, live: () => live,
+  return { scan, opened, closed, frames, decisions, restart, releaseProbe, bad, reports, hints, peak: () => peak, live: () => live,
     block, dispose: () => reader.pause('dispose'), display }
 }
 
@@ -148,6 +160,13 @@ it('opens on five drawings and lets the tracker clear overlap on later short sho
   expect(mock.tracker).toHaveBeenCalledOnce()
   expect(mock.analyze.mock.calls.map(([, span]) => span.frames)).toEqual([[0, 4], [5, 7], [8, 11]])
   expect(r.live()).toBe(0)
+})
+
+it.for([false, true])('keeps only supported cut shifts at each decision, early prefix %s', async prefix => {
+  const r = await rig('hints', { cuts: [5], prefix })
+  await r.scan()
+  const before = [[2, [0, 0]], [4, [-7, 9]]]
+  expect(r.hints).toEqual([before, [...before, [10, [-7, 9]], [11, [-7, 9]]]])
 })
 
 it('releases a short opening without reporting it after disposal', async () => {

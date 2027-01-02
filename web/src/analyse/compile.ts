@@ -15,6 +15,17 @@ export const compileScan = async (device: GPUDevice, size: Size, depth?: 8 | 10,
   await Promise.all([cutPipes(device, 'planes'), fast ? undefined : scoutPipes(device), cutInputPipe(device, size, depth)])
 }
 
+/** Compile the common cuts while texture support is pending. A prefix
+ * or fallback can still request the plane program when its reader opens. */
+export const compileTextureScan = async (
+  device: GPUDevice, size: Size, depth: 8 | 10 | undefined, support: Promise<VideoDecoderConfig | undefined>, signal?: AbortSignal,
+) => {
+  const cuts = cutPipes(device, 'planes')
+  const input = support.catch(() => undefined).then(config =>
+    config || signal?.aborted ? undefined : cutInputPipe(device, size, depth))
+  await Promise.all([cuts, input])
+}
+
 /** Ask for all that a live shot runs after its search, one stage after the other in the order it comes to them. Every
  * start and every far seek has a new device. The first shot there that may be a pan calls this as its linking begins:
  * the programs of its later stages are then made while the earlier ones wait for the card, and it is not kept waiting

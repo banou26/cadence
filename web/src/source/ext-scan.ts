@@ -77,21 +77,28 @@ export const defaultCalMode = (
   return 0
 }
 
-/** Select a supported external-texture scan in the measured resolution and device range. */
-export const canZeroCopy = async (
+/** Whether this source and adapter can try a texture scan before checking decoder support. */
+export const mayUseTextures = (
   config: VideoDecoderConfig, size: Size, vendor: string | undefined, nativePlanes: boolean,
-): Promise<VideoDecoderConfig | undefined> => {
-  if (typeof VideoDecoder === 'undefined') return
+): boolean => {
+  if (typeof VideoDecoder === 'undefined') return false
   const codec = config.codec ?? ''
   if (codec.startsWith('avc1.')) {
     // Reopening AVC after the ordered probe failed can return frame 2 before
     // frame 1. On NVIDIA the verified plane reader is also faster.
-    if (!nativePlanes || vendor === 'nvidia') return
+    if (!nativePlanes || vendor === 'nvidia') return false
   } else {
     // Opaque HEVC textures can agree with a second read yet carry an older drawing.
-    if (vendor !== 'apple' || !(codec.startsWith('hvc1.') || codec.startsWith('hev1.'))) return
+    if (vendor !== 'apple' || !(codec.startsWith('hvc1.') || codec.startsWith('hev1.'))) return false
   }
-  if (size.width <= 960 || size.height <= 540 || largePicture(size)) return
+  return size.width > 960 && size.height > 540 && !largePicture(size)
+}
+
+/** Select a supported external-texture scan in the measured resolution and device range. */
+export const canZeroCopy = async (
+  config: VideoDecoderConfig, size: Size, vendor: string | undefined, nativePlanes: boolean,
+): Promise<VideoDecoderConfig | undefined> => {
+  if (!mayUseTextures(config, size, vendor, nativePlanes)) return
   const hwConfig: VideoDecoderConfig = { ...config }
   delete hwConfig.hardwareAcceleration
   try {

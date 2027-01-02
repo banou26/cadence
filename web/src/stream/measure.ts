@@ -11,7 +11,7 @@ import type { Group, Window } from './window.ts'
 import type { Claim } from './planes.ts'
 import type { Checked } from './selection.ts'
 
-import { compileAhead, compileScan } from '../analyse/compile.ts'
+import { compileAhead, compileScan, compileTextureScan } from '../analyse/compile.ts'
 import { AHEAD, cutScan } from '../analyse/cuts-gpu.ts'
 import { shadowOn, timingFor } from '../analyse/shadow.ts'
 import { fastOn, fastPipes } from '../fast/index.ts'
@@ -119,10 +119,13 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const probe = fastScan && !tapOn() && tapPower() === tapPower('display')
     ? canZeroCopy(stream.track.config, size, g.adapter?.info.vendor, !stream.planes)
     : undefined
+  const support = probe && hooks.signal ? untilAbort(hooks.signal)(probe) : probe
   const [checked, programs, external] = await Promise.allSettled([
     fastScan ? undefined : exactOf(g, false, hooks.simd || !!stream.planes),
-    compileScan(g.device, size, stream.track.depth, fastScan),
-    probe && hooks.signal ? untilAbort(hooks.signal)(probe) : probe,
+    fastScan && support
+      ? compileTextureScan(g.device, size, stream.track.depth, support, hooks.signal)
+      : compileScan(g.device, size, stream.track.depth, fastScan),
+    support,
   ])
   hooks.signal?.throwIfAborted()
   if (checked.status === 'rejected') throw checked.reason

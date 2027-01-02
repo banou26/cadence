@@ -11,8 +11,8 @@ import { selectShot } from '../../src/stream/selection.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
 
 vi.mock('../../src/stream/engine.ts', () => ({ fastScan: true }))
-const mock = vi.hoisted(() => ({ support: vi.fn(async () => ({})), source: vi.fn(), cuts: vi.fn(), analyze: vi.fn(), prepare: vi.fn(), tracker: vi.fn() }))
-vi.mock('../../src/analyse/compile.ts', () => ({ compileScan: async () => {} }))
+const mock = vi.hoisted(() => ({ support: vi.fn(async () => ({})), compile: vi.fn(async (..._args: unknown[]) => {}), source: vi.fn(), cuts: vi.fn(), analyze: vi.fn(), prepare: vi.fn(), tracker: vi.fn() }))
+vi.mock('../../src/analyse/compile.ts', () => ({ compileScan: async () => {}, compileTextureScan: mock.compile }))
 vi.mock('../../src/analyse/cuts-gpu.ts', () => ({ AHEAD: 6, cutScan: mock.cuts }))
 vi.mock('../../src/fast/index.ts', () => ({
   fastPipes: mock.prepare, fastOn: mock.tracker,
@@ -279,10 +279,26 @@ it('keeps an already discarded shot original when sections are enabled', async (
   expect(r.decisions).toEqual([2, 401])
 })
 
+it('prepares the fast cut input during the same texture check as decoder selection', async () => {
+  const support = Promise.withResolvers<object>()
+  mock.support.mockClear().mockReturnValueOnce(support.promise)
+  mock.compile.mockClear()
+  const reading = rig('none')
+  const call = mock.compile.mock.calls[0]
+  support.resolve({})
+  const r = await reading
+  await r.scan()
+  expect(mock.support).toHaveBeenCalledOnce()
+  expect(call?.[3]).toBe(support.promise)
+  expect(r.opened).toEqual([true])
+  expect(r.live()).toBe(0)
+})
+
 it('cancels a pending texture probe before allocating the cut scanner', async () => {
   const support = Promise.withResolvers<object>()
   mock.support.mockReturnValueOnce(support.promise)
   mock.cuts.mockClear()
+  mock.compile.mockClear()
   const controller = new AbortController()
   const result = rig('none', { signal: controller.signal }).then(
     async r => { await r.scan(); return 'opened' },
@@ -292,6 +308,8 @@ it('cancels a pending texture probe before allocating the cut scanner', async ()
     controller.abort()
     expect(await Promise.race([result, nextTurn()])).toBe(controller.signal.reason)
     expect(mock.cuts).not.toHaveBeenCalled()
+    expect(mock.compile.mock.calls[0]?.[4]).toBe(controller.signal)
+    expect(mock.compile.mock.calls[0]?.[3]).not.toBe(support.promise)
   } finally {
     support.reject(new Error('late failure'))
     await result

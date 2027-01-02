@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { compileAhead } from '../src/analyse/compile.ts'
+import { compileAhead, compileTextureScan } from '../src/analyse/compile.ts'
 import { cutsOn } from '../src/analyse/cuts-gpu.ts'
 import { storage } from '../src/device.ts'
 import { gateOn } from '../src/gate/card.ts'
@@ -261,6 +261,31 @@ it('shares the five existing cut transforms with motion search on the same devic
   expect(transform.cols[540]).not.toBe(transform.cols[135])
   expect(transform.rowsForward[480]).not.toBe(transform.rowsForward[240])
   cuts.destroy()
+})
+
+it.for(['supported', 'denied', 'failed', 'cancelled'])('compiles common cuts during a %s texture check', async state => {
+  const r = slowCard()
+  const choice = Promise.withResolvers<VideoDecoderConfig | undefined>()
+  const controller = new AbortController()
+  const size = { width: 1920, height: 1080 }
+  const work = compileTextureScan(r.device, size, 8, choice.promise, controller.signal)
+  await turn()
+  const early = [...r.calls]
+  if (state === 'cancelled') controller.abort()
+  if (state === 'failed' || state === 'cancelled') choice.reject(new Error('no texture'))
+  else choice.resolve(state === 'supported' ? { codec: 'avc1.640028' } : undefined)
+  const rounds = await r.rounds(work)
+  await work
+  const planes = state === 'denied' || state === 'failed'
+  expect(early.some(c => c.startsWith('createShaderModule ') && c.includes('cuts lumaHalf'))).toBe(true)
+  expect(early.some(c => c.includes('I420 cuts and luma'))).toBe(false)
+  expect(rounds).toEqual(planes ? [4, 4, 4, 1] : [4, 4, 4])
+  const count = () => r.calls.filter(c => c.startsWith('createComputePipelineAsync ') && c.includes('I420 cuts and luma')).length
+  expect(count()).toBe(Number(planes))
+  if (state === 'cancelled') return
+  const input = await done(r, cutInput(r.g, 8, size))
+  input.destroy()
+  expect(count()).toBe(1)
 })
 
 it('can start a live scan without the RGBA inputs or luma stillness pipelines', async () => {

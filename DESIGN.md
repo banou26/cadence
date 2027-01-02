@@ -1304,6 +1304,12 @@ on replay or after a short probe. Evicting that group, hiding the page,
 ending playback or disposing the worker cancels the wait. A late answer
 cannot allocate a cut scanner or override a newer decision.
 
+Compile the common cut programs alongside the fast worker's texture
+support query. Only a scan that needs planes at startup waits for the
+I420 input program. An early plane prefix or fallback still waits for
+that program before preparing its first picture. An interrupted query
+must not start a new compilation.
+
 The experimental external-texture reader can fall back to the ordinary
 reader during startup. Preserve the verified prefix, queued group and
 any open shot. Once it supplies a cut input, release any unused probe
@@ -1334,6 +1340,13 @@ With other or unknown adapters keep the portable decoder and its
 background reads. The desktop decoder can return stale HEVC surfaces
 on both texture reads even when the timestamps match. A successful
 configuration probe alone cannot establish that the drawings agree.
+
+When a portable decoder has been selected and the adapter, format or
+size rules out texture import, the fast worker can start its ordinary
+background decode jobs as the cut programs compile. Use only the
+decoder's own slots before the scan window opens. Retire these jobs
+with the opening group if startup is interrupted. If texture import
+is still possible, wait for the reader choice as before.
 
 The private adapter test can pair a low-power scan with the default
 display adapter. In this mode use verified planes instead of importing

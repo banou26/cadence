@@ -1798,6 +1798,91 @@ it('probes a retained group when the decoder load outlasts the first group in th
   expect(mock.scan.mock.calls[0]?.[0]).toBe(24)
 })
 
+it.for(['ready', 'hidden', 'end', 'close', 'evict', 'texture', 'denied', 'portable AVC'])(
+  'starts a known portable reader during fast scan preparation (%s)', async action => {
+    mock.fast = true
+    mock.codec = action === 'portable AVC' ? 'avc1.640028' : 'hvc1.2.4.L120.B0'
+    if (action === 'portable AVC') mock.native.mockResolvedValue(false)
+    const apple = action === 'texture' || action === 'denied' || action === 'portable AVC'
+    vi.stubGlobal('navigator', { hardwareConcurrency: 4 })
+    const startDevice = mock.device.getMockImplementation()!
+    mock.device.mockImplementationOnce(async () => ({
+      ...await startDevice(), adapter: { info: { vendor: apple ? 'apple' : 'amd' } },
+    }))
+    const opening = Promise.withResolvers<void>()
+    const measure = mock.open.getMockImplementation()!
+    mock.open.mockImplementationOnce(async (...args) => {
+      await opening.promise
+      return { ...await measure(...args), extActive: action === 'texture' }
+    })
+    const posted: Command[] = []
+    const terminate = vi.fn()
+    const spawn = vi.fn(() => ({ terminate, postMessage: (m: Command) => posted.push(m) }) as unknown as Worker)
+    const sent: Output[] = []
+    const { handle, fail } = session(m => sent.push(m), spawn)
+    try {
+      handle({ ...start, decoderUrl: '/decoder.wasm' })
+      if (action === 'portable AVC') {
+        handle(fragment(0, 24))
+        handle({ type: 'end' })
+      } else handle(fragment(0, 25))
+      await vi.waitFor(() => expect(mock.open).toHaveBeenCalledOnce())
+      expect(mock.scan).not.toHaveBeenCalled()
+      expect(sent.some(m => m.type === 'ready')).toBe(false)
+      expect(spawn).toHaveBeenCalledTimes(Number(action !== 'texture' && action !== 'denied'))
+      if (action === 'texture' || action === 'denied') expect(posted).toEqual([])
+      else expect(posted).toMatchObject([{ type: 'decode', first: 0, last: 23 }])
+      if (action === 'hidden') handle({ ...clock(1, 0, false), background: true })
+      if (action === 'end') handle({ ...clock(1, 0, false), ended: true })
+      if (action === 'evict') {
+        mock.packet = new Uint8Array(Math.ceil(MAX_BYTES / 96))
+        handle(fragment(25, 96))
+      }
+      if (action === 'close') fail('close')
+      const cancelled = ['hidden', 'end', 'evict', 'close'].includes(action)
+      expect(terminate).toHaveBeenCalledTimes(Number(cancelled))
+      if (action === 'evict') fail('stop after eviction')
+      opening.resolve()
+      await nextTurn()
+      if (cancelled) {
+        expect(mock.scan.mock.calls.some(([n]) => n === 0)).toBe(false)
+      } else {
+        expect(mock.scan).toHaveBeenCalledExactlyOnceWith(0, 23)
+        expect(spawn).toHaveBeenCalledTimes(Number(action !== 'texture'))
+        expect(sent.filter(m => m.type === 'ready')).toHaveLength(1)
+      }
+    } finally {
+      opening.resolve()
+      fail('stop')
+    }
+  },
+)
+
+it('closes both portable readers when fast cut preparation fails', async () => {
+  mock.fast = true
+  mock.codec = 'hvc1.2.4.L120.B0'
+  vi.stubGlobal('navigator', { hardwareConcurrency: 8 })
+  const opening = Promise.withResolvers<never>()
+  mock.open.mockImplementationOnce(() => opening.promise)
+  const workers = Array.from({ length: 2 }, () => ({ postMessage: vi.fn(), terminate: vi.fn() }))
+  let created = 0
+  const sent: Output[] = []
+  const { handle, fail } = session(m => sent.push(m), () => workers[created++] as unknown as Worker)
+  try {
+    handle({ ...start, decoderUrl: '/decoder.wasm' })
+    handle(fragment(0, 49))
+    await vi.waitFor(() => expect(mock.open).toHaveBeenCalledOnce())
+    expect(created).toBe(2)
+    opening.reject(new Error('cut preparation failed'))
+    await vi.waitFor(() => expect(sent).toContainEqual({ type: 'original', reason: 'cut preparation failed' }))
+    expect(sent.some(m => m.type === 'ready')).toBe(false)
+    expect(mock.scan).not.toHaveBeenCalled()
+    for (const worker of workers) expect(worker.terminate).toHaveBeenCalledOnce()
+  } finally {
+    fail('stop')
+  }
+})
+
 it('drains the first large AVC group without waiting for native decoder lookahead', async () => {
   mock.size = { codedWidth: 3840, codedHeight: 2160 }
   const { handle, sent } = setup(-10, '/decoder.wasm')

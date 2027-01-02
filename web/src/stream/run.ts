@@ -17,6 +17,7 @@ import { onDrawing, STEP, stepAt, timeOf, type Fraction, type PictureRate } from
 import { curveOf } from '../record/track.ts'
 import { tapOn, tapPower, tapStage } from '../stages.ts'
 import { LEAD, nativeFeed, untilAbort } from '../source/decode.ts'
+import { mayUseTextures } from '../source/ext-scan.ts'
 import { compileCells } from '../source/i420.ts'
 import { displaySize, largePicture, sourceSize } from '../source/size.ts'
 import { decodeAhead } from './ahead.ts'
@@ -1115,6 +1116,14 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (!fastScan) await checkCompletion(scanning.device)
       if (closed) return
       if (clock.ended || signal?.aborted) return finishScan()
+      // When texture import is ruled out, let the portable reader fill
+      // its own slots during compilation. No scan loans exist yet.
+      if (fastScan && d && spawn && !scanned && signal && !tapOn() &&
+        !mayUseTextures(s.track.config, sourceSize(s.track.config), scanning.adapter?.info.vendor, false)) {
+        ahead = decodeAhead(s, () => spawn(d), navigator.hardwareConcurrency >= 6 ? 2 : 1)
+        signal.addEventListener('abort', ahead.close, { once: true })
+        ahead.advance(next)
+      }
       analyst = await measureOn(scanning, s, {
         signal: fastScan ? signal : undefined,
         // Hosts that supply no WASM decoder can keep a JavaScript-only worker policy.
@@ -1187,6 +1196,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (!signal?.aborted || signal.reason !== error) throw error
         return undefined
       })
+      if (fastScan && ahead) signal?.removeEventListener('abort', ahead.close)
       opening = undefined
       if (!analyst || !closed && signal?.aborted) return finishScan()
       startingPortable = false

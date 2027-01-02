@@ -18274,3 +18274,28 @@ remained. Without instrumentation, eight rounds in balanced orders on
 M6 Chromium 159 gave 9.08x realtime for the control, 9.02x for grouped
 reads, 8.98x for shared passes and 8.88x for both. All 50 plans matched.
 Keep the existing submissions.
+
+## Starting the fast scan, 2 January 2027
+
+Compare each change separately against 6d30988a in M6 Chromium 159
+using the same decoder from cc77aea8. Each of 12 clips ran twice,
+once per order in a fresh browser. Compare the same clip at the same
+launch position across the two orders. The first worker in a browser
+often has more startup work. The intervals below resample whole clips.
+
+For 1080p AVC, begin compiling the common cut programs while checking
+texture support. On the normal path the 140-picture probe dispatched
+140 external cuts without compiling the plane input. On a forced late
+fallback it compiled the input after startup. Across 24 matched pairs
+the ready message arrived a median 9.3 ms earlier (95% interval 1.1 to
+16.25 ms earlier). The first decision advanced by 6.15 ms (0 to 28.5).
+Two long first launches made the aggregate times sensitive to run order.
+
+For 1080p HEVC Main10, disable WebCodecs in both arms to isolate portable
+decoding. Let the existing background decoder start filling its own slots
+during compilation once the adapter rules out texture import. The ready
+message arrived a median 11.75 ms later but the first decision arrived
+32.35 ms earlier (13.5 to 80.4 ms earlier), improving 18 of 24 pairs.
+Whole-clip throughput was 4.81x before and 4.81x after rounding. Both
+experiments preserved the shot decisions, selected ranges and holds.
+The HEVC comparison describes the portable path only.

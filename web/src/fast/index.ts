@@ -671,6 +671,13 @@ type Fit = PairMeta & { ok: number, normalized: boolean }
 
 const votes = (p: Fit) => Math.round(p.ok * p.inl)
 
+const sparseMatches = (init: number, ok: number) => init < 120 || ok < Math.max(40, Math.floor(0.45 * init))
+
+// Match a nonzero phase peak within one cut cell on both axes.
+const phaseSupport = (init: number, ok: number, dx: number, dy: number, fit?: ReturnType<typeof fitTranslation>) =>
+  (dx !== 0 || dy !== 0) && !sparseMatches(init, ok) && fit && fit.inliers >= 40 &&
+    Math.abs(fit.m[2] - dx) <= 4 && Math.abs(fit.m[5] - dy) <= 4 ? fit.inliers : 0
+
 // Tracking noise can divide a long rest into short holds. The curve would
 // put the last knot between drawings and start the next pan too early.
 const settleRests = (matrices: Float64Array, pairs: Fit[], gates: GateRes[]) => {
@@ -765,6 +772,7 @@ export const decideFastSummary = (
   const nPairs = pairMeta.length
   let reversals = 0
   let realCuts = 0
+  let failedPairs = 0
   let rawLowCorners = 0
   let secHits = 0
   let activePairs = 0
@@ -820,12 +828,17 @@ export const decideFastSummary = (
       (pairMeta[i + 1]?.secRigid && gateRes[i + 1]!.bothWin > 512)
     )
     const sliding = pm.step1080 >= 75 && (slidingPatch(pairMeta, gateRes, i - 1) || slidingPatch(pairMeta, gateRes, i))
+    const blob = pm.inl < 0.60 && gr.bothWin > 180
+    const dragged = pm.dragRatio > 0.35 && pm.dragJudged >= 10 && gr.emWin > 120
+    // Local conflicts depend on the viewer's checks and displayed core.
+    // Only the underlying pair failures can discard the measured attempt.
+    if (pm.redraw || isRealCut || pm.cornerStep1080 > 150 || sec || st3Flag || blob || dragged) failedPairs++
     const flags: PairFlag[] = []
     if (pm.cornerStep1080 > 150) flags.push('jump')
     if (sec || persistent || (wide && pm.secRigid && pm.inl < 0.5)) flags.push('secondary')
     if (st3Flag) flags.push('carried')
-    if ((pm.inl < 0.60 && gr.bothWin > 180) || (wide && pm.inl < 0.15) || sliding) flags.push('blob')
-    if (pm.dragRatio > 0.35 && pm.dragJudged >= 10 && gr.emWin > 120) flags.push('dragged')
+    if (blob || (wide && pm.inl < 0.15) || sliding) flags.push('blob')
+    if (dragged) flags.push('dragged')
     if (pm.redraw || isRealCut) {
       const why = pm.redraw ? 'unverified camera step on a redraw' : 'unverified camera step at a cut'
       heldPairs.set(i, { why, required: true, flags })
@@ -886,7 +899,7 @@ export const decideFastSummary = (
     isLayersRefusal = true
   } else if (secHits >= secMinHits && (secHits / Math.max(1, activePairs) >= 0.25 || secHits >= 0.12 * nPairs)) {
     refuse = 'stationary detail contradicts the camera motion'
-  } else if (heldFrac > 0.50) {
+  } else if (2 * failedPairs > nPairs) {
     refuse = 'over half held'
   }
 
@@ -1370,8 +1383,10 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
         return skipped(wanted() ? LITTLE_MOTION : 'already playing')
       }
       let normalized = false
+      let preTr = ok >= 6 ? fitTranslation(p0x, p0y, p1x, p1y, ok, 0.75) : undefined
+      let support = phaseSupport(init, ok, dx, dy, preTr)
 
-      // If whip-pan warm start yielded too few corners, retry once from zero offset.
+      // Each retry can find more corners but fewer votes for the pan.
       if ((seed || prior) && ok < 60) {
         const retry = priority?.()
         if (retry) await retry
@@ -1379,24 +1394,20 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
         const enc = device.createCommandEncoder()
         encodeFlow(enc, pViews, cViews)
         const { init: zInit, ok: zOk } = await readPair(enc, 'retry')
-        if (zOk > ok) {
+        const zTr = zOk > ok && zOk >= 6 ? fitTranslation(np0x, np0y, np1x, np1y, zOk, 0.75) : undefined
+        if (zOk > ok && (zTr?.inliers ?? 0) >= support) {
           p0x.set(np0x.subarray(0, zOk))
           p0y.set(np0y.subarray(0, zOk))
           p1x.set(np1x.subarray(0, zOk))
           p1y.set(np1y.subarray(0, zOk))
           init = zInit
           ok = zOk
+          preTr = zTr
+          support = phaseSupport(init, ok, dx, dy, preTr)
         }
       }
 
-      let preTr = ok >= 6 ? fitTranslation(p0x, p0y, p1x, p1y, ok, 0.75) : undefined
-
-      // A contrast search can add many corners but fewer votes for the
-      // actual pan. One cell on the cut grid is four tracking pixels.
-      const sparse = init < 120 || ok < Math.max(40, Math.floor(0.45 * init))
-      const support = !sparse && (dx !== 0 || dy !== 0) && preTr && preTr.inliers >= 40 &&
-        Math.abs(preTr.m[2] - dx) <= 4 && Math.abs(preTr.m[5] - dy) <= 4 ? preTr.inliers : 0
-      if (sparse || (preTr && preTr.medErr > 0.25 && support < 0.75 * ok)) {
+      if (sparseMatches(init, ok) || (preTr && preTr.medErr > 0.25 && support < 0.75 * ok)) {
         const retry = priority?.()
         if (retry) await retry
         if (!wanted()) return late(i + 1)

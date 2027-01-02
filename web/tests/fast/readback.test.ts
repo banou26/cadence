@@ -48,6 +48,8 @@ type Trial = {
   steps?: number[]
   changedAt?: number
   contrast?: { primary: number, retry: number, total?: number }
+  zeroSupport?: number
+  sliding?: number
   pause?: 'stepped' | 'continuous' | 'before' | 'after'
   stop?: number
   stopAfterGates?: number
@@ -69,6 +71,7 @@ type Trial = {
 const run = async (count: number, {
   stop = Infinity, stopAfterGates = Infinity, fail = Infinity, retry = false, overlap, grid, area, small = false,
   sample, full, detected, shifts, hits = 2000, hitSlot, priority, live = () => true, pause, steps, changedAt, contrast,
+  zeroSupport, sliding,
 }: Trial = {}) => {
   vi.stubGlobal('GPUBufferUsage', { UNIFORM: 1, COPY_DST: 2, COPY_SRC: 4, STORAGE: 8, MAP_READ: 16 })
   vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 1, STORAGE_BINDING: 2 })
@@ -172,6 +175,12 @@ const run = async (count: number, {
               word[n * 4 + 1] = zoom ? (y - 269.5) / 128 : turn ? (x - 479.5) / 128 : 0
               word[n * 4 + 2] = x
               word[n * 4 + 3] = lost ? 0 : y
+              if (zeroSupport !== undefined) {
+                const primary = labels.includes('fast harrisBuckets')
+                word[n * 4] = primary ? 24 : n < zeroSupport ? 4 : 10 + 2 * (n % 11)
+                if (n >= 120) word[n * 4 + 2] = 0
+                if (n >= (primary ? 54 : 60)) word[n * 4 + 3] = 0
+              }
               if (contrast) {
                 const normalized = labels.includes('fast contrastNorm')
                 const support = normalized ? contrast.retry : contrast.primary
@@ -203,6 +212,12 @@ const run = async (count: number, {
             gates++
             block[3] = steps ? Number(changedAt === gates - 1) : overlap ? 9 : gates
             block[4] = 100
+            if (sliding) {
+              for (let b = 0; b < 60 * 34; b++) block.set([0, 0, 0, 64, 256], b * 5)
+              if (gates <= sliding) {
+                for (const b of [0, 1, 60, 61]) block.set([0, 100, gates > 1 ? 40 : 0, 120], b * 5)
+              }
+            }
             if (sample === 'layer') block[2] = 2
             if ((full || sample === 'plain' || sample === 'graphic') && gates === 2) {
               for (let b = 0; b < 60 * 34; b++) block[b * 5 + 4] = 256
@@ -519,6 +534,39 @@ it('counts agreeing corners before replacing a plausible phase match with a cont
     expect(r.stats.fadeFallbacks).toBe(retry < 100 ? 0 : 4)
     expect(r.track!.matrices!.at(-7)).toBeCloseTo(retry < 100 ? 192 : 160)
   }
+})
+
+it('compares agreeing corners before replacing a confirmed pan on the zero-offset retry', async () => {
+  const shifts = new Map<number, [number, number]>([1, 2, 3, 4].map(n => [n, [0, 6]]))
+  for (const zeroSupport of [40, 54, 60]) {
+    const { r, submissions } = await run(5, { shifts, zeroSupport })
+    expect(submissions.filter(s => s.includes('fast pyrlkFB'))).toHaveLength(8)
+    expect(submissions.flat()).not.toContain('fast contrastNorm')
+    expect(r.track?.matrices?.at(-7)).toBe(zeroSupport < 54 ? 192 : 32)
+  }
+  const away = new Map<number, [number, number]>([1, 2, 3, 4].map(n => [n, [0, -6]]))
+  expect((await run(5, { shifts: away, zeroSupport: 40 })).r.track?.matrices?.at(-7)).toBe(32)
+})
+
+it.for([60, 120] as const)('applies dense local warnings to the displayed interval at %i fps', async rate => {
+  const { r } = await run(13, { steps: Array(12).fill(80), sliding: 7, grid: { rate, offset: 0, motion: 'pan' } })
+  expect(r.stats.heldPairs).toBe(7)
+  expect(r.shot).toBeDefined()
+  const checked = r.shot!
+  const auto = selectShot(checked, 0, 'auto')!
+  expect(displayChoice(auto, checked, 0, 'auto', stepAt(rate)).reason).toContain('held')
+  const clear = { ...auto, first: rate === 60 ? 20 : 40, outputs: rate === 60 ? 10 : 20,
+    moved: { ...auto.moved!, held: [] } }
+  expect(displayChoice(clear, checked, 0, 'auto', stepAt(rate)).shot).toEqual(clear)
+  for (const mode of ['keep', { blob: 'keep', fallback: false }] as const) {
+    const selected = selectShot(checked, 0, mode)!
+    expect(selected).toBeDefined()
+    for (const fps of [rate, 60, 30] as const) {
+      expect(displayChoice(selected, checked, 0, mode, stepAt(fps)).shot?.moved?.held).toEqual([])
+    }
+  }
+  expect(selectShot(checked, 0, 'strict')).toBeUndefined()
+  expect(selectShot(checked, 0, { blob: 'shot' })).toBeUndefined()
 })
 
 it('tries zero after a poor phase match but keeps the cut estimate for contrast recovery', async () => {

@@ -1174,8 +1174,10 @@ Check two consecutive translation steps of at least 75 pixels whose
 direction cosine is at least 0.9. When each has a mismatch in over
 a third of a window and the second has a persistent mismatch in
 over an eighth, give both steps a patch warning. These are local
-holds. They count towards held duration without increasing the
-number of sustained secondary motions used to refuse a section.
+holds. They count towards held duration on the displayed core and
+grid. They do not contribute to the window-wide rejection for
+failed pairs or sustained secondary motion. Retain their readings
+for Custom and Keep, including when most of the window is flagged.
 
 The experimental tracker fits each translation from the median and then
 the sampled displacements in order. On bounded data, when the median
@@ -1285,15 +1287,15 @@ eight tracking pixels. Otherwise start at the peak. A contrast retry
 can use the peak even when the previous estimate was close. The shift
 itself never counts as a verified corner or a final transform.
 
-Before retrying for contrast, check the primary translation against
+Before either retry, check the current translation against
 the nonzero phase estimate. Require 120 detected corners, at least
 40 matches and at least the integer part of 45% of the detected
 corners. At least 40 matches must support a translation within one
-cut cell of the estimate on each axis. In this case, skip the retry
-if at least 75% of matches support the translation. Otherwise the
-contrast translation must have at least as many inliers to replace
-it. When evidence is sparse or the peak disagrees, use the original
-contrast search and selection rules.
+cut cell of the estimate on each axis. A retry from zero or a contrast
+translation must then have at least as many inliers to replace it.
+Recheck the support after a replacement. Skip the contrast retry
+if this support covers at least 75% of the matches. When evidence
+is sparse or the peak disagrees, use the original selection rules.
 
 Retrying a poor travel estimate from zero uses the same source corners.
 A contrast search finds new corners on normalized images. Consecutive

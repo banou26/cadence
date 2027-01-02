@@ -72,7 +72,19 @@ exec "${setsid}" "$@"
   })
   afterAll(() => { rmSync(root, { recursive: true, force: true }) })
 
-  it.for([
+  type Case = { name: string, simulate?: string, ended: boolean, code: number, command: string }
+  it.for<Case>([
+    ...[false, true].map(ended => ({
+      name: 'releases an inherited GPU lock after the first window check', simulate: ended ? 'stop' : 'pass', ended, code: ended ? 130 : 0,
+      command: `for _ in {1..300}; do
+  if grep -Fq 'window check (at-3s)' "$CADENCE_RIG_RESULTS/rig.txt"; then
+    flock -n "$CADENCE_OUT/gpu.lock" true && exit 41
+    ${ended ? 'touch "$CADENCE_OUT/running" && exec sleep 20' : 'exit 0'}
+  fi
+  sleep 0.04
+done
+exit 42`,
+    })),
     { name: 'a command that passes', command: 'exit 0', ended: false, code: 0 },
     { name: 'one that fails', command: 'exit 3', ended: false, code: 3 },
     { name: 'a helper with a lower PID and space-separated arguments', simulate: 'helper', ended: false, code: 37,
@@ -86,7 +98,10 @@ exec "${setsid}" "$@"
     const out = join(root, simulate ?? String(code))
     mkdirSync(out)
     const hold = join(out, 'hold')
-    const run = spawn('bash', [join(root, 'rig/run.sh'), 'bash', '-c', command], {
+    const locked = simulate === 'stop' || simulate === 'pass'
+    const lock = join(out, 'gpu.lock')
+    const launch = locked ? ['flock', '-F', lock, 'bash'] : ['bash']
+    const run = spawn(launch[0]!, [...launch.slice(1), join(root, 'rig/run.sh'), 'bash', '-c', command], {
       env: { ...process.env, XDG_RUNTIME_DIR: out, CADENCE_OUT: out, CADENCE_WESTON: join(root, 'node_modules/.bin/weston'), CADENCE_HOLD: simulate === 'hold' || simulate === 'early' ? hold : '',
         RIG_SIMULATE: simulate },
     })
@@ -100,6 +115,10 @@ exec "${setsid}" "$@"
       else run.kill('SIGTERM')
     }
     expect((await exit)[0], said).toBe(code)
+    if (locked) {
+      expect(said).toContain('window check (at-3s)')
+      execFileSync('flock', ['-w', '1', lock, 'true'])
+    }
     if (ended) expect(existsSync(mark), said).toBe(true)
     if (simulate === 'early') expect(existsSync(join(out, 'seen')), said).toBe(true)
     if (ended || simulate === 'early') expect(existsSync(join(out, 'escaped')), said).toBe(false)

@@ -82,6 +82,7 @@ cleanup() {
   [ -n "$spid" ] && kill -TERM -- "-$spid" 2>/dev/null
   [ -n "$wpid" ] && kill "$wpid" 2>/dev/null
   wait 2>/dev/null
+  rm -f "$res/watch"
   rm -f "$XDG_RUNTIME_DIR/$sock" "$XDG_RUNTIME_DIR/$sock.lock"
   rm -rf "$prof"
   state after
@@ -98,6 +99,11 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'status=130; exit' INT TERM
+
+# Killing a watcher waiting on sleep leaves a child holding inherited
+# locks. A timed Bash read on both ends of a private FIFO has no child.
+mkfifo -m 600 "$res/watch" || { status=4; exit; }
+watchDelay() { read -r -t "$1" <>"$res/watch" || :; }
 
 state before
 env -u WAYLAND_DISPLAY -u DISPLAY "$WESTON" --backend=headless --renderer=gl --socket="$sock" --width=1280 --height=800 \
@@ -136,7 +142,7 @@ cpid=$!
         break
       fi
     fi
-    sleep 1
+    watchDelay 1
   done ) &
 mpid=$!
 for _ in $(seq 200); do [ -s "$prof/DevToolsActivePort" ] && break; sleep 0.1; done
@@ -158,7 +164,7 @@ windows early
 
 export CADENCE_RIG_CDP="http://127.0.0.1:$cdp" CADENCE_RIG_URL="http://127.0.0.1:$port" CADENCE_RIG_PID="$browser" \
   CADENCE_RIG_SOCKET="$sock" CADENCE_RIG_RESULTS="$res"
-( sleep 2.6; windows at-3s; while sleep 60; do windows later; done ) &
+( watchDelay 2.6; windows at-3s; while watchDelay 60; do windows later; done ) &
 wloop=$!
 # the command in a process group of its own, so that a hold ends all of it (vitest's workers, a tool's children)
 # The hold may have come and gone during the early window check.

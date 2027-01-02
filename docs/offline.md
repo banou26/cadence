@@ -1,7 +1,10 @@
 # Convert a video offline
 
-The offline converter uses Python 3.14 and PyTorch on the GPU. Run these commands from the repository root.
-The `./run` wrapper sets the library path for NixOS.
+Use Python 3.14 and an NVIDIA GPU with a driver that supports CUDA 13. Install FFmpeg with
+`libx264` and make sure `ffmpeg` and `ffprobe` are on your PATH. The Python dependencies include
+the CUDA build of PyTorch.
+
+Run these commands from the repository root. The `./run` wrapper sets the library path for NixOS.
 
 ```sh
 python3 -m venv .venv

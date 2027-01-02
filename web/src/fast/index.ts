@@ -152,6 +152,53 @@ export const cornerDisp = (m: Affine2x3): number => {
   return Math.sqrt(best) * 2
 }
 
+// Write both ends but advance only the matching end. The gap holds
+// the pivot ranks implicitly. Input has no NaN. Use distinct arrays.
+const middle = (values: Float32Array, n: number, a: Float32Array, b: Float32Array) => {
+  const even = (n & 1) === 0
+  let k = n >> 1
+  let from = values, to = a, start = 0
+  let budget = 8 * n
+  while (n > 1) {
+    // Mirrored ramps can shed just two values per pass. After the first
+    // partition the remaining ranks always live in disposable scratch.
+    if (budget < n) {
+      const sorted = from.subarray(start, start + n).sort()
+      return even ? 0.5 * (sorted[k - 1]! + sorted[k]!) : sorted[k]!
+    }
+    budget -= n
+    const first = from[start]!, mid = from[start + (n >> 1)]!, last = from[start + n - 1]!
+    const pivot = first < mid ? (mid < last ? mid : first < last ? last : first) : (first < last ? first : mid < last ? last : mid)
+    let lo = 0, hi = n - 1
+    for (let i = start; i < start + n; i++) {
+      const x = from[i]!
+      to[lo] = x
+      to[hi] = x
+      lo += Number(x < pivot)
+      hi -= Number(x > pivot)
+    }
+    if (k < lo) {
+      start = 0
+      n = lo
+    } else if (k > hi && (!even || k > hi + 1)) {
+      k -= hi + 1
+      n -= hi + 1
+      start = hi + 1
+    } else if (even && k === lo) {
+      let lower = to[0]!
+      for (let i = 1; i < lo; i++) lower = Math.max(lower, to[i]!)
+      return 0.5 * (lower + pivot)
+    } else if (even && k === hi + 1) {
+      let upper = to[k]!
+      for (let i = k + 1; i < n; i++) upper = Math.min(upper, to[i]!)
+      return 0.5 * (pivot + upper)
+    } else return pivot
+    from = to
+    to = from === a ? b : a
+  }
+  return from[start]!
+}
+
 /** Deterministic single-point consensus translation fit + 3-iter Huber IRLS. */
 export const fitTranslation = (
   p0x: Float32Array,
@@ -179,8 +226,12 @@ export const fitTranslation = (
   const width = right - left, height = bottom - top
   const diameter2 = width * width + height * height
   const tight = diameter2 <= 0.35 * 0.35 && diameter2 <= thresh2
-  const mx = tight ? dx[0]! : medianOf(dx, n)
-  const my = tight ? dy[0]! : medianOf(dy, n)
+  const errs = new Float32Array(n)
+  const temp = new Float32Array(n)
+  const usable = Number.isFinite(diameter2)
+  // A zero median may be negative. Ask the typed sort to break the tie.
+  const mx = tight ? dx[0]! : (usable && middle(dx, n, errs, temp)) || medianOf(dx, n)
+  const my = tight ? dy[0]! : (usable && middle(dy, n, errs, temp)) || medianOf(dy, n)
   let tx = mx, ty = my
   let bestMisses = 0, bestClip = 0
   const bounded = n <= MAX_CORNERS && thresh >= 0.1 && thresh <= 1 && Number.isFinite(diameter2)
@@ -218,8 +269,6 @@ export const fitTranslation = (
   // a vote. Count support four candidates at a time before scoring ties.
   let most = n - bestMisses
   const countFirst = bounded && bestMisses * 10 > n && zeros * 2 < n
-  // Reuse this space for final inlier errors after ranking the candidates.
-  const errs = new Float32Array(n)
   if (countFirst) {
     // A partial group repeats its first candidate. Never count an
     // unsampled last point as a possible winner.
@@ -336,7 +385,7 @@ export const fitTranslation = (
     m: [1, 0, tx, 0, 1, ty] as Affine2x3,
     mask,
     inliers: inlCnt,
-    medErr: inlCnt > 0 ? medianOf(errs, inlCnt) : 99,
+    medErr: inlCnt > 0 ? middle(errs, inlCnt, temp, dx) : 99,
     sumSq,
   }
 }

@@ -18189,3 +18189,23 @@ values. Replacing saturated addition with wrapping addition failed
 at both depths. All 2612 decoded frames of 11 1080p Main10 clips
 matched the native frame hashes. The memory test places a block
 at the boundary deliberately. No playback failure was observed.
+
+## Selecting the fast tracker's translation medians, 2 January 2027
+
+A median-of-three partition can use two scratch arrays and leave the
+input in point order. Write at both ends and advance one index or
+neither according to the comparison. A mirrored ramp of 1020 values
+can remove just the two equal endpoints on every pass. Stop after
+at most eight input lengths of work and sort the active remainder.
+Its required ranks can be far from its centre.
+
+On the M6 in Node 26.13.1, the 2021 recorded translation fits from
+12 clips took 51.59 ms against 72.47 ms for cc77aea8, which has
+the same translation routine as alpha.35. A second copy of the
+control took 71.72 ms. The mixed set with 2021 similarity fits
+and 1012 secondary translations added took 107.29 vs 130.55 ms.
+That comparison uses the similarity change in 69dc5959 on both
+sides. Times are medians of 12 rotated thread CPU measurements.
+All 5532 translation checks and 26844 median checks matched,
+including nonfinite inputs and signed zeros. These measurements
+exclude GPU work, decoding and playback.

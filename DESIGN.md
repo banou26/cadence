@@ -1196,10 +1196,17 @@ minimum by default. Skip a secondary translation when even all the
 outliers together cannot meet its inlier requirement. Keep the outliers
 themselves for the opposing-motion check.
 
-For a median of point offsets or residuals, partition a copy at the
-upper middle value. For an even count, average it with the largest value
-in the lower partition in double precision. Only the active prefix
-counts. Preserve the typed sort order for negative zero and NaN.
+For a median of point offsets or residuals, only the active prefix
+counts. Average the two middle values in double precision for an
+even count. During translation fits write values below and above the
+pivot from opposite ends of a scratch array. The gap represents all
+copies of the pivot. Keep both middle ranks together until one of them
+falls in the gap. Then the other is another pivot, the maximum below
+or the minimum above. Preserve the typed sort order for negative
+zero and NaN by using the regular median for a nonfinite offset
+range or a zero offset median. Limit the partition scans to eight
+times the input length. If the next partition would exceed it, sort
+the remaining scratch range and read the adjusted ranks.
 
 The fast worker fits the motion of integer pixel centres on the 540p
 grid. For a measured step Ap + t, use A and translation ft + (I - A)h

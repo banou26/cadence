@@ -8,6 +8,57 @@ import { matrixOf } from '../src/record/track.ts'
 import fastWgsl from '../src/wgsl/fast.wgsl?raw'
 import { lcg } from './frames.ts'
 
+/** Compare the three optical flow reductions with the ordered float32 sums of the same 25 samples. */
+export const flowSums = async (power: Power) => {
+  const { device, uncaptured } = await open(power)
+  const count = 256, lanes = 32
+  try {
+    const code = fastWgsl + `
+@group(0) @binding(0) var<storage, read> contributions: array<vec4f>;
+@group(0) @binding(1) var<storage, read_write> totals: array<f32>;
+
+@compute @workgroup_size(32)
+fn testFlowSums(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) li: u32) {
+  let v = contributions[32u * id.x + li];
+  lkPatch[li] = v;
+  reducePatch(li);
+  lkMean[li] = v.x;
+  reduceMean(li);
+  lkResidual[li] = v.yz;
+  reduceResidual(li);
+  if (li == 0u) {
+    let start = 7u * id.x;
+    for (var i = 0u; i < 4u; i++) { totals[start + i] = lkPatch[0][i]; }
+    totals[start + 4u] = lkMean[0];
+    totals[start + 5u] = lkResidual[0].x;
+    totals[start + 6u] = lkResidual[0].y;
+  }
+}
+`
+    const random = lcg(617492)
+    const values = new Float32Array(count * lanes * 4)
+    for (let w = 0; w < count; w++) {
+      for (let i = 0; i < 25 * 4; i++) {
+        values[w * lanes * 4 + i] = w < 25 ? Number((i >> 2) === w) : (random() - 0.5) * 2 ** (Math.floor(random() * 22) - 11)
+      }
+    }
+    const input = storage(device, values)
+    const result = storage(device, new Float32Array(count * 7).fill(NaN))
+    const p = await pipeline(device, 'flow sums', code, {}, 'testFlowSums')
+    dispatch(device, p, bind(device, p, [input, result]), [count])
+    const actual = new Float32Array(await read(device, result))
+    let differences = 0
+    for (let w = 0; w < count; w++) {
+      const at = w * lanes * 4
+      for (let stride = lanes / 2; stride > 0; stride >>= 1) {
+        for (let i = at; i < at + 4 * stride; i++) values[i]! += values[i + 4 * stride]!
+      }
+      for (let i = 0; i < 7; i++) if (!Object.is(actual[7 * w + i], values[at + i % 4])) differences++
+    }
+    return { words: actual.length, differences, errors: [...uncaptured] }
+  } finally { device.destroy() }
+}
+
 // A flat texture keeps the initial displacement. At x=955 it hits the
 // excluded edge. An empty slot must overwrite the previous match too.
 const flowMarkers = async (device: GPUDevice) => {

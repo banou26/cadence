@@ -367,6 +367,11 @@ onBoth('the pinned kernels\' words', (power) => {
 })
 
 onBoth('the experimental camera tracker', (power) => {
+  it('keeps the ordered sums of each optical flow patch through signed cancellation', async () => {
+    const r = await call(page, 'flowSums', [power])
+    expect(r).toEqual({ words: 1792, differences: 0, errors: [] })
+  })
+
   it('normalizes adjacent windows through partial tiles and an odd width', async () => {
     const r = await call(page, 'contrastTiles', [power])
     expect(r).toEqual({ pixels: 67 * 35, differences: 0, errors: [] })

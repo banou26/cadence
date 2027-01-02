@@ -1217,7 +1217,10 @@ texture samplers. Both grids must keep the same physical zoom centre.
 In each direction of the experimental optical flow, reduce the source
 gradient products and mean once per pyramid level. The 5 by 5 patch
 and its derivatives are fixed for that level. Keep the original tree
-order for each sum. All lanes can skip refinement at this level when
+order for each sum. Use fixed strides of 16, 8, 4, 2 and 1 over 32
+lanes. Synchronize after each addition stage. Combining stages can
+change the rounded result and the determinant decision.
+All lanes can skip refinement at this level when
 the determinant would prevent every update. Continue at the next level
 with the previous position.
 

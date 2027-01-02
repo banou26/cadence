@@ -18209,3 +18209,31 @@ sides. Times are medians of 12 rotated thread CPU measurements.
 All 5532 translation checks and 26844 median checks matched,
 including nonfinite inputs and signed zeros. These measurements
 exclude GPU work, decoding and playback.
+
+## Fixed optical flow reductions, 2 January 2027
+
+The 32 lanes add in five stages. On the M6 a loop over the strides
+cost more than naming them. Combining adjacent stages in a single
+expression changed rounding on three variants. Each differed from
+the 32-bit reference by one float step at its first mismatch. Keeping
+a barrier between stages matched all 1792 sums on Chromium, WebKit
+and Firefox. A repeated lane in the first stage changed 240 results.
+
+Against the fast worker in alpha.35 (1c97429c), the fixed stages on
+M6 Chromium 159 gave the same 44880 optical flow words in 11 cases.
+On the integer-corner case median GPU time was 0.119 vs 0.178 ms
+across 24 pairs of 28 dispatches. Spelling out the same operations
+inline also preserved every word on a Radeon 890M, a Ryzen 9800X3D
+integrated Radeon and an RTX 5090. Their 14, 12 and 10 timing wins
+out of 24 provide little evidence for a speed change there.
+
+Run each permutation of three workers on each of 12 buffered AVC
+clips on M6 Chromium 159. Measure a fresh worker from creation until
+all plans settle, in Auto with sections enabled and playback paused.
+The three runs of 72 trials each cover 447.697 seconds per worker.
+The alpha.35 fast worker took 46.781 s (9.57x realtime), 7789126f
+took 46.813 s (9.56x), and the same build plus fixed reductions took
+44.867 s (9.98x). The last change was faster than 7789126f in 52
+pairs and by 4.34% overall. Resampling whole clips gave a 95% range
+of 2.54% to 6.39%. All shot events, decisions and plans matched.
+These timings exclude presentation and colour matching.

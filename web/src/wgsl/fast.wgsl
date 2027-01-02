@@ -259,6 +259,50 @@ fn sampleLv(isCurr: bool, lv: u32, p: vec2f) -> f32 {
   }
 }
 
+// Keep the five stages explicit. Merging additions between barriers can
+// change rounding enough to affect a marginal corner.
+fn reducePatch(li: u32) {
+  workgroupBarrier();
+  if (li < 16u) { lkPatch[li] += lkPatch[li + 16u]; }
+  workgroupBarrier();
+  if (li < 8u) { lkPatch[li] += lkPatch[li + 8u]; }
+  workgroupBarrier();
+  if (li < 4u) { lkPatch[li] += lkPatch[li + 4u]; }
+  workgroupBarrier();
+  if (li < 2u) { lkPatch[li] += lkPatch[li + 2u]; }
+  workgroupBarrier();
+  if (li < 1u) { lkPatch[li] += lkPatch[li + 1u]; }
+  workgroupBarrier();
+}
+
+fn reduceMean(li: u32) {
+  workgroupBarrier();
+  if (li < 16u) { lkMean[li] += lkMean[li + 16u]; }
+  workgroupBarrier();
+  if (li < 8u) { lkMean[li] += lkMean[li + 8u]; }
+  workgroupBarrier();
+  if (li < 4u) { lkMean[li] += lkMean[li + 4u]; }
+  workgroupBarrier();
+  if (li < 2u) { lkMean[li] += lkMean[li + 2u]; }
+  workgroupBarrier();
+  if (li < 1u) { lkMean[li] += lkMean[li + 1u]; }
+  workgroupBarrier();
+}
+
+fn reduceResidual(li: u32) {
+  workgroupBarrier();
+  if (li < 16u) { lkResidual[li] += lkResidual[li + 16u]; }
+  workgroupBarrier();
+  if (li < 8u) { lkResidual[li] += lkResidual[li + 8u]; }
+  workgroupBarrier();
+  if (li < 4u) { lkResidual[li] += lkResidual[li + 4u]; }
+  workgroupBarrier();
+  if (li < 2u) { lkResidual[li] += lkResidual[li + 2u]; }
+  workgroupBarrier();
+  if (li < 1u) { lkResidual[li] += lkResidual[li + 1u]; }
+  workgroupBarrier();
+}
+
 fn runDir(pStart: vec2f, pInit: vec2f, forward: bool, li: u32) -> vec2f {
   if (li == 0u) { lkCurP = pInit; }
   workgroupBarrier();
@@ -289,11 +333,7 @@ fn runDir(pStart: vec2f, pInit: vec2f, forward: bool, li: u32) -> vec2f {
     // Only the target samples change while refining this level. Sum
     // the source gradient products once, in the same tree as its mean.
     lkPatch[li] = vec4f(gxx, gyy, gxy, i0);
-    workgroupBarrier();
-    for (var stride = 16u; stride > 0u; stride >>= 1u) {
-      if (li < stride) { lkPatch[li] += lkPatch[li + stride]; }
-      workgroupBarrier();
-    }
+    reducePatch(li);
     let h = workgroupUniformLoad(&lkPatch[0]);
     let mean0 = h.w * (1.0 / 25.0);
     let det = h.x * h.y - h.z * h.z;
@@ -306,11 +346,7 @@ fn runDir(pStart: vec2f, pInit: vec2f, forward: bool, li: u32) -> vec2f {
         i1 = sampleLv(forward, lv, q1 + off);
       }
       lkMean[li] = select(0.0, i1, isActive);
-      workgroupBarrier();
-      for (var stride = 16u; stride > 0u; stride >>= 1u) {
-        if (li < stride) { lkMean[li] += lkMean[li + stride]; }
-        workgroupBarrier();
-      }
+      reduceMean(li);
       let mean1 = lkMean[0] * (1.0 / 25.0);
       var bx = 0.0;
       var by = 0.0;
@@ -320,11 +356,7 @@ fn runDir(pStart: vec2f, pInit: vec2f, forward: bool, li: u32) -> vec2f {
         by = iy * dt;
       }
       lkResidual[li] = vec2f(bx, by);
-      workgroupBarrier();
-      for (var stride = 16u; stride > 0u; stride >>= 1u) {
-        if (li < stride) { lkResidual[li] += lkResidual[li + stride]; }
-        workgroupBarrier();
-      }
+      reduceResidual(li);
       if (li == 0u) {
         let b = lkResidual[0];
         let ux = (h.y * b.x - h.z * b.y) / det;

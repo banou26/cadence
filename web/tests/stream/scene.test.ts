@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vite-plus/test'
 import { append, frameOffset, intervalOf, windowOf } from '../../src/stream/window.ts'
 import { readScene, saveScene, videoEnd } from '../../tools/scene.ts'
-import { checkArchive, checkPan, checkPlayback, checkScenes, installedChecks, sourceTimeline } from './scenes.ts'
+import { checkArchive, checkPan, checkPlayback, checkScenes, installedChecks, sceneDecision, sourceTimeline } from './scenes.ts'
 
 it('can run the player alone without starting the size or private clip checks', () => {
   const args = ['app', 'live.mkv', 'chromium']
@@ -75,6 +75,66 @@ it('checks the inventory before a full replay and allows an explicit subset', as
     await expect(checkScenes(context, '', dir, ['nia-camera'])).rejects.toThrow('opening a page')
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+const opening = { start: 0, end: 1.502, piece: 0 }
+const closing = { start: 1.502, end: 3.003, piece: 1 }
+const moved = { converted: true, reason: 'moved' }
+const original = { converted: false, reason: 'still camera' }
+const decisions = [{ ...opening, ...moved }, { ...closing, ...moved }]
+const leftPlan = { ...opening, outputs: 89, heldOutputs: [0, 88] }
+const rightPlan = { ...closing, outputs: 90, heldOutputs: [1, 89] }
+
+it('joins fast sections in time order and checks a named core on its own grid', () => {
+  const report = { decisions, plans: [rightPlan, leftPlan] }
+  const { shot, plan } = sceneDecision(report, 0, 3.003)
+  expect(shot).toMatchObject({ ...moved, start: 0, end: 3.003 })
+  expect(plan).toMatchObject({ start: 0, end: 3.003, outputs: 179, heldOutputs: [0, 88, 90, 178] })
+  expect(sceneDecision(report, 1.502, 3.003, 1)).toEqual({ shot: decisions[1], plan: rightPlan })
+  expect(() => sceneDecision(report, 1.502, 3.003, 0)).toThrow(/section/)
+  expect(() => sceneDecision(report, 0, 3.003, 0)).toThrow(/section/)
+  const refused = { decisions: [{ ...opening, ...original }, { ...closing, ...original }], plans: [] }
+  expect(sceneDecision(refused, 0, 3.003).plan).toBeUndefined()
+  expect(() => sceneDecision({ ...refused, plans: [rightPlan] }, 0, 3.003)).toThrow(/plan/)
+})
+
+it('rejects independent cuts and incorrect section numbers even when every output and hold adds up', () => {
+  for (const [a, b] of [[undefined, undefined], [0, undefined], [0, 0], [0, 2], [1, 2], [0.5, 1.5], [1, 0]]) {
+    const report = {
+      decisions: [{ ...opening, ...moved, piece: a }, { ...closing, ...moved, piece: b }],
+      plans: [{ ...leftPlan, piece: a }, { ...rightPlan, piece: b }],
+    }
+    expect(() => sceneDecision(report, 0, 3.003)).toThrow(/section/)
+  }
+})
+
+it('requires a complete decision and one matching plan per converted section', () => {
+  for (const plans of [
+    [{ ...leftPlan, outputs: 179 }], [leftPlan, leftPlan], [leftPlan, rightPlan, rightPlan],
+    [leftPlan, { ...rightPlan, piece: 0 }], [leftPlan, { ...rightPlan, end: 3.002 }],
+  ]) expect(() => sceneDecision({ decisions, plans }, 0, 3.003)).toThrow(/plan/)
+  for (const change of [{ start: 1.501 }, { start: 1.503 }, { reason: 'checking buffered pictures' }, original]) {
+    const report = { decisions: [{ ...opening, ...moved }, { ...closing, ...moved, ...change }], plans: [leftPlan, rightPlan] }
+    expect(() => sceneDecision(report, 0, 3.003)).toThrow(/overlap|Pending|Mixed/)
+  }
+  for (const heldOutputs of [[-1], [89], [1.5], [0, 0], [2, 1]]) {
+    const plans = [{ ...leftPlan, heldOutputs }, rightPlan]
+    expect(() => sceneDecision({ decisions, plans }, 0, 3.003)).toThrow(/held/)
+  }
+})
+
+it('checks an unsplit shot against its full plan and excludes touching neighbours', () => {
+  const shot = { ...moved, start: 7.924, end: 8.675 }
+  const plan = { start: 7.924, end: 8.675, outputs: 45, heldOutputs: [4, 5, 14, 15] }
+  const next = { ...original, start: shot.end, end: 9 }
+  const report = { decisions: [shot, next], plans: [plan] }
+  expect(sceneDecision(report, 7.923, 8.676)).toEqual({ shot, plan })
+  expect(() => sceneDecision({ ...report, decisions: [shot, { ...next, start: 8.2 }] }, 7.924, 8.675)).toThrow()
+  expect(() => sceneDecision({ ...report, plans: [] }, 7.924, 8.675)).toThrow(/plan/)
+  expect(() => sceneDecision({ ...report, plans: [plan, { ...plan, start: 8.674 }] }, 7.924, 8.675)).toThrow(/plan/)
+  for (const change of [{ end: 8.674 }, { piece: 0 }, { outputs: 0 }, { outputs: 1.5 }, { heldOutputs: [45] }]) {
+    expect(() => sceneDecision({ ...report, plans: [{ ...plan, ...change }] }, 7.924, 8.675)).toThrow()
   }
 })
 

@@ -204,6 +204,48 @@ export const sourceTimeline = (fromMs: number, originMs?: number) => {
   return { from, zero: -from }
 }
 
+/** Check one complete shot or one named core. Only the clip clock can differ from the worker by a millisecond.
+ * Within a single report every section boundary and its corresponding plan must agree exactly. */
+export const sceneDecision = ({ decisions, plans }: Pick<Extract<Output, { type: 'plans' }>, 'decisions' | 'plans'>,
+  start: number, end: number, piece?: number) => {
+  const byStart = (a: { start: number }, b: { start: number }) => a.start - b.start
+  const parts = decisions.filter(d => d.end > start + 0.002 && d.start < end - 0.002).sort(byStart)
+  const first = parts[0], last = parts.at(-1)
+  assert(first && last && Math.abs(first.start - start) < 0.002 && Math.abs(last.end - end) < 0.002,
+    'Missing complete shot ' + JSON.stringify(decisions))
+  const overlaps = (d: { start: number, end: number }) => {
+    assert(Number.isFinite(d.start) && Number.isFinite(d.end) && d.start < d.end, 'Invalid interval ' + JSON.stringify(d))
+    return d.end > first.start && d.start < last.end
+  }
+  assert.equal(decisions.filter(overlaps).length, parts.length, 'Unexpected overlapping decisions')
+  if (piece !== undefined) assert.equal(parts.length, 1, 'Expected one section')
+  for (const [i, d] of parts.entries()) {
+    if (i) assert.equal(d.start, parts[i - 1]!.end, 'Gap or overlap between sections')
+    if (parts.length > 1 || d.piece !== undefined || piece !== undefined) assert.equal(d.piece, piece ?? i, 'Unexpected section number')
+    assert.equal(d.converted, first.converted, 'Mixed piece verdicts ' + JSON.stringify(parts))
+    assert.notEqual(d.reason, 'checking buffered pictures', 'Pending decision')
+  }
+  const selected = plans.filter(overlaps).sort(byStart)
+  assert.equal(selected.length, first.converted ? parts.length : 0, 'Unexpected plan count ' + JSON.stringify(selected))
+  let outputs = 0
+  const heldOutputs: number[] = []
+  for (const [i, p] of selected.entries()) {
+    const d = parts[i]!
+    assert(p.start === d.start && p.end === d.end && p.piece === d.piece, 'Mismatched plan ' + JSON.stringify(p))
+    assert(Number.isSafeInteger(p.outputs) && p.outputs > 0 && Number.isSafeInteger(outputs + p.outputs), 'Invalid output count')
+    let previous = -1
+    for (const k of p.heldOutputs) {
+      assert(Number.isInteger(k) && k > previous && k < p.outputs, 'Invalid held output ' + k)
+      heldOutputs.push(outputs + k)
+      previous = k
+    }
+    outputs += p.outputs
+  }
+  const shot = { ...first, end: last.end }
+  const plan = selected[0] && { ...selected[0], end: last.end, outputs, heldOutputs }
+  return { shot, plan }
+}
+
 /** Check delivery and visible intervals separately from the plan the worker announced.
  * Clip boundaries and the player's remuxed timestamps can differ by a millisecond.
  * Opening holds must use the video element. Start the entry allowance at the first eligible output. */
@@ -377,7 +419,7 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
     await advanced.locator('summary').click()
     await advanced.getByRole('slider', { name: 'Playback buffer' }).fill(String(scene.buffer))
   }
-  const decision = async (revision: number, a = start, b = end) => {
+  const decision = async (revision: number, a = start, b = end, piece?: number) => {
     await page.waitForFunction(({ a, b, at, revision, closer }) => {
       const p = window.scenePlans
       if (window.sceneError) return true
@@ -393,39 +435,8 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
     }, { a, b, at: (a + b) / 2, revision, closer: scene.closer }, { timeout: 90_000 })
     const { plans, error } = await page.evaluate(() => ({ plans: window.scenePlans, error: window.sceneError }))
     assert(!error && plans, error ?? 'No worker decisions')
-    const exact = plans.decisions.find((d) => Math.abs(d.start - a) < 0.002 && Math.abs(d.end - b) < 0.002)
-    if (exact) return { shot: exact, plan: plans.plans.find((p) => p.start === exact.start) }
-    const parts = plans.decisions.filter((d) => d.end > a + 0.002 && d.start < b - 0.002)
-      .sort((x, y) => x.start - y.start)
-    let contiguous = parts.length > 0 && Math.abs(parts[0]!.start - a) < 0.002 && Math.abs(parts.at(-1)!.end - b) < 0.002
-    for (let i = 1; contiguous && i < parts.length; i++) {
-      if (Math.abs(parts[i]!.start - parts[i - 1]!.end) >= 0.002) contiguous = false
-    }
-    assert(contiguous, 'Missing complete shot ' + JSON.stringify(plans.decisions))
-    const allConverted = parts.every((d) => d.converted)
-    const anyConverted = parts.some((d) => d.converted)
-    assert.equal(allConverted, anyConverted, 'Mixed piece verdicts ' + JSON.stringify(parts))
-    const first = parts[0]!
-    const last = parts.at(-1)!
-    const shot = {
-      ...first,
-      start: first.start,
-      end: last.end,
-      converted: allConverted,
-      reason: parts.find((d) => !d.converted)?.reason ?? first.reason,
-    }
-    const matchingPlans = parts.map((d) => plans.plans.find((p) => p.start === d.start)).filter((p): p is NonNullable<typeof p> => !!p)
-    let plan: typeof matchingPlans[number] | undefined
-    if (matchingPlans.length) {
-      let offset = 0
-      const heldOutputs: number[] = []
-      for (const mp of matchingPlans) {
-        for (const h of mp.heldOutputs) heldOutputs.push(h + offset)
-        offset += mp.outputs
-      }
-      plan = { ...matchingPlans[0]!, outputs: offset, heldOutputs }
-    }
-    return { shot, plan }
+    assert.equal(plans.revision, revision, 'Unexpected selection revision')
+    return sceneDecision(plans, a, b, piece)
   }
   // Include switching on an already checked shot, where a deferred motion can otherwise return.
   if (scene.afterAuto) {
@@ -442,11 +453,13 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
       for (let i = parts.length - 1; i >= 0; i--) {
         const [to, count, held = []] = parts[i]!
         const from = i ? parts[i - 1]![0] : clip.from
-        const { shot, plan } = await decision(revision, (from - clip.from) / 1000, (to - clip.from) / 1000)
-        assert.equal(shot.piece, i)
+        const { shot, plan } = await decision(revision, (from - clip.from) / 1000, (to - clip.from) / 1000, i)
         assert.equal(shot.converted, enabled && count > 0, JSON.stringify(shot))
         assert.equal(plan?.outputs ?? 0, enabled ? count : 0)
-        if (plan) { assert.equal(plan.piece, i); assert.deepEqual(plan.heldOutputs, held); if (from >= scene.start) outputs += plan.outputs }
+        if (plan) {
+          assert.deepEqual(plan.heldOutputs, held)
+          if (from >= scene.start) outputs += plan.outputs
+        }
       }
       assert.equal(outputs, enabled ? scene.outputs : 0)
     }

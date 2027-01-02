@@ -234,7 +234,9 @@ it('bounds partition work on mirrored errors and keeps the original median ranks
   const y = new Float32Array(n).fill(1)
   using sort = vi.spyOn(Float32Array.prototype, 'sort')
   const fit = fitTranslation(zero, zero, x, y, n)
-  expect(sort).toHaveBeenCalled()
+  // Each partition removes two endpoints. Only eight scans fit.
+  expect(sort).toHaveBeenCalledOnce()
+  expect(sort.mock.contexts[0]).toHaveLength(n - 16)
   expect(fit.inliers).toBe(n)
   expect(fit.m).toEqual([1, 0, 0, 0, 1, 1])
   expect(fit.medErr).toBe(255.5 / 2048)

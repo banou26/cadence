@@ -87,6 +87,11 @@ describe('the library build', () => {
   it('shares one host and keeps each analysis engine in its own worker', async () => {
     const regular = await compile('production'), fast = await compile('fast')
     expect(fastWorkerFor(regular, fast) === fast.worker).toBe(true)
+    for (const name of ['source/check', 'link/places']) {
+      const encoded = readFileSync(join(web, 'src', name + '.wasm')).toString('base64')
+      expect(regular.worker.includes(encoded), name).toBe(true)
+      expect(fast.worker.includes(encoded), name).toBe(name === 'source/check')
+    }
     for (const { name, text } of kernels) {
       const source = withoutComments(text, name)
       const experimental = name === 'fast.wgsl' || name === 'ext-cut.wgsl'

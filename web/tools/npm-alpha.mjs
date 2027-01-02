@@ -47,7 +47,8 @@ try {
     const bytes = readFileSync(join(web, 'src', name + '.wasm'))
     assert(WebAssembly.validate(bytes), 'Invalid module ' + name)
     const encoded = bytes.toString('base64')
-    assert(workerSource.includes(encoded) && fastSource.includes(encoded), 'Missing inline module ' + name)
+    assert(workerSource.includes(encoded), 'Missing inline module in the regular worker: ' + name)
+    assert.equal(fastSource.includes(encoded), name === 'source/check', 'Unexpected fast worker module set for ' + name)
   }
   execFileSync(process.execPath, ['--input-type=module', '--eval', `
     import assert from 'node:assert/strict'

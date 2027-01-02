@@ -13,7 +13,7 @@ import { around } from '../gate/evidence.ts'
 import { limitText } from '../gate/moved.ts'
 import { AUTO_SHARE, isGraphic, lastingOf, longOf, looksOf, medianOf, OFF, SLOW, speedOf, stepBetween } from '../gate/order.ts'
 import { H, IDENTITY, SUPPORT, W } from '../host.ts'
-import { instantsOf } from '../record/timeline.ts'
+import { timeOf } from '../record/timeline.ts'
 import { matrixOf, mul } from '../record/track.ts'
 import fastWgsl from '../wgsl/fast.wgsl?raw'
 
@@ -71,7 +71,7 @@ export type FastResult = {
   verdict: 'moved' | 'repeat'
   why: string
   shot?: Shot
-  independentShare: number
+  independentShare?: number
   autoRefusal?: string
   pairs: number
   track?: Track
@@ -114,6 +114,7 @@ export type GateRes = {
 const STILL_1080_W = 958
 const STILL_1080_H = 538
 const STILL_1080_THR = 0.00020
+const LITTLE_MOTION = 'the sampled colours show too little motion'
 
 // A 540p pixel centre p is sampled at p + 0.5 in a texture and
 // represents the centre 2p + 0.5 of its four source pixels.
@@ -303,9 +304,8 @@ export const fitTranslation = (
   }
 }
 
-// Solve 4x4 symmetric positive definite system via Gaussian elimination with partial pivoting.
-const solve4 = (A: Float64Array, b: Float64Array): number[] | undefined => {
-  const M = Array.from({ length: 4 }, (_, r) => [A[r * 4]!, A[r * 4 + 1]!, A[r * 4 + 2]!, A[r * 4 + 3]!, b[r]!])
+// Solve the augmented 4x4 system in place with partial pivoting.
+const solve4 = (M: number[][]): number[] | undefined => {
   for (let c = 0; c < 4; c++) {
     let p = c
     for (let r = c + 1; r < 4; r++) if (Math.abs(M[r]![c]!) > Math.abs(M[p]![c]!)) p = r
@@ -328,7 +328,8 @@ const solve4 = (A: Float64Array, b: Float64Array): number[] | undefined => {
   return x
 }
 
-/** Deterministic 4-DoF similarity RANSAC (2-point hypotheses) + 2-iter Huber IRLS. */
+/** Fit a similarity with two-point RANSAC and two Huber refits. If supplied, minDeviation
+ * requires the scale change or absolute sine of the rotation to exceed it. */
 export const fitSimilarity = (
   p0x: Float32Array,
   p0y: Float32Array,
@@ -336,6 +337,7 @@ export const fitSimilarity = (
   p1y: Float32Array,
   n: number,
   thresh = 0.75,
+  minDeviation?: number,
 ) => {
   if (n < 12) return undefined
   const thresh2 = thresh * thresh
@@ -390,19 +392,14 @@ export const fitSimilarity = (
   }
   if (!bestM) return undefined
   let m = bestM
-  const A = new Float64Array(16)
-  const rhs = new Float64Array(4)
   const cx = W540 * 0.5
   const cy = H540 * 0.5
   for (let it = 0; it < 2; it++) {
     let a00 = 0
     let a02 = 0
     let a03 = 0
-    let a11 = 0
     let a12 = 0
-    let a13 = 0
     let a22 = 0
-    let a33 = 0
     let b0 = 0
     let b1 = 0
     let b2 = 0
@@ -426,11 +423,8 @@ export const fitSimilarity = (
         a00 += w * r2
         a02 += w * xc
         a03 += w * yc
-        a11 += w * r2
         a12 += -w * yc
-        a13 += w * xc
         a22 += w
-        a33 += w
         b0 += w * (xc * xpc + yc * ypc)
         b1 += w * (-yc * xpc + xc * ypc)
         b2 += w * xpc
@@ -438,12 +432,12 @@ export const fitSimilarity = (
       }
     }
     if (inl < 12) return undefined
-    A[0] = a00; A[1] = 0;   A[2] = a02; A[3] = a03
-    A[4] = 0;   A[5] = a11; A[6] = a12; A[7] = a13
-    A[8] = a02; A[9] = a12; A[10] = a22; A[11] = 0
-    A[12] = a03; A[13] = a13; A[14] = 0; A[15] = a33
-    rhs[0] = b0; rhs[1] = b1; rhs[2] = b2; rhs[3] = b3
-    const sol = solve4(A, rhs)
+    const sol = solve4([
+      [a00, 0, a02, a03, b0],
+      [0, a00, a12, a02, b1],
+      [a02, a12, a22, 0, b2],
+      [a03, a02, 0, a22, b3],
+    ])
     if (!sol) return undefined
     const a = sol[0]!
     const b = sol[1]!
@@ -452,7 +446,10 @@ export const fitSimilarity = (
     m = [a, -b, tx, b, a, ty]
   }
   const scale = Math.sqrt(m[0] * m[0] + m[3] * m[3])
-  if (Math.abs(scale - 1) > 0.15 || m[0] < 0 || Math.abs(m[3]) > scale * SIN_015) return undefined
+  const scaleChange = Math.abs(scale - 1)
+  if (scaleChange > 0.15 || m[0] < 0 || Math.abs(m[3]) > scale * SIN_015) return undefined
+  const sinAngle = m[3] / scale
+  if (minDeviation !== undefined && !(scaleChange > minDeviation || Math.abs(sinAngle) > minDeviation)) return undefined
   const mask = new Uint8Array(n)
   const errs = new Float32Array(n)
   let inlCnt = 0
@@ -471,7 +468,7 @@ export const fitSimilarity = (
     }
   }
   if (inlCnt < 12) return undefined
-  return { m, mask, inliers: inlCnt, scale, sinAngle: m[3] / scale, medErr: medianOf(errs, inlCnt), sumSq }
+  return { m, mask, inliers: inlCnt, scale, sinAngle, medErr: medianOf(errs, inlCnt), sumSq }
 }
 
 /** Decide whether 3-frame periodic or SD stationary detail requires keeping the original video. */
@@ -659,7 +656,7 @@ export const decideFastSummary = (
   if (count < 5) refuse = 'short'
   else if (realCuts >= Math.max(1, Math.floor(0.15 * nPairs))) refuse = 'cuts'
   else if (fastest < SLOW || (nPairs >= 10 && movingPairs < 2) || (movingFrac < 0.08 && maxStep < 2.0 && secHits === 0 && st3BadFrac < 0.25)) refuse = 'still camera'
-  else if (tooLittleMotion) refuse = 'the sampled colours show too little motion'
+  else if (tooLittleMotion) refuse = LITTLE_MOTION
   else if ((steppedRatio > 0.45 && restFrac > 0.35 && medJumpInl < 0.82) || (steppedRatio > 0.25 && restFrac > 0.30 && medJumpInl < 0.85)) refuse = 'stepped animation'
   else if (
     jumpInls.length >= 1 && (
@@ -941,7 +938,6 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
     const blk = new Uint32Array(data, GATE_OFFSET, BLOCKS_BYTES / 4)
     const tm = new Float32Array(data, GATE_OFFSET + BLOCKS_BYTES, TILE_MEANS_BYTES / 4)
 
-    // Aggregate 2x2 adjacent 16x16 blocks into exact 32x32 window max (zero GPU write race).
     const st3Blocks = new Uint16Array(WG_X * WG_Y)
     let st3Win = 0
     let emWin = 0
@@ -950,27 +946,31 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
     let bothSum = 0
     let changedSum = 0
     let validSum = 0
+    // Adjacent windows share one vertical sum. At the left edge the
+    // single column cannot exceed the first full window of nonnegative counts.
     for (let by = 0; by < WG_Y; by++) {
+      let leftSt3 = 0, leftEm = 0, leftBoth = 0
       for (let bx = 0; bx < WG_X; bx++) {
         const bIdx = by * WG_X + bx
         const idx = bIdx * 8
-        st3Blocks[bIdx] = blk[idx]!
-        emSum += blk[idx + 1]!
-        bothSum += blk[idx + 2]!
+        const st3 = blk[idx]!, em = blk[idx + 1]!, both = blk[idx + 2]!
+        st3Blocks[bIdx] = st3
+        emSum += em
+        bothSum += both
         changedSum += blk[idx + 3]!
         validSum += blk[idx + 4]!
-        if (bx + 1 < WG_X && by + 1 < WG_Y) {
-          const i00 = idx
-          const i10 = (by * WG_X + bx + 1) * 8
-          const i01 = ((by + 1) * WG_X + bx) * 8
-          const i11 = ((by + 1) * WG_X + bx + 1) * 8
-          const s3 = blk[i00]! + blk[i10]! + blk[i01]! + blk[i11]!
-          const em = blk[i00 + 1]! + blk[i10 + 1]! + blk[i01 + 1]! + blk[i11 + 1]!
-          const bu = blk[i00 + 2]! + blk[i10 + 2]! + blk[i01 + 2]! + blk[i11 + 2]!
-          if (s3 > st3Win) st3Win = s3
-          if (em > emWin) emWin = em
-          if (bu > bothWin) bothWin = bu
-        }
+        if (by === 0) continue
+
+        const above = idx - WG_X * 8
+        const colSt3 = st3 + blk[above]!
+        const colEm = em + blk[above + 1]!
+        const colBoth = both + blk[above + 2]!
+        st3Win = Math.max(st3Win, colSt3 + leftSt3)
+        emWin = Math.max(emWin, colEm + leftEm)
+        bothWin = Math.max(bothWin, colBoth + leftBoth)
+        leftSt3 = colSt3
+        leftEm = colEm
+        leftBoth = colBoth
       }
     }
     let flatSum = 0
@@ -1039,9 +1039,12 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
     const nPairs = count - 1
     const previous = overlap
     overlap = undefined
-    if (nPairs < 1) {
-      return { verdict: 'repeat', why: 'too short', independentShare: 0, pairs: 0, stats: { msTotal: 0, fadeFallbacks: 0, simPairs: 0, cuts: 0, secHits: 0, activePairs: 0, heldPairs: 0 } }
-    }
+    const skipped = (why: string): FastResult => ({
+      verdict: 'repeat', why, pairs: 0,
+      stats: { msTotal: performance.now() - t0, fadeFallbacks: 0, simPairs: 0, cuts: 0, secHits: 0, activePairs: 0, heldPairs: 0 },
+    })
+    if (nPairs < 1) return skipped('too short')
+    if (count < 5) return skipped(wanted() ? 'short' : 'already playing')
 
     const p0x = new Float32Array(MAX_CORNERS)
     const p0y = new Float32Array(MAX_CORNERS)
@@ -1082,17 +1085,39 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
       rawGates.push(counts)
       tauNorm = counts.tauNext
     }
+    // The opening flow has no preceding gate. Read the same full-size
+    // motion samples in that space while the remaining pairs can still be skipped.
+    let maxStill1080Share = 0
+    const stillPairs = Math.min(8, nPairs)
+    const queueStill = (enc: GPUCommandEncoder) => {
+      enc.clearBuffer(stillOut, 0, 32)
+      for (let k = 0; k < stillPairs; k++) {
+        const p = Math.round((k * (nPairs - 1)) / (stillPairs - 1))
+        const ps = enc.beginComputePass()
+        ps.setPipeline(pStill)
+        ps.setBindGroup(0, bind(device, pStill, [luma[p]!, luma[p + 1]!, stillOut, stillUniforms[k]!]))
+        ps.dispatchWorkgroups(Math.ceil(STILL_1080_W / 16), Math.ceil(STILL_1080_H / 16))
+        ps.end()
+      }
+      enc.copyBufferToBuffer(stillOut, 0, pairRead, GATE_OFFSET, 32)
+    }
     // The gate for pair i needs its fitted motion, but the next optical flow
     // does not need that gate. Submit them together before reusing the older pyramid.
-    const readPair = async (encoder: GPUCommandEncoder, gate: boolean, retry = false) => {
+    const readPair = async (encoder: GPUCommandEncoder, mode: 'opening' | 'gate' | 'flow' | 'retry') => {
       device.queue.submit([encoder.finish()])
-      const size = gate ? PAIR_BYTES : GATE_OFFSET
+      const size = mode === 'gate' ? PAIR_BYTES : mode === 'opening' ? GATE_OFFSET + 32 : GATE_OFFSET
       const { data } = await mapForRead(device, pairRead, priority, size)
       try {
-        if (gate) takeGate(data)
+        if (mode === 'opening') {
+          const counts = new Uint32Array(data, GATE_OFFSET, stillPairs)
+          let peak = 0
+          for (const n of counts) peak = Math.max(peak, n)
+          maxStill1080Share = peak / (STILL_1080_W * STILL_1080_H)
+        }
+        if (mode === 'gate') takeGate(data)
         const pts = new Float32Array(data, 0, CORNER_BYTES / 4)
         const flw = new Float32Array(data, CORNER_BYTES, CORNER_BYTES / 4)
-        return retry
+        return mode === 'retry'
           ? collectInto(pts, flw, np0x, np0y, np1x, np1y)
           : collectInto(pts, flw, p0x, p0y, p1x, p1y)
       } finally {
@@ -1101,7 +1126,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
     }
 
     const late = (pairs: number): FastResult => ({
-      verdict: 'repeat', why: 'already playing', independentShare: 0, pairs,
+      verdict: 'repeat', why: 'already playing', pairs,
       stats: { msTotal: performance.now() - t0, fadeFallbacks, simPairs, cuts: 0, secHits: 0, activePairs: 0, heldPairs: 0 },
     })
     let batch = device.createCommandEncoder()
@@ -1127,7 +1152,11 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
       encodeBuildFrame(batch, luma[i + 1]!, cViews)
       encodeCorners(batch, pViews[0]!)
       encodeFlow(batch, pViews, cViews, initDx, initDy)
-      let { init, ok } = await readPair(batch, rawGates.length < i)
+      if (i === 0) queueStill(batch)
+      let { init, ok } = await readPair(batch, i === 0 ? 'opening' : rawGates.length < i ? 'gate' : 'flow')
+      if (i === 0 && maxStill1080Share < STILL_1080_THR) {
+        return skipped(wanted() ? LITTLE_MOTION : 'already playing')
+      }
       let normalized = false
 
       // If whip-pan warm start yielded too few corners, retry once from zero offset.
@@ -1137,7 +1166,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
         if (!wanted()) return late(i + 1)
         const enc = device.createCommandEncoder()
         encodeFlow(enc, pViews, cViews)
-        const { init: zInit, ok: zOk } = await readPair(enc, false, true)
+        const { init: zInit, ok: zOk } = await readPair(enc, 'retry')
         if (zOk > ok) {
           p0x.set(np0x.subarray(0, zOk))
           p0y.set(np0y.subarray(0, zOk))
@@ -1162,7 +1191,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
         normalizedFrame = i + 1
         encodeCorners(enc, pnViews[0]!)
         encodeFlow(enc, pnViews, cnViews)
-        const { init: nInit, ok: nOk } = await readPair(enc, false, true)
+        const { init: nInit, ok: nOk } = await readPair(enc, 'retry')
         const nTr = nOk >= 6 ? fitTranslation(np0x, np0y, np1x, np1y, nOk, 0.75) : undefined
         if ((nOk > ok * 1.15 && nOk >= 20) || (nOk >= 30 && preTr !== undefined && nTr !== undefined && nTr.medErr < preTr.medErr * 0.75)) {
           p0x.set(np0x.subarray(0, nOk))
@@ -1188,22 +1217,18 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
         const tr = preTr ?? fitTranslation(p0x, p0y, p1x, p1y, ok, 0.75)
         m = tr.m
         inlRatio = tr.inliers / Math.max(1, ok)
-        const sim = fitSimilarity(p0x, p0y, p1x, p1y, ok, 0.75)
-        if (sim) {
-          const sDev = Math.abs(sim.scale - 1)
-          const aDev = Math.abs(sim.sinAngle)
-          if (
-            (sDev > 0.00025 || aDev > 0.00025) &&
-            sim.inliers >= Math.max(20, Math.floor(0.75 * tr.inliers)) &&
-            (sim.inliers > tr.inliers + Math.max(8, Math.floor(0.05 * ok)) ||
-              (sim.medErr < 0.70 * Math.max(tr.medErr, 0.02) && sim.inliers >= tr.inliers - 4) ||
-              (tr.inliers >= 40 && sim.inliers >= tr.inliers - 2 && tr.sumSq > 0.04 * ok && sim.sumSq < 0.72 * tr.sumSq))
-          ) {
-            m = sim.m
-            inlRatio = sim.inliers / Math.max(1, ok)
-            isSim = true
-            simPairs++
-          }
+        const sim = fitSimilarity(p0x, p0y, p1x, p1y, ok, 0.75, 0.00025)
+        if (
+          sim &&
+          sim.inliers >= Math.max(20, Math.floor(0.75 * tr.inliers)) &&
+          (sim.inliers > tr.inliers + Math.max(8, Math.floor(0.05 * ok)) ||
+            (sim.medErr < 0.70 * Math.max(tr.medErr, 0.02) && sim.inliers >= tr.inliers - 4) ||
+            (tr.inliers >= 40 && sim.inliers >= tr.inliers - 2 && tr.sumSq > 0.04 * ok && sim.sumSq < 0.72 * tr.sumSq))
+        ) {
+          m = sim.m
+          inlRatio = sim.inliers / Math.max(1, ok)
+          isSim = true
+          simPairs++
         }
       }
 
@@ -1237,7 +1262,8 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
             nOut++
           }
         }
-        if (nOut >= 16) {
+        const required = Math.max(15, Math.floor(0.04 * ok))
+        if (nOut >= 16 && nOut >= required) {
           const secTr = fitTranslation(op0x, op0y, op1x, op1y, nOut, 0.45)
           let ocx = 0
           let ocy = 0
@@ -1249,7 +1275,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
           const sdx = (secTr.m[2] - mdx) * 2
           const sdy = (secTr.m[5] - mdy) * 2
           const sep1080 = Math.sqrt(sdx * sdx + sdy * sdy)
-          secRigid = secTr.inliers >= Math.max(15, Math.floor(0.04 * ok)) && sep1080 >= 1.2 && secTr.medErr <= 0.30
+          secRigid = secTr.inliers >= required && sep1080 >= 1.2 && secTr.medErr <= 0.30
         }
       }
 
@@ -1312,45 +1338,16 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
       encodeGate(batch, pViews[0]!, cViews[0]!, inv2x3(m), movedFlag, tauNorm, prevStat, currStat, prevUnsup, currUnsup, i > 0)
     }
 
-    // Evaluate compact 1080p 3x3 rough(id) check over up to 8 evenly spaced pairs in one encoder.
-    let maxStill1080Share = 0
-    if (nPairs > 0) {
-      const wait = priority?.()
-      if (wait) await wait
-      if (!wanted()) return late(nPairs)
-      const nPick = Math.min(8, nPairs)
-      const picked: number[] = []
-      const seen = new Set<number>()
-      for (let k = 0; k < nPick; k++) {
-        const p = nPick === 1 ? 0 : Math.round((k * (nPairs - 1)) / (nPick - 1))
-        if (!seen.has(p)) {
-          seen.add(p)
-          picked.push(p)
-        }
-      }
-      // The final gate has no following pair. Include the still-detail check in its submission.
-      const sEnc = batch
-      sEnc.clearBuffer(stillOut, 0, 32)
-      for (let k = 0; k < picked.length; k++) {
-        const p = picked[k]!
-        const ps = sEnc.beginComputePass()
-        ps.setPipeline(pStill)
-        ps.setBindGroup(0, bind(device, pStill, [luma[p]!, luma[p + 1]!, stillOut, stillUniforms[k]!]))
-        ps.dispatchWorkgroups(Math.ceil(STILL_1080_W / 16), Math.ceil(STILL_1080_H / 16))
-        ps.end()
-      }
-      sEnc.copyBufferToBuffer(stillOut, 0, pairRead, 0, 32)
-      device.queue.submit([sEnc.finish()])
-      const { data } = await mapForRead(device, pairRead, priority)
-      try {
-        takeGate(data)
-        const sCounts = new Uint32Array(data, 0, picked.length)
-        let maxCnt = 0
-        for (const n of sCounts) maxCnt = Math.max(maxCnt, n)
-        maxStill1080Share = maxCnt / (STILL_1080_W * STILL_1080_H)
-      } finally {
-        pairRead.unmap()
-      }
+    // The final gate has no following flow.
+    const flushWait = priority?.()
+    if (flushWait) await flushWait
+    if (!wanted()) return late(nPairs)
+    device.queue.submit([batch.finish()])
+    const { data: finalGate } = await mapForRead(device, pairRead, priority)
+    try {
+      takeGate(finalGate)
+    } finally {
+      pairRead.unmap()
     }
 
     if (margin > 0 && keepFrom >= 0 && wanted()) {
@@ -1465,37 +1462,35 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
                 zoneBlocks++
               }
             }
-            const inZone540 = (bx: number, by: number) => {
-              for (let oy = 0; oy < 2; oy++) {
-                const gy1 = by * 2 + oy
-                if (gy1 >= 68) continue
-                for (let ox = 0; ox < 2; ox++) {
-                  const gx1 = bx * 2 + ox
-                  if (gx1 >= 120) continue
-                  const at = gy1 * 120 + gx1
-                  if ((zone![at >> 5]! >>> (at & 31)) & 1) return true
-                }
+            // Each 540p block covers two aligned pairs of 1080p bits.
+            // The row width is even, so neither pair can cross a word.
+            const wide = 2 * WG_X
+            const hidden: number[] = []
+            for (let by = 0; by < WG_Y; by++) {
+              for (let bx = 0; bx < WG_X; bx++) {
+                const top = 2 * (by * wide + bx)
+                const bottom = top + wide
+                const bits = (zone[top >> 5]! >>> (top & 31)) | (zone[bottom >> 5]! >>> (bottom & 31))
+                if (bits & 3) hidden.push(by * WG_X + bx)
               }
-              return false
             }
             const masked = new Uint16Array(WG_X * WG_Y)
             for (let i = 0; i < gateRes.length; i++) {
-              const src = gateRes[i]!.st3Blocks
-              for (let by = 0; by < WG_Y; by++) {
-                for (let bx = 0; bx < WG_X; bx++) {
-                  const bIdx = by * WG_X + bx
-                  masked[bIdx] = inZone540(bx, by) ? 0 : src[bIdx]!
-                }
-              }
+              const counts = gateRes[i]!
+              if (counts.st3Win === 0) continue
+              masked.set(counts.st3Blocks)
+              for (const b of hidden) masked[b] = 0
               let st3Win = 0
-              for (let by = 0; by < WG_Y - 1; by++) {
-                for (let bx = 0; bx < WG_X - 1; bx++) {
-                  const i00 = by * WG_X + bx
-                  const s3 = masked[i00]! + masked[i00 + 1]! + masked[i00 + WG_X]! + masked[i00 + WG_X + 1]!
-                  if (s3 > st3Win) st3Win = s3
+              for (let by = 1; by < WG_Y; by++) {
+                let left = 0
+                for (let bx = 0; bx < WG_X; bx++) {
+                  const b = by * WG_X + bx
+                  const col = masked[b]! + masked[b - WG_X]!
+                  st3Win = Math.max(st3Win, col + left)
+                  left = col
                 }
               }
-              gateRes[i] = { ...gateRes[i]!, st3Win }
+              gateRes[i] = { ...counts, st3Win }
             }
           }
         }
@@ -1644,12 +1639,34 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
       }
     }
 
-    const [a] = span.frames
-    const instants = instantsOf(a + offset, span.first, span.outputs, span.step)
+    const answer = (shot?: Shot): FastResult => ({
+      verdict: decided.refuse ? 'repeat' : 'moved',
+      why: decided.refuse ?? 'moved',
+      ...(shot && { shot }),
+      independentShare: decided.independentShare,
+      ...(decided.refuse && { autoRefusal: decided.refuse }),
+      pairs: nPairs,
+      track,
+      diag: decided.diag,
+      stats: {
+        msTotal: performance.now() - t0,
+        fadeFallbacks,
+        simPairs,
+        cuts: decided.diag.cuts,
+        secHits: decided.secHits,
+        activePairs: decided.activePairs,
+        heldPairs: decided.heldPairs.size,
+      },
+    })
+    // Only a selectable attempt can need readings at another playback setting.
+    const selectable = !retried && decided.isLayersRefusal && fastest >= SLOW + 0.1
+    if (decided.refuse && !selectable) return answer()
+
+    const start = span.frames[0] + offset
     const held: Held[] = []
     const readingsOut: Reading[] = []
-    for (let k = 0; k < instants.length; k++) {
-      const t = instants[k]!
+    for (let k = 0; k < span.outputs; k++) {
+      const t = timeOf(span.first + k, span.step) - start
       const whole = t === Math.floor(t)
       if (whole) {
         readingsOut.push([0])
@@ -1671,17 +1688,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
     }
     const tauCodes = tauNorm * 255
     const readings: Readings = { tau: tauCodes, outputs: readingsOut, changes: [], directPairs: true }
-    const stats = {
-      msTotal: performance.now() - t0,
-      fadeFallbacks,
-      simPairs,
-      cuts: decided.diag.cuts,
-      secHits: decided.secHits,
-      activePairs: decided.activePairs,
-      heldPairs: decided.heldPairs.size,
-    }
-
-    const shot: Shot = {
+    return answer({
       frames: span.frames,
       first: span.first,
       outputs: span.outputs,
@@ -1695,44 +1702,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
         readings,
         ...(zone && { zone }),
       },
-    }
-
-    if (decided.refuse) {
-      if (!retried && decided.isLayersRefusal && fastest >= SLOW + 0.1) {
-        return {
-          verdict: 'repeat',
-          why: decided.refuse,
-          shot,
-          independentShare: decided.independentShare,
-          autoRefusal: decided.refuse,
-          pairs: nPairs,
-          track,
-          diag: decided.diag,
-          stats,
-        }
-      }
-      return {
-        verdict: 'repeat',
-        why: decided.refuse,
-        independentShare: decided.independentShare,
-        autoRefusal: decided.refuse,
-        pairs: nPairs,
-        track,
-        diag: decided.diag,
-        stats,
-      }
-    }
-
-    return {
-      verdict: 'moved',
-      why: 'moved',
-      shot,
-      independentShare: decided.independentShare,
-      pairs: nPairs,
-      track,
-      diag: decided.diag,
-      stats,
-    }
+    })
   }
 
   const destroy = () => {

@@ -47,6 +47,9 @@ type Trial = {
   fail?: number
   retry?: boolean | 'contrast' | 'redraw'
   overlap?: Overlap
+  sample?: 'plain' | 'graphic' | 'rest' | 'layer'
+  hits?: number
+  hitSlot?: number
   grid?: Grid
   area?: number
   small?: boolean
@@ -54,7 +57,8 @@ type Trial = {
   live?: () => boolean
 }
 const run = async (count: number, {
-  stop = Infinity, stopAfterGates = Infinity, fail = Infinity, retry = false, overlap, grid, area, small = false, priority, live = () => true,
+  stop = Infinity, stopAfterGates = Infinity, fail = Infinity, retry = false, overlap, grid, area, small = false,
+  sample, hits = 2000, hitSlot, priority, live = () => true,
 }: Trial = {}) => {
   vi.stubGlobal('GPUBufferUsage', { UNIFORM: 1, COPY_DST: 2, COPY_SRC: 4, STORAGE: 8, MAP_READ: 16 })
   vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 1, STORAGE_BINDING: 2 })
@@ -65,6 +69,7 @@ const run = async (count: number, {
   const buffers: Copy[] = []
   const thresholds: number[] = []
   const inverses: Float32Array[] = []
+  let readOutputs = false
   let flows = 0
   let second = false
   let gates = 0
@@ -73,20 +78,25 @@ const run = async (count: number, {
     createTexture: () => ({ createView() { return {} }, destroy() {} }),
     createSampler: () => ({}),
     createBuffer: ({ size }: { size: number }) => {
+      let view: ArrayBuffer | undefined
       const b = {
         size, bytes: new ArrayBuffer(size), mapped: false, destroy() {},
-        async mapAsync() {
+        async mapAsync(_mode: number, offset = 0, length = size) {
+          if (offset !== 0 || length > size) throw new Error('Invalid mapping')
           if (b.mapped) throw new Error('Mapped twice')
+          view = b.bytes.slice(0, length)
           b.mapped = true
           mapped.push(size)
         },
-        getMappedRange() {
+        getMappedRange(offset = 0, length = size) {
+          if (!view || offset !== 0 || length !== view.byteLength) throw new Error('Invalid read range')
           if (!b.mapped || mapped.length === fail) throw new Error('Read failed')
-          return b.bytes
+          return view
         },
         unmap() {
           b.mapped = false
-          b.bytes = b.bytes.transfer()
+          view?.transfer()
+          view = undefined
         },
       }
       buffers.push(b)
@@ -131,6 +141,7 @@ const run = async (count: number, {
                 : flag === 'blob' && n % 20 < 9 ? 5
                 : flag === 'mixed' && n % 20 < 9 ? 0
                 : grid?.motion === 'opposed' ? n % 16 ? 6 : -1
+                : sample === 'rest' ? 0
                 : second && overlap === 'diverged' ? 8 : retry === true ? 7 : 2
               const x = 35 + n % 28 * 30, y = 35 + Math.floor(n / 28) * 12
               const zoom = grid?.motion === 'zoom', turn = grid?.motion === 'turn'
@@ -148,6 +159,12 @@ const run = async (count: number, {
             gates++
             block[3] = overlap ? 9 : gates
             block[4] = 100
+            if (sample === 'layer') block[2] = 2
+            if ((sample === 'plain' || sample === 'graphic') && gates === 2) {
+              for (let b = 0; b < 60 * 34; b++) block[b * 8 + 4] = 256
+              block.set([256, 256, 7], 3 * 8)
+              for (const b of [1978, 1979, 2038, 2039]) block.set([25, 32, 16], b * 8)
+            }
             if (area && gates >= 9) block.set([0, area, area, 150, 200])
             if (gates === 4 && grid) {
               const { motion } = grid
@@ -167,8 +184,15 @@ const run = async (count: number, {
               block[1] = gates === 4 ? 6 : 0
               block[3] = [1, 4, 7].includes(gates) ? 14 : 0
             }
-          } else if ((grid || retry === 'redraw') && size === 32 && labels.includes('fast still1080')) {
-            new Uint32Array(dest.bytes, at, 8)[0] = 2000
+          } else if (sample === 'graphic' && size === 258 * 4) {
+            // The expanded zone reaches block 3 only at bit 31 of its second row.
+            const counts = new Uint32Array(dest.bytes, at, 258)
+            counts[0] = 2001
+            const mark = 2 * 120 + 8
+            counts[2 + (mark >> 5)] = 1 << (mark & 31)
+          } else if (size === 32 && labels.includes('fast still1080')) {
+            const last = labels.filter(s => s === 'fast still1080').length - 1
+            new Uint32Array(dest.bytes, at, 8)[hitSlot ?? last] = hits
           }
         },
         finish: () => labels,
@@ -180,7 +204,10 @@ const run = async (count: number, {
   const pass = (samples: GPUBuffer[], a: number, core: [number, number]) => {
     const b = a + samples.length - 1, offset = grid?.offset ?? 0, step = stepAt(grid?.rate ?? 60)
     const span = outputsIn(a + offset, b + offset, Infinity, step)
-    return fast.analyze(samples, { frames: [a, b], ...span, step }, offset, () => live() && submissions.length < stop && gates < stopAfterGates, small, core)
+    return fast.analyze(samples, {
+      frames: [a, b], first: span.first, step,
+      get outputs() { readOutputs = true; return span.outputs },
+    }, offset, () => live() && submissions.length < stop && gates < stopAfterGates, small, core)
   }
   try {
     if (overlap) {
@@ -193,12 +220,20 @@ const run = async (count: number, {
     const from = overlap === 'shifted' ? 26 : overlap ? 24 : 0
     const r = await pass(luma.slice(overlap ? 24 : 0, (overlap ? 24 : 0) + count), from,
       overlap ? [from + 12, from + (overlap === 'tail' ? count - 1 : 47)] : [0, count - 1])
-    return { r, submissions, mapped, gates, thresholds, inverses }
+    return { r, submissions, mapped, gates, thresholds, inverses, readOutputs }
   } finally {
     expect(buffers.every(b => !b.mapped)).toBe(true)
     fast.destroy()
   }
 }
+
+it.for(['plain', 'graphic'] as const)('keeps the final block window and masks only stationary counts (%s)', async kind => {
+  const { r } = await run(8, { sample: kind })
+  const valid = 60 * 34 * 256
+  const st3 = kind === 'graphic' ? 100 : 256
+  expect(r.shot?.moved?.readings?.outputs[3]).toEqual([[71 / valid, 2 / valid, 64 * 4, 0, 0, st3 * 4, 0]])
+  expect(r.stats.heldPairs).toBe(kind === 'graphic' ? 0 : 1)
+})
 
 it.for(['same', 'tail', 'changed', 'shifted', 'diverged'] as const)('only reuses a verified overlap (%s)', async kind => {
   const count = kind === 'tail' ? 24 : 60
@@ -208,6 +243,53 @@ it.for(['same', 'tail', 'changed', 'shifted', 'diverged'] as const)('only reuses
   expect(r.pairs).toBe(count - 1)
   expect(r.diag?.maxChangedShare).toBe(0.09)
   expect(r.track?.matrices?.at(-7)).toBe((count - 1) * (kind === 'diverged' ? 16 : 4))
+})
+
+it('prepares per-output readings only for an attempt the player can select', async () => {
+  const still = await run(8, { sample: 'rest' })
+  expect(still.r.why).toBe('still camera')
+  expect(still.r.pairs).toBe(7)
+  expect(still.r.shot).toBeUndefined()
+  expect(still.readOutputs).toBe(false)
+  const layer = await run(8, { sample: 'layer' })
+  expect(layer.r.verdict).toBe('repeat')
+  expect(layer.r.autoRefusal).toMatch(/layers are switched off/)
+  expect(layer.readOutputs).toBe(true)
+  expect(layer.r.shot?.moved?.readings?.outputs).toHaveLength(outputsIn(0, 7, Infinity).outputs)
+})
+
+it('keeps two to four drawings without scheduling a motion search', async () => {
+  for (const count of [2, 3, 4]) {
+    const { r, submissions } = await run(count)
+    expect(r.why).toBe('short')
+    expect(r.independentShare).toBeUndefined()
+    expect(r.pairs).toBe(0)
+    expect(submissions).toHaveLength(0)
+  }
+  expect((await run(3, { stop: 0 })).r.why).toBe('already playing')
+})
+
+it('uses the unrounded peak of all eight samples before searching the next pair', async () => {
+  const low = await run(12, { hits: 103 })
+  expect(low.submissions).toHaveLength(1)
+  expect(low.submissions[0]!.filter(p => p === 'fast still1080')).toHaveLength(8)
+  expect(low.gates).toBe(0)
+  expect(low.r.why).toBe('the sampled colours show too little motion')
+  expect(low.r.shot).toBeUndefined()
+  expect(low.r.independentShare).toBeUndefined()
+  expect(low.r.pairs).toBe(0)
+  const high = await run(12, { hits: 104 })
+  expect(high.r.pairs).toBe(11)
+  expect(high.gates).toBe(11)
+  expect(high.r.verdict).toBe('moved')
+  expect(high.submissions.slice(1).flat()).not.toContain('fast still1080')
+  const interior = await run(12, { hits: 104, hitSlot: 3 })
+  expect(interior.r.pairs).toBe(11)
+  expect(interior.gates).toBe(11)
+  expect(interior.r.verdict).toBe('moved')
+  const stopped = await run(12, { stop: 1, hits: 103 })
+  expect(stopped.r.why).toBe('already playing')
+  await expect(run(12, { fail: 1 })).rejects.toThrow('Read failed')
 })
 
 it('reads each gate with the following flow and flushes the last one exactly once', async () => {
@@ -247,12 +329,13 @@ it('reuses a normalized drawing only on consecutive contrast searches', async ()
 it('stops after the last requested flow without submitting its unused gate', async () => {
   const { r, submissions, mapped } = await run(5, { stop: 2 })
   expect(r.why).toBe('already playing')
+  expect(r.independentShare).toBeUndefined()
   expect(submissions.filter(s => s.includes('fast gate540'))).toHaveLength(1)
   expect(mapped).toHaveLength(2)
 })
 
 it('unmaps the shared result even after an unexpected read failure', async () => {
-  await expect(run(4, { fail: 2 })).rejects.toThrow('Read failed')
+  await expect(run(5, { fail: 2 })).rejects.toThrow('Read failed')
 })
 
 it('keeps a weak redraw on its original drawing while recovering the surrounding pan', async () => {

@@ -18021,3 +18021,66 @@ Counting its actual area in the stationary mean left zero changed pixels
 on all four runs. For similarity fits the gate and full-resolution track
 now use the centre of the four pixels behind each 540p sample. The
 synthetic zoom and turn keep their centre through all seven steps.
+
+## Reducing work in the fast worker, 2 January 2027
+
+The baseline for these experiments is the fast worker in the alpha.35
+candidate at 71b85780. The CPU timings use Node 26.13.1 on an Apple M6.
+They exclude decoding, GPU execution and display.
+
+Replay 2021 recorded sets of tracked points from 12 clips. Time the
+choice of a similarity and the check for a second translation, using
+the same precomputed primary translation for both versions. A fit
+with too little scale change and rotation cannot replace the primary
+translation. In 1734 cases the final score could be omitted for this
+reason. Requiring enough points before a secondary fit reduced its
+calls from 1271 to 1012. All 189 chosen similarities and 241 positive
+secondary checks stayed the same. Across 6642 recorded and synthetic
+inputs the standalone similarity fits agreed with the original,
+including the inlier masks and the order of tied hypotheses.
+
+With matching entries of the normal matrix shared, the augmented
+system built directly and the two early checks, median thread CPU
+time went from 134.10 to 113.29 ms over 18 alternating runs and
+150.55 to 125.49 ms over another 20. The median of each run's paired
+saving was 15.58% and 16.96% respectively. The candidate used less
+CPU time in all 38 comparisons. The deviation check alone saved
+13.83% in the first experiment.
+
+For picture checks, compute the vertical sum once for neighbouring
+windows. In 21 rounds on synthetic blocks after detaching a buffer,
+this took 10.38 microseconds per pair against 14.15. Counting and
+masking 35 pairs under a fixed caption took 348 microseconds against
+834. Check every one of the 1947 complete windows, all 8192 possible
+single mask bits including padding, and 3150 masked results.
+The GPU buffer format is unchanged.
+
+Move the existing motion sample to the first read. In a deliberately
+selected set of 22 clips with stills, short shots and foreground motion,
+149 of 311 windows had fewer than five drawings. Another 16 failed the
+sample check and could stop after the first flow. The latter now report
+too little sampled motion instead of a still camera. The number of
+such windows is specific to this set. In this test, before the
+similarity changes, all 18 plans and 60 holds were identical.
+
+## Excluding deferred checks from the fast worker, 2 January 2027
+
+The fast tracker never issues a deferred reference check. Returning
+before the buffered recheck in that build lets the bundler remove
+11 unused shaders and their callers. Against 11a11ef0, the standalone
+worker went from 716635 to 433984 bytes (252711 to 154003 bytes with
+Node gzip). The regular worker and shared host stayed byte-identical.
+
+On the M6 with Node 26.13.1 and its compilation cache disabled, the
+median thread CPU time to compile, link and evaluate a fresh module
+went from 14.23 to 8.40 ms. Each of 18 rounds used the median of 12
+loads per variant in rotated order. The run used a new VM context for
+each module and ended when its message handler was installed. It
+excluded downloading, browser startup, decoding and GPU work.
+
+The port to the alpha.35 candidate at 2dc31644 includes the updated
+selection and display-priority checks. Linux Node 26.14.0 built the fast
+worker at 435048 bytes versus 717947 for that candidate (154458 versus
+253192 bytes with gzip -n). The regular worker and shared host matched
+the installed candidate byte for byte. The startup timings above apply
+to the preceding builds.

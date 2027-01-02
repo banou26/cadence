@@ -84,7 +84,7 @@ describe('the library build', () => {
     expect(() => fastWorkerFor(regular, regular)).toThrow(/distinct workers/)
   })
 
-  it('shares one host and keeps experimental kernels exclusive to the fast worker', async () => {
+  it('shares one host and keeps each analysis engine in its own worker', async () => {
     const regular = await compile('production'), fast = await compile('fast')
     expect(fastWorkerFor(regular, fast) === fast.worker).toBe(true)
     for (const { name, text } of kernels) {
@@ -92,6 +92,9 @@ describe('the library build', () => {
       const experimental = name === 'fast.wgsl' || name === 'ext-cut.wgsl'
       expect(regular.worker.includes(source), name).toBe(!experimental)
       if (experimental) expect(fast.worker.includes(source), name).toBe(true)
+      if (name === 'gate.wgsl' || name === 'drag.wgsl' || name === 'tracks.wgsl') {
+        expect(fast.worker.includes(source), name).toBe(false)
+      }
     }
   })
 })

@@ -1132,6 +1132,11 @@ a weak match over an unsupported patch. An explicit frame limit replaces
 only that patch test. Keep alone may release a large camera step or
 a second rigid motion. Always hold an unverified cut or redraw.
 
+Only the reference worker can defer a linked shot for later checks.
+The fast worker returns complete readings for any attempt another
+setting can select. Changing settings uses those readings directly.
+An interrupted attempt can still run again with the same tracker.
+
 The experimental tracker fits each translation from the median and then
 the sampled displacements in order. Check up to a quarter of the points
 whose squared distance from the median exceeds half the squared cutoff.
@@ -1160,6 +1165,15 @@ When counting misses, test the previous misses first. As soon as the
 count ties the current minimum the fit cannot win. A rejected candidate
 can leave the scoring order partially rearranged. Keep all samples,
 refinement sums, masks and final errors in the original order.
+
+During the two similarity refits, equal entries in the normal matrix
+can use the same sum. After both refits, a similarity can replace the
+translation only if the change of scale or the absolute sine of the
+rotation exceeds 0.00025. The tracker can skip the final inlier mask,
+residuals and median if neither does. The standalone fit has no such
+minimum by default. Skip a secondary translation when even all the
+outliers together cannot meet its inlier requirement. Keep the outliers
+themselves for the opposing-motion check.
 
 For a median of point offsets or residuals, partition a copy at the
 upper middle value. For an even count, average it with the largest value
@@ -1195,8 +1209,22 @@ both together changed a few rounded codes on the integrated Radeon.
 Submit the preceding pair's quality check before overwriting its older
 pyramid with the next drawing. Read its counts and the new corner flow
 in one mapping. Consume each check once, even when the new flow needs a
-second search. Combine the last check with the still-detail samples.
+second search. The first flow has no preceding check. Read the stillness
+counts at the start of that unused space and submit the last check alone.
 No mapped view may survive the read.
+
+Keep sections shorter than five drawings original without submitting
+a search. Otherwise sample the same evenly spaced pairs as before,
+up to eight, including both ends. When even the largest count on the
+958 by 538 grid is below 0.02%, the shot cannot be selected in any
+mode. Compare before rounding. A count of 103 stops here, 104 continues.
+Report the available evidence, leave the unmeasured independent motion
+share absent and never use an early stop to reduce the price of a full
+search. Drop the previous overlap even on a short or interrupted section.
+
+Build output readings only when some playback setting can use the result.
+A refused attempt retained for a custom independent-motion limit still
+needs its full set of readings at the requested instants.
 
 The 540p check keeps two one-bit masks and five counts per 16 by 16
 block. Two rows share a word with the first pixel in its low bit. Test
@@ -1207,6 +1235,12 @@ For the stationary brightness offset, divide each neighbourhood's
 sum by the number of pixels in its tiles. At 540p the last tile row
 has 28 rows of samples. A clamped neighbour contributes its actual
 pixel count each time it appears.
+
+For a 32 by 32 window, add adjacent rows once per column. Reuse
+the column sum for its two neighbouring windows. If there is a
+stationary graphic, collect its covered blocks once per assessment.
+Clear only those counts in a copy when recomputing the stationary
+maximum. Keep raw overlap counts and all other votes unchanged.
 
 On measured RDNA 2 and 3 adapters, share current luma samples in each
 workgroup, including the right and bottom neighbours for the means and

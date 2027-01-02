@@ -89,6 +89,11 @@ Other bundlers can serve `dist/fast-worker.js`. Pass its URL to the same
 `attachCadence` function. Use one worker per attachment. Switching engines requires a
 fresh attachment and the original input events. The player's built-in hook keeps its own worker.
 
+The fast worker skips motion fitting for sections shorter than five drawings.
+It can also stop after checking the first pair and sampling the section for
+motion. In those cases it keeps the original drawings and omits the
+unmeasured independent motion percentage.
+
 The fast worker tracks corners and checks motion between adjacent drawings. With
 `longShots` enabled, it can decide the first 36 drawings once it has seen the shot
 continue past 48. Sections overlap by 12 drawings on each side. It can also read

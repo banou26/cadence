@@ -859,6 +859,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   // A setting change can make an earlier refusal eligible. Run its remaining checks
   // between scan groups, never alongside another shot's linking or output checks.
   const checkBuffered = async (s: Window) => {
+    // Only the reference worker can defer a linked shot. The build can
+    // omit its recheck programs entirely from the fast worker.
+    if (fastScan) return
     const { epoch } = clock
     const valid = (p: Plan) => !closed && !clock.ended && !hidden && epoch === clock.epoch &&
       p.first >= firstReadable(s) && !!requested(p)

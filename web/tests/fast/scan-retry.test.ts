@@ -1,10 +1,13 @@
+import type { GateAsk } from '../../src/analyse/shadow.ts'
 import type { Gpu } from '../../src/device.ts'
 import type { ExtScanOptions } from '../../src/source/ext-scan.ts'
 import type { VideoTrack } from '../../src/stream/mp4.ts'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { expect, it, vi } from 'vite-plus/test'
+import { instantsOf } from '../../src/record/timeline.ts'
 import { askTap, tapStop } from '../../src/stages.ts'
 import { measureOn, type Decision } from '../../src/stream/measure.ts'
+import { selectShot } from '../../src/stream/selection.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
 
 vi.mock('../../src/stream/engine.ts', () => ({ fastScan: true }))
@@ -290,4 +293,23 @@ it('releases a motion wait on disposal even if display never finishes', async ()
     r.display.resolve()
     await result
   }
+})
+
+it('keeps a fast refusal selectable without a deferred reference check', async () => {
+  const r = await rig('none')
+  const reason = 'layers are switched off: motion outside the camera track'
+  mock.analyze.mockResolvedValueOnce({ why: 'short' }).mockImplementationOnce(async (_frames, span: GateAsk['span']) => {
+    const times = instantsOf(span.frames[0], span.first, span.outputs, span.step)
+    const outputs = times.map(t => [Number.isInteger(t) ? 0 : [0, 0.3, 0, 0, 0, 0, 0]])
+    const moved = { tracks: [], lead: 0, tau: 0.02, readings: { tau: 5, outputs, changes: [], directPairs: true } }
+    return { why: reason, autoRefusal: reason, independentShare: 0.02, shot: { ...span, verdict: 'moved', moved } }
+  })
+  await r.scan()
+  expect(r.reports.map(d => d.reason)).toEqual(['short', reason])
+  expect(r.reports[0]!.independentShare).toBeUndefined()
+  expect(r.reports.every(d => !d.shot && !d.deferred)).toBe(true)
+  const checked = r.reports[1]!.checked!
+  expect(selectShot(checked, 0, 'keep')).toBeDefined()
+  expect(selectShot(checked, 0, { independentPercent: 2 })).toBeDefined()
+  expect(selectShot(checked, 0, { independentPercent: 1.99 })).toBeUndefined()
 })

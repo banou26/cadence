@@ -109,3 +109,28 @@ it('scales the residual bound down for a long offset from the median', () => {
   expect(fit.m[2]).toBeCloseTo(-0.14074055082600354, 12)
   expect(fit.m[5]).toBeCloseTo(-0.03167021341656379, 12)
 })
+
+it('omits the final residual pass when a similarity is too close to translation', () => {
+  const { x, y } = layers(20)
+  const moved = x.map(v => v + 3)
+  using roots = vi.spyOn(Math, 'sqrt')
+  const fit = fitSimilarity(x, y, moved, y, x.length)
+  expect(fit?.inliers).toBe(20)
+  const complete = roots.mock.calls.length
+  roots.mockClear()
+  expect(fitSimilarity(x, y, moved, y, x.length, 0.75, 0.00025)).toBeUndefined()
+  expect(roots.mock.calls.length).toBe(complete - x.length)
+})
+
+it('requires strictly greater deviation in either scale or rotation after both refits', () => {
+  const { x, y } = layers(20)
+  for (const [a, b] of [[0.984375, 0], [1, -0.015625]] as const) {
+    const u = x.map((v, i) => a * v - b * y[i]!)
+    const v = y.map((w, i) => b * x[i]! + a * w)
+    const fit = fitSimilarity(x, y, u, v, x.length)!
+    expect(fit.inliers).toBe(20)
+    const limit = Math.max(Math.abs(fit.scale - 1), Math.abs(fit.sinAngle))
+    expect(fitSimilarity(x, y, u, v, x.length, 0.75, limit)).toBeUndefined()
+    expect(fitSimilarity(x, y, u, v, x.length, 0.75, limit * 0.99)).toEqual(fit)
+  }
+})

@@ -15,7 +15,7 @@ export type CadenceOptions = {
   video: HTMLVideoElement
   /** A dedicated, initially hidden overlay. Position it over the video with the same object fit. */
   canvas: HTMLCanvasElement
-  /** Same-origin URL of @banou/cadence/worker.js. */
+  /** Same-origin URL of @banou/cadence/worker.js or the experimental @banou/cadence/fast-worker.js. */
   workerUrl: string | URL
   /** Optional WebAssembly decoder for HEVC and missing I420 planes. Preferred on H.264 pictures
    * above 2,073,600 samples of luma to avoid delaying playback. Supplying this URL also enables

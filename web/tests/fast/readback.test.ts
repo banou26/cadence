@@ -1,3 +1,4 @@
+import type { CadenceMode } from '../../src/stream/messages.ts'
 import type { Gpu } from '../../src/device.ts'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
@@ -36,7 +37,10 @@ it.for([
 // A command trace can check both dependencies without requiring an adapter.
 // Distinct gate readings exercise offsets at the first join and final flush.
 type Overlap = 'same' | 'changed' | 'shifted' | 'tail' | 'diverged'
-type Grid = { rate: 60 | 120, offset: number, motion: 'pan' | 'redraw' | 'jump' | 'opposed' | 'zoom' | 'turn' }
+type Grid = {
+  rate: 60 | 120, offset: number,
+  motion: 'pan' | 'redraw' | 'jump' | 'opposed' | 'zoom' | 'turn' | 'cut' | 'secondary' | 'stationary' | 'drag' | 'blob' | 'mixed',
+}
 type Trial = {
   stop?: number
   stopAfterGates?: number
@@ -44,11 +48,13 @@ type Trial = {
   retry?: boolean | 'contrast' | 'redraw'
   overlap?: Overlap
   grid?: Grid
-  priority?: (sent: string[][]) => Promise<void> | undefined
+  area?: number
+  small?: boolean
+  priority?: (sent: string[][], reading: boolean) => Promise<void> | undefined
   live?: () => boolean
 }
 const run = async (count: number, {
-  stop = Infinity, stopAfterGates = Infinity, fail = Infinity, retry = false, overlap, grid, priority, live = () => true,
+  stop = Infinity, stopAfterGates = Infinity, fail = Infinity, retry = false, overlap, grid, area, small = false, priority, live = () => true,
 }: Trial = {}) => {
   vi.stubGlobal('GPUBufferUsage', { UNIFORM: 1, COPY_DST: 2, COPY_SRC: 4, STORAGE: 8, MAP_READ: 16 })
   vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 1, STORAGE_BINDING: 2 })
@@ -113,11 +119,17 @@ const run = async (count: number, {
             const flow = labels.includes('corners copied')
             if (flow && retry && retry !== 'redraw' && (retry === 'contrast' ? [1, 3, 6] : [2, 3]).includes(++flows)) return
             if (!flow && !labels.includes('fast contrastNorm')) pair++
+            const flag = pair === 3 ? grid?.motion : undefined
+            if (flow && flag === 'cut') return
             const scattered = retry === 'redraw' && pair === 3
             for (let n = 0; n < (scattered ? 22 : 1020); n++) {
               // One disputed jump in a run of holds, then a real pan of one pixel per frame.
               const dx = retry === 'redraw' ? scattered ? 7 * (n + 1) : pair >= 7 ? 0.5 : 0
-                : grid?.motion === 'jump' && pair === 3 ? 80
+                : flag === 'jump' ? 80
+                : flag === 'secondary' && n % 16 === 0 ? 1
+                : flag === 'drag' && n % 5 < 2 ? 0
+                : flag === 'blob' && n % 20 < 9 ? 5
+                : flag === 'mixed' && n % 20 < 9 ? 0
                 : grid?.motion === 'opposed' ? n % 16 ? 6 : -1
                 : second && overlap === 'diverged' ? 8 : retry === true ? 7 : 2
               const x = 35 + n % 28 * 30, y = 35 + Math.floor(n / 28) * 12
@@ -136,6 +148,21 @@ const run = async (count: number, {
             gates++
             block[3] = overlap ? 9 : gates
             block[4] = 100
+            if (area && gates >= 9) block.set([0, area, area, 150, 200])
+            if (gates === 4 && grid) {
+              const { motion } = grid
+              if (motion === 'cut') block[3] = 40
+              if (motion === 'secondary' || motion === 'drag') block.set([0, 125, motion === 'secondary' ? 4 : 0, 100, 200])
+              if (motion === 'blob' || motion === 'mixed') {
+                // 200 unsupported pixels among 20000, with a large patch and weak support for the camera.
+                block.set([0, 200, 200, 100])
+                for (let i = 0; i < 100; i++) block[i * 8 + 4] = 200
+              }
+              if (motion === 'stationary' || motion === 'mixed') {
+                block[0] = 101
+                block[4] = 200
+              }
+            }
             if (retry === 'redraw') {
               block[1] = gates === 4 ? 6 : 0
               block[3] = [1, 4, 7].includes(gates) ? 14 : 0
@@ -148,12 +175,12 @@ const run = async (count: number, {
       }
     },
   }
-  const fast = await fastOn({ device } as unknown as Gpu, () => priority?.(submissions))
+  const fast = await fastOn({ device } as unknown as Gpu, () => priority?.(submissions, buffers.some(b => b.mapped)))
   const luma = Array.from({ length: overlap ? 84 : count }, () => ({} as GPUBuffer))
   const pass = (samples: GPUBuffer[], a: number, core: [number, number]) => {
     const b = a + samples.length - 1, offset = grid?.offset ?? 0, step = stepAt(grid?.rate ?? 60)
     const span = outputsIn(a + offset, b + offset, Infinity, step)
-    return fast.analyze(samples, { frames: [a, b], ...span, step }, offset, () => live() && submissions.length < stop && gates < stopAfterGates, false, core)
+    return fast.analyze(samples, { frames: [a, b], ...span, step }, offset, () => live() && submissions.length < stop && gates < stopAfterGates, small, core)
   }
   try {
     if (overlap) {
@@ -256,7 +283,7 @@ it.for([258 * 4, 64])('unmaps a failed %i-byte quality read on the redraw retry'
 })
 
 const measured = async (motion: Grid['motion'], offset: number, rate: Grid['rate']) => {
-  const { r } = await run(13, { retry: motion === 'redraw' && 'redraw', grid: { motion, offset, rate } })
+  const { r } = await run(motion === 'cut' ? 15 : 13, { retry: motion === 'redraw' && 'redraw', grid: { motion, offset, rate } })
   expect(r.verdict).toBe(motion === 'opposed' ? 'repeat' : 'moved')
   return { ...r.shot!, independentShare: r.independentShare, autoRefusal: r.autoRefusal }
 }
@@ -285,6 +312,40 @@ it.for(['pan', 'redraw', 'jump'] as const)('matches a direct 60 check on the eve
   }
 })
 
+it.for([60, 120] as const)('honors each direct warning in Custom on a %i check and its subsets', async rate => {
+  const rates = rate === 120 ? [120, 60, 40, 30] as const : [60, 30] as const
+  const held = rate === 120 ? [4, 2, 2, 1] : [2, 1], clear = rates.map(() => 0)
+  const counts = (entry: Awaited<ReturnType<typeof measured>>, mode: CadenceMode) => {
+    const plan = selectShot(entry, 1, mode)
+    return plan && rates.map(fps => displayChoice(plan, entry, 1, mode, stepAt(fps)).shot?.moved?.held?.length)
+  }
+  const relax = { edge: 'keep', blob: 'keep', stuck: 'keep', torn: 'keep', carried: 'keep', dragged: 'keep' } as const
+  for (const motion of ['jump', 'secondary', 'cut', 'redraw', 'drag', 'stationary', 'blob', 'mixed'] as const) {
+    const entry = await measured(motion, 1, rate)
+    for (const mode of ['auto', {}, { independentPercent: 3 }, { heldPercent: 0, fallback: false }] as const) {
+      expect(counts(entry, mode)).toEqual(held)
+    }
+    expect(counts(entry, { heldPercent: 0 })).toBeUndefined()
+    expect(counts(entry, 'strict')).toBeUndefined()
+    expect(counts(entry, 'keep')).toEqual(motion === 'cut' || motion === 'redraw' ? held : clear)
+    if (motion === 'jump' || motion === 'secondary' || motion === 'cut' || motion === 'redraw') {
+      expect(counts(entry, relax)).toEqual(held)
+      continue
+    }
+    expect(counts(entry, relax)).toEqual(clear)
+    const checks = motion === 'mixed' ? ['dragged', 'carried', 'blob'] as const
+      : [motion === 'drag' ? 'dragged' : motion === 'stationary' ? 'carried' : 'blob'] as const
+    for (const check of checks) {
+      expect(counts(entry, { ...relax, [check]: 'skip' })).toEqual(held)
+      expect(counts(entry, { ...relax, [check]: 'shot' })).toBeUndefined()
+    }
+    if (motion === 'blob') {
+      expect(counts(entry, { frameErrorPercent: 1 })).toEqual(clear)
+      expect(counts(entry, { frameErrorPercent: 0.99 })).toEqual(held)
+    }
+  }
+})
+
 it('refuses a fast fallback with opposed motion or a faulty pair outside the retained grid', async () => {
   const opposed = await measured('opposed', 1, 120)
   expect(opposed.autoRefusal).toBe('foreground moves against the camera')
@@ -299,20 +360,38 @@ it('refuses a fast fallback with opposed motion or a faulty pair outside the ret
 })
 
 it.for([false, true, 'contrast', 'redraw'] as const)('offers display priority before every submission, including retries (%s)', async retry => {
-  const visits: number[] = []
-  const { submissions } = await run(13, { retry, priority: sent => {
-    visits.push(sent.length)
+  const visits: number[] = [], reads: number[] = []
+  const { submissions, mapped } = await run(13, { retry, priority: (sent, reading) => {
+    if (reading) reads.push(sent.length)
+    else visits.push(sent.length)
     return undefined
   } })
   expect(visits).toEqual(submissions.map((_, k) => k))
+  expect(reads).toHaveLength(mapped.length)
+  expect(reads[0]).toBe(1)
+  expect(reads.at(-1)).toBe(submissions.length)
+})
+
+it('releases the map when display interrupts a completed transfer before the CPU read', async () => {
+  const wait = Promise.withResolvers<void>()
+  let waiting = false
+  const result = run(6, { fail: 1, priority: (_sent, reading) => {
+    if (!reading) return
+    waiting = true
+    return wait.promise
+  } }).catch((error: unknown) => error)
+  await nextTurn()
+  if (waiting) wait.reject(new Error('display stopped'))
+  else wait.resolve()
+  expect(await result).toMatchObject({ message: 'display stopped' })
 })
 
 it.for(['resume', 'expired'])('waits for display after a flow, then checks the deadline (%s)', async action => {
   const display = Promise.withResolvers<void>()
   let sent: string[][] | undefined
   let expired = false
-  const pass = run(8, { live: () => !expired, priority: submissions => {
-    if (submissions.length !== 1) return
+  const pass = run(8, { live: () => !expired, priority: (submissions, reading) => {
+    if (reading || submissions.length !== 1) return
     sent = submissions
     return display.promise
   } })
@@ -345,4 +424,20 @@ it.for(['zoom', 'turn'] as const)('keeps the same fixed point in the gate and fu
     expect(m[i]! * 959.5 + m[i + 1]! * 539.5 + m[i + 2]!).toBeCloseTo(959.5, 7)
     expect(m[i + 3]! * 959.5 + m[i + 4]! * 539.5 + m[i + 5]!).toBeCloseTo(539.5, 7)
   }
+})
+
+it.for([false, true])('keeps the checked attempt when only the area limit refused it (small source %s)', async small => {
+  const grid = { rate: 60, motion: 'pan', offset: 1 } as const
+  const area = small ? 3 : 18
+  const { r, submissions } = await run(13, { grid, area, small })
+  expect(r.verdict).toBe('repeat')
+  expect(r.autoRefusal).toBe('layers are switched off: motion outside the camera track')
+  expect(r.independentShare).toBeCloseTo(small ? 0.005 : 0.03, 9)
+  expect(submissions.flat()).toContain('fast periodic1080')
+  const entry = { ...r.shot!, autoRefusal: r.autoRefusal, independentShare: r.independentShare }
+  expect(selectShot(entry, 1, 'auto')).toBeUndefined()
+  expect(selectShot(entry, 1, 'keep')).toBeDefined()
+  const mode = { independentPercent: small ? 0.5 : 3, shotErrorPercent: 100 }
+  expect(selectShot(entry, 1, mode)).toBeDefined()
+  expect(selectShot(entry, 1, { ...mode, independentPercent: mode.independentPercent - 0.01 })).toBeUndefined()
 })

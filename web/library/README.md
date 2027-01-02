@@ -96,6 +96,15 @@ video textures directly on supported devices. Which shots are smoothed and which
 pictures stay original can differ from the default. If analysis fails, the original
 video continues. Cadence never loads the other worker automatically.
 
+With the fast worker, Custom keeps every warning on a pair of drawings
+unless the relevant check allows it. Use `carried` for stationary detail,
+`dragged` for motion against the camera and `blob` for an unsupported patch.
+A frame error limit replaces the local patch check. Corner votes detect
+direction directly and do not measure the percentage of pixels reversing
+between output pictures. Only the Keep preset can release warnings for a
+camera step over 150 pixels at 1080p or a second motion track. A cut or
+redraw without a verified camera step stays original in every mode.
+
 ## Use the existing player engine
 
 Versions 0.10.73 through 0.10.75 expose `onOutput` in `@banou/media-player/engine`.

@@ -5075,6 +5075,17 @@ it.for([true, false])('ends on a persistent graphics error, missing adapter: %s'
   expect(sent.filter((m) => m.type === 'original')).toEqual([{ type: 'original', reason: message }])
 })
 
+it('starts the fast scanner without the scout completion probe', async () => {
+  mock.fast = true
+  const { handle, sent } = setup()
+  handle(fragment(0, 73))
+  await nextTurn()
+  expect(mock.open).toHaveBeenCalledOnce()
+  expect(mock.completion).not.toHaveBeenCalled()
+  expect(sent).toContainEqual({ type: 'ready', decoder: 'webcodecs' })
+  handle({ type: 'give-end', from: 0, to: 0 })
+})
+
 it('probes completion only for the scanner, even after reopening the display', async () => {
   const { handle, frames } = setup()
   handle(clock(1, 0, false))

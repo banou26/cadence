@@ -54,11 +54,6 @@ const judged = ({ frames: [a, b], first, outputs, step }: Shot, offset: number, 
   return { verdict, why, held: held.map<Held>(({ k, t, why }) => ({ k, t, why })) }
 }
 
-const requiredHolds = (held?: readonly Held[]) => {
-  const required = held?.filter(h => h.required)
-  return required?.length ? new Map(required.map(h => [h.k, h.why])) : undefined
-}
-
 /** Rejudge the movie's even poses using the source pairs or the reversals measured on that grid. */
 const halved = (entry: Checked, offset: number): Checked | undefined => {
   const m = entry.moved ?? entry.tried
@@ -70,13 +65,11 @@ const halved = (entry: Checked, offset: number): Checked | undefined => {
   const even = (k: number) => (entry.first + k) % 2 === 0
   const attempt = { ...m, readings: { ...m.readings, changes, outputs: outputs.filter((_, k) => even(k)),
     faults: faults?.filter(([k]) => even(k)).map(([k, why]) => [(entry.first + k) / 2 - half.first, why] as const) } }
-  const required = requiredHolds(half.moved?.held)
-  // A direct pair flag has no reversal row to recreate it. Strict must still see
-  // every flag, but only a required redraw survives a switch to Keep.
-  const retained = directPairs ? new Map(half.moved?.held?.map(h => [h.k, h.why])) : required
+  // Rejudging the output rows cannot reconstruct the direct checks on source pairs.
+  const original = new Map(half.moved?.held?.filter(h => directPairs || h.required).map(h => [h.k, h]))
+  const retained = new Map([...original].map(([k, h]) => [k, h.why]))
   const { verdict, why, held } = judged(half, offset, attempt, AUTO, retained)
-  if (required) for (const h of held) if (required.has(h.k)) h.required = true
-  return { ...half, verdict, why, moved: { ...attempt, held }, tried: attempt }
+  return { ...half, verdict, why, moved: { ...attempt, held: held.map(h => original.get(h.k) ?? h) }, tried: attempt }
 }
 
 const decisionOf = (entry: Checked, offset: number, mode: CadenceMode): { reason: string, shot?: Shot } => {
@@ -96,7 +89,19 @@ const decisionOf = (entry: Checked, offset: number, mode: CadenceMode): { reason
   if ((mode === 'auto' || mode === 'strict') && entry.verdict !== 'moved') return { reason: entry.why ?? 'shot refused' }
   if (mode === 'strict' && held?.length) return { reason: held[0]!.why }
   if (mode !== 'auto') {
-    const decision = judged(entry, offset, { readings, tracks, lead }, checks(mode), requiredHolds(held))
+    const retained = new Map<number, string>()
+    for (const h of held ?? []) {
+      if (h.required) retained.set(h.k, h.why)
+      if (typeof mode !== 'object') continue
+      for (const flag of h.flags ?? []) {
+        // The output policy applies the explicit error limit instead of the local patch test.
+        if (flag === 'blob' && mode.frameErrorPercent !== undefined) continue
+        const action = flag === 'jump' || flag === 'secondary' ? 'skip' : mode[flag] ?? 'skip'
+        if (action === 'shot') return { reason: h.why }
+        if (action === 'skip') retained.set(h.k, h.why)
+      }
+    }
+    const decision = judged(entry, offset, { readings, tracks, lead }, checks(mode), retained)
     if (decision.verdict !== 'moved') return { reason: decision.why }
     held = decision.held
   }

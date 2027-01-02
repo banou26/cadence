@@ -177,7 +177,7 @@ describe('opposing foreground motion', () => {
     const result = piece(Array<boolean>(12).fill(true))
     expect(result.refuse).toBe('foreground moves against the camera')
     expect(result.isLayersRefusal).toBe(true)
-    expect(result.heldPairSet.size).toBe(0)
+    expect(result.heldPairs.size).toBe(0)
     expect(result.independentShare).toBe(0)
   })
 
@@ -240,7 +240,7 @@ describe('decideFastSummary', () => {
     )
     const d = decideFastSummary(13, meta, gates, 6, 0)
     expect(d.refuse).toBeUndefined()
-    expect(d.heldPairSet.size).toBe(4)
+    expect(d.heldPairs.size).toBe(4)
   })
 
   it('refuses sustained bidirectional independent motion and flags isLayersRefusal', () => {
@@ -309,6 +309,31 @@ describe('decideFastSummary', () => {
     expect(d.isLayersRefusal).toBe(false)
   })
 
+  it.for([false, true])('also enforces the area limit on intermittent motion (small source %s)', small => {
+    const pairs = Array.from({ length: 12 }, () => mkMeta({ inl: 0.99 }))
+    const check = (mean: number) => {
+      const gates = pairs.map((_, i) => mkGate({ bothUnsupShare: i >= 8 ? mean * 3 : 0 }))
+      return decideFastSummary(13, pairs, gates, 4, 0, 0.1, 0, [0, 12], small)
+    }
+    const limit = small ? 0.005 : 0.03
+    expect(check(limit - 1e-5).refuse).toBeUndefined()
+    const edge = check(limit)
+    expect(edge.refuse).toBe('layers are switched off: motion outside the camera track')
+    expect(edge.independentShare).toBeCloseTo(limit, 12)
+    const over = check(limit + 0.001)
+    expect(over.isLayersRefusal).toBe(true)
+    expect(over.refuse).toBe('layers are switched off: independent motion over ' + (small ? '0.5%' : '3%'))
+    expect(over.diag.refuse).toBe(over.refuse)
+  })
+
+  it('keeps a larger measured area when sustained motion also refuses a pan', () => {
+    const pairs = Array.from({ length: 12 }, () => mkMeta({ inl: 0.99 }))
+    const gates = pairs.map((_, i) => mkGate({ bothUnsupShare: i === 0 ? 0 : i < 4 ? 0.12 : 0.018 }))
+    const d = decideFastSummary(13, pairs, gates, 4, 0, 0.1)
+    expect(d.refuse).toBe('layers are switched off: independent motion over 3%')
+    expect(d.independentShare).toBeCloseTo((3 * 0.12 + 8 * 0.018) / 12, 9)
+  })
+
   it('uses the true median when only two moving pairs exist', () => {
     const meta = Array.from({ length: 10 }, (_, i) => mkMeta({ cornerStep1080: i >= 8 ? 4 : 0 }))
     const refusedGates = Array.from({ length: 10 }, (_, i) =>
@@ -347,7 +372,7 @@ describe('decideFastSummary', () => {
     const masked = Array.from({ length: 12 }, () => mkGate({ st3Win: 100, bothUnsupShare: 0.001 }))
     const approved = decideFastSummary(13, meta, masked, 2, 0, 0.10)
     expect(approved.refuse).toBeUndefined()
-    expect(approved.heldPairSet.size).toBe(0)
+    expect(approved.heldPairs.size).toBe(0)
   })
 
   it('does not bypass medJumpInl < 0.55 when p75MovingEmShare >= 0.02 or restFrac >= 0.30', () => {

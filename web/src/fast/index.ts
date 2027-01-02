@@ -4,15 +4,15 @@
 
 import type { Gpu } from '../device.ts'
 import type { GateAsk } from '../analyse/shadow.ts'
-import type { Held, Reading, Readings, Shot } from '../record/index.ts'
+import type { Held, PairFlag, Reading, Readings, Shot } from '../record/index.ts'
 import type { Track } from '../record/track.ts'
 
-import { mapAsync } from '@banou/ponyfill/webgpu'
+import { mapForRead } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { around } from '../gate/evidence.ts'
 import { limitText } from '../gate/moved.ts'
 import { AUTO_SHARE, isGraphic, lastingOf, longOf, looksOf, medianOf, OFF, SLOW, speedOf, stepBetween } from '../gate/order.ts'
-import { H, SUPPORT, W } from '../host.ts'
+import { H, IDENTITY, SUPPORT, W } from '../host.ts'
 import { instantsOf } from '../record/timeline.ts'
 import { matrixOf, mul } from '../record/track.ts'
 import fastWgsl from '../wgsl/fast.wgsl?raw'
@@ -546,6 +546,10 @@ const movingAt = (steps: Affine2x3[], i: number, step: number) => {
   return cornerDisp(travel) >= 0.70
 }
 
+const independentRefusal = (share: number, limit: number) => Math.fround(share) > Math.fround(limit)
+  ? `layers are switched off: independent motion over ${limitText(limit)}`
+  : 'layers are switched off: motion outside the camera track'
+
 /** Decide shot-level verdict, holds, and diagnostics from per-pair motion and gate summaries. */
 export const decideFastSummary = (
   count: number,
@@ -556,6 +560,7 @@ export const decideFastSummary = (
   maxStill1080Share?: number,
   zoneBlocks = 0,
   core: readonly [number, number] = [0, pairMeta.length],
+  smallSource = false,
 ) => {
   const nPairs = pairMeta.length
   let reversals = 0
@@ -570,7 +575,7 @@ export const decideFastSummary = (
   let maxStep = 0
   let maxChangedShare = 0
   let shareSum = 0
-  const heldPairSet = new Set<number>()
+  const heldPairs = new Map<number, Omit<Held, 'k' | 't'>>()
   const jumpInls: number[] = []
   const movingEmShares: number[] = []
   const movingBothShares: number[] = []
@@ -607,17 +612,16 @@ export const decideFastSummary = (
     if (sec) secHits++
     const st3Flag = pm.cornerStep1080 >= 0.8 && gr.st3Win > 100
     if (st3Flag) st3Bad++
-    const dragFlag = pm.dragRatio > 0.35 && pm.dragJudged >= 10 && gr.emWin > 120
-    if (
-      pm.redraw || isRealCut ||
-      pm.cornerStep1080 > 150 ||
-      st3Flag ||
-      sec ||
-      (pm.inl < 0.60 && gr.bothWin > 180) ||
-      dragFlag
-    ) {
-      heldPairSet.add(i)
-    }
+    const flags: PairFlag[] = []
+    if (pm.cornerStep1080 > 150) flags.push('jump')
+    if (sec) flags.push('secondary')
+    if (st3Flag) flags.push('carried')
+    if (pm.inl < 0.60 && gr.bothWin > 180) flags.push('blob')
+    if (pm.dragRatio > 0.35 && pm.dragJudged >= 10 && gr.emWin > 120) flags.push('dragged')
+    if (pm.redraw || isRealCut) {
+      const why = pm.redraw ? 'unverified camera step on a redraw' : 'unverified camera step at a cut'
+      heldPairs.set(i, { why, required: true, flags })
+    } else if (flags.length) heldPairs.set(i, { why: 'fast gate flagged pair', flags })
   }
 
   const movingFrac = nPairs > 0 ? movingPairs / nPairs : 0
@@ -625,7 +629,7 @@ export const decideFastSummary = (
   const steppedRatio = nPairs > 1 ? steppedTransitions / (nPairs - 1) : 0
   const medJumpInl = jumpInls.length ? jumpInls.slice().sort((a, b) => a - b)[jumpInls.length >> 1]! : 1
   const st3BadFrac = nPairs > 0 ? st3Bad / nPairs : 0
-  const heldFrac = nPairs > 0 ? heldPairSet.size / nPairs : 0
+  const heldFrac = nPairs > 0 ? heldPairs.size / nPairs : 0
   let independentShare = nPairs > 0 ? shareSum / nPairs : 0
 
   const sortedEm = movingEmShares.slice().sort((x, y) => x - y)
@@ -651,6 +655,7 @@ export const decideFastSummary = (
 
   let refuse: string | undefined
   let isLayersRefusal = false
+  const limit = smallSource ? IDENTITY : AUTO_SHARE
   if (count < 5) refuse = 'short'
   else if (realCuts >= Math.max(1, Math.floor(0.15 * nPairs))) refuse = 'cuts'
   else if (fastest < SLOW || (nPairs >= 10 && movingPairs < 2) || (movingFrac < 0.08 && maxStep < 2.0 && secHits === 0 && st3BadFrac < 0.25)) refuse = 'still camera'
@@ -667,10 +672,9 @@ export const decideFastSummary = (
     (movingBothShares.length >= 1 && medMovingBothShare >= 0.016) ||
     (zoneBlocks === 0 && movingEmShares.length >= 3 && medMovingEmShare >= 0.022 && medJumpInl < 0.95)
   ) {
-    independentShare = Math.max(medMovingBothShare, medMovingEmShare)
-    refuse = independentShare > AUTO_SHARE
-      ? `layers are switched off: independent motion over ${limitText(AUTO_SHARE)}`
-      : 'layers are switched off: motion outside the camera track'
+    const sustained = Math.max(medMovingBothShare, medMovingEmShare)
+    if (Math.fround(sustained) >= Math.fround(independentShare)) independentShare = sustained
+    refuse = independentRefusal(independentShare, limit)
     isLayersRefusal = true
   } else if (secHits >= secMinHits && (secHits / Math.max(1, activePairs) >= 0.25 || secHits >= 0.12 * nPairs)) {
     refuse = 'stationary detail contradicts the camera motion'
@@ -678,9 +682,16 @@ export const decideFastSummary = (
     refuse = 'over half held'
   }
 
-  // A directional vote must leave the independent area estimate unchanged.
-  const opposed = !refuse && reversals >= 6 && 2 * reversals > core[1] - core[0]
-  if (opposed) refuse = 'foreground moves against the camera'
+  // An explicit limit can still select these attempts, so measure periodic
+  // motion too. A directional vote cannot supply an area estimate.
+  const checkPeriodic = !refuse
+  if (!refuse && reversals >= 6 && 2 * reversals > core[1] - core[0]) {
+    refuse = 'foreground moves against the camera'
+    isLayersRefusal = true
+  } else if (!refuse && Math.fround(independentShare) >= Math.fround(limit)) {
+    refuse = independentRefusal(independentShare, limit)
+    isLayersRefusal = true
+  }
 
   const diag: FastDiag = {
     count,
@@ -710,10 +721,10 @@ export const decideFastSummary = (
 
   return {
     refuse,
-    opposed,
-    isLayersRefusal: isLayersRefusal || opposed,
+    checkPeriodic,
+    isLayersRefusal,
     independentShare,
-    heldPairSet,
+    heldPairs,
     secHits,
     activePairs,
     diag,
@@ -816,8 +827,8 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
   const perU32 = new Uint32Array(perArr)
 
   const readCounts = async (buffer: GPUBuffer) => {
-    await mapAsync(buffer, device.queue, GPUMapMode.READ)
-    try { return new Uint32Array(buffer.getMappedRange().slice(0)) } finally { buffer.unmap() }
+    const { data } = await mapForRead(device, buffer, priority)
+    try { return new Uint32Array(data.slice(0)) } finally { buffer.unmap() }
   }
 
   const encodePyrDown = (enc: GPUCommandEncoder, views: GPUTextureView[]) => {
@@ -1076,9 +1087,8 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
     const readPair = async (encoder: GPUCommandEncoder, gate: boolean, retry = false) => {
       device.queue.submit([encoder.finish()])
       const size = gate ? PAIR_BYTES : GATE_OFFSET
-      await mapAsync(pairRead, device.queue, GPUMapMode.READ, 0, size)
+      const { data } = await mapForRead(device, pairRead, priority, size)
       try {
-        const data = pairRead.getMappedRange(0, size)
         if (gate) takeGate(data)
         const pts = new Float32Array(data, 0, CORNER_BYTES / 4)
         const flw = new Float32Array(data, CORNER_BYTES, CORNER_BYTES / 4)
@@ -1331,9 +1341,8 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
       }
       sEnc.copyBufferToBuffer(stillOut, 0, pairRead, 0, 32)
       device.queue.submit([sEnc.finish()])
-      await mapAsync(pairRead, device.queue, GPUMapMode.READ)
+      const { data } = await mapForRead(device, pairRead, priority)
       try {
-        const data = pairRead.getMappedRange()
         takeGate(data)
         const sCounts = new Uint32Array(data, 0, picked.length)
         let maxCnt = 0
@@ -1493,7 +1502,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
       }
 
       const localCore: [number, number] = [core[0] - span.frames[0], core[1] - span.frames[0]]
-      const decided = decideFastSummary(count, pairMeta, gateRes, fastest, simPairs, maxStill1080Share, zoneBlocks, localCore)
+      const decided = decideFastSummary(count, pairMeta, gateRes, fastest, simPairs, maxStill1080Share, zoneBlocks, localCore, smallSource)
       decided.diag.graphicPixels = graphicPixels
       decided.diag.zoneBlocks = zoneBlocks
 
@@ -1538,8 +1547,8 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
               even ? unsupA : unsupB, even ? unsupB : unsupA, i >= start)
             device.queue.submit([enc.finish()])
             if (i < start) continue
-            await mapAsync(pairRead, device.queue, GPUMapMode.READ)
-            try { rawGates[i] = gateStats(pairRead.getMappedRange()) } finally { pairRead.unmap() }
+            const { data } = await mapForRead(device, pairRead, priority)
+            try { rawGates[i] = gateStats(data) } finally { pairRead.unmap() }
           }
           through = last
         }
@@ -1551,7 +1560,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
     }
     const { track, fastest, decided, gateRes, zone, zoneBlocks } = result
 
-    if ((!decided.refuse || decided.opposed) && fastest >= SLOW && track.matrices && nPairs >= 4) {
+    if (decided.checkPeriodic && fastest >= SLOW && track.matrices && nPairs >= 4) {
       const cands: number[] = []
       for (let p = 1; p < count - 1; p++) {
         if (pairMeta[p - 1]!.cornerStep1080 >= 1.0 && pairMeta[p]!.cornerStep1080 >= 1.0) cands.push(p)
@@ -1656,11 +1665,8 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
           Math.round(gr.st3Win * 4),
           0,
         ]])
-        if (decided.heldPairSet.has(pi)) {
-          held.push(pairMeta[pi]!.redraw
-            ? { k, t, why: 'unverified camera step on a redraw', required: true }
-            : { k, t, why: 'fast gate flagged pair' })
-        }
+        const hold = decided.heldPairs.get(pi)
+        if (hold) held.push({ k, t, ...hold })
       }
     }
     const tauCodes = tauNorm * 255
@@ -1672,7 +1678,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
       cuts: decided.diag.cuts,
       secHits: decided.secHits,
       activePairs: decided.activePairs,
-      heldPairs: decided.heldPairSet.size,
+      heldPairs: decided.heldPairs.size,
     }
 
     const shot: Shot = {

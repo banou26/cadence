@@ -1103,7 +1103,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (closed) return
       if (clock.ended || signal?.aborted) return finishScan()
       // Only the scout sizes its submission queue by the completion probe.
-      await checkCompletion(scanning.device)
+      if (!fastScan) await checkCompletion(scanning.device)
       if (closed) return
       if (clock.ended || signal?.aborted) return finishScan()
       analyst = await measureOn(scanning, s, {

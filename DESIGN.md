@@ -1118,6 +1118,19 @@ For independent motion, the fast tracker can reject a shot on evidence
 across consecutive pairs even when the reported share is at or below
 Auto's area limit. In that case report motion outside the camera track.
 Only say that the share exceeds the limit when the reported value does.
+Keep the larger of the sustained evidence triggering that refusal and
+the mean unsupported share across pairs. Also apply the area limit to
+an otherwise eligible attempt, even if a minority of the pairs account
+for most of its independent motion. Use the 0.5% limit through 960 pixels
+wide or 540 high and 3% otherwise. An explicit limit accepts equality.
+
+A direct pair may have multiple warnings. Retain every applicable cause
+on its fractional outputs. With a custom policy, any whole-shot action
+refuses the attempt and any skip action retains its holds. Use carried
+for a stationary patch, dragged for a corner reversal, and blob for
+a weak match over an unsupported patch. An explicit frame limit replaces
+only that patch test. Keep alone may release a large camera step or
+a second rigid motion. Always hold an unverified cut or redraw.
 
 The experimental tracker fits each translation from the median and then
 the sampled displacements in order. Check up to a quarter of the points
@@ -1276,8 +1289,11 @@ in flight or queued. No additional decode or video copy is needed.
 After the first batch of at least four verified inputs, the experimental
 worker can start compiling the motion programs alongside the remaining
 reads. Share the device's compiler limit and retry failed preparation
-only on demand. Use the library's WebGPU completion helpers when waiting
-for motion and external-texture readings.
+only on demand. The fast scanner has no scout queue and skips its completion probe.
+Use the library's WebGPU completion helpers when waiting for motion and
+external-texture readings. Before reading a completed motion mapping,
+wait for any display work that arrived since submission. A rejected
+wait releases the mapping.
 
 Adjacent experimental sections can reuse results where their 12-frame
 margins overlap. Require the same frame numbers and immutable luma

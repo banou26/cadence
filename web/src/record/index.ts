@@ -13,12 +13,15 @@ export type { Track } from './track.ts'
 
 export type Verdict = 'moved' | 'layers' | 'repeat'
 
+/** Direct checks can flag a source pair for several independent reasons. */
+export type PairFlag = 'jump' | 'secondary' | 'carried' | 'dragged' | 'blob'
+
 /** An output of a moved shot that the reference's policy held (`cli.held_of`): shown as its nearest source frame,
  * unmoved, the picture a shot not converted shows there. `k`: the output's index in the shot (0 is its first, the
  * timeline's `first`); `t`: its instant in the shot's frames, the double the reference wrote (`held`), which must be
  * output k's (`instantsOf`); `why`: the reference's words (`held why`). A required hold has no verified
  * motion to offer even if the viewer relaxes the quality checks. */
-export type Held = { k: number, t: number, why: string, required?: true }
+export type Held = { k: number, t: number, why: string, required?: true, flags?: readonly PairFlag[] }
 
 /** One output's readings, measured under the reference's DEFAULT whatever the policy: its counts [made up, moved, blob,
  * stuck blob, torn blob, carried blob, border blob], 0 at a whole instant (it has no row); then, when the edge can flag,

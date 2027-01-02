@@ -1282,8 +1282,8 @@ axis, require at least 10% of blocks to be textured in both pictures.
 The leading peak must explain at least a quarter of those blocks and
 a strict majority of those matched by any shift. Convert rows and
 columns on the 240 by 135 grid to y and x at four times that scale.
-Keep a reliable previous estimate when both coordinates are within
-eight tracking pixels. Otherwise start at the peak. A contrast retry
+Keep a reliable previous estimate when each coordinate differs from
+the peak by less than eight tracking pixels. Otherwise start at the peak. A contrast retry
 can use the peak even when the previous estimate was close. The shift
 itself never counts as a verified corner or a final transform.
 

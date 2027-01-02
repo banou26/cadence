@@ -115,6 +115,11 @@ const STILL_1080_W = 958
 const STILL_1080_H = 538
 const STILL_1080_THR = 0.00020
 
+// A 540p pixel centre p is sampled at p + 0.5 in a texture and
+// represents the centre 2p + 0.5 of its four source pixels.
+const onGrid = ([a, b, x, c, d, y]: Affine2x3, scale: 1 | 2): Affine2x3 =>
+  [a, b, scale * x + (1 - a - b) / 2, c, d, scale * y + (1 - d - c) / 2]
+
 const inv2x3 = ([a, b, tx, c, d, ty]: Affine2x3): Affine2x3 => {
   const det = a * d - b * c
   if (Math.abs(det) < 1e-12) return [1, 0, 0, 0, 1, 0]
@@ -879,7 +884,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
     enc: GPUCommandEncoder,
     pView0: GPUTextureView,
     cView0: GPUTextureView,
-    invM: Affine2x3,
+    inverse: Affine2x3,
     movedFlag: boolean,
     tauNorm: number,
     prevStat: GPUBuffer,
@@ -888,6 +893,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
     currUnsup: GPUBuffer,
     hasPrevStat: boolean,
   ) => {
+    const invM = onGrid(inverse, 1)
     gateUF32[0] = invM[0]
     gateUF32[1] = invM[1]
     gateUF32[2] = invM[2]
@@ -1359,7 +1365,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
         const m540 = pairMats[i]!
         if (pairMeta[i]!.isSim) anySim = true
         if (pairMeta[i]!.cornerStep1080 > maxCorner) maxCorner = pairMeta[i]!.cornerStep1080
-        const m1080: Affine2x3 = [m540[0], m540[1], m540[2] * 2, m540[3], m540[4], m540[5] * 2]
+        const m1080 = onGrid(m540, 2)
         cur = mul(to3x3(m1080), cur)
         matrices.set(cur, (i + 1) * 9)
       }

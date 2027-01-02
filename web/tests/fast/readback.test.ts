@@ -36,7 +36,7 @@ it.for([
 // A command trace can check both dependencies without requiring an adapter.
 // Distinct gate readings exercise offsets at the first join and final flush.
 type Overlap = 'same' | 'changed' | 'shifted' | 'tail' | 'diverged'
-type Grid = { rate: 60 | 120, offset: number, motion: 'pan' | 'redraw' | 'jump' | 'opposed' }
+type Grid = { rate: 60 | 120, offset: number, motion: 'pan' | 'redraw' | 'jump' | 'opposed' | 'zoom' | 'turn' }
 type Trial = {
   stop?: number
   stopAfterGates?: number
@@ -58,6 +58,7 @@ const run = async (count: number, {
   const mapped: number[] = []
   const buffers: Copy[] = []
   const thresholds: number[] = []
+  const inverses: Float32Array[] = []
   let flows = 0
   let second = false
   let gates = 0
@@ -87,7 +88,11 @@ const run = async (count: number, {
     },
     queue: {
       writeBuffer(_dest: Copy, _start: number, data: ArrayBufferView | ArrayBuffer) {
-        if (data instanceof ArrayBuffer && data.byteLength === 48) thresholds.push(new Float32Array(data)[7]!)
+        if (data instanceof ArrayBuffer && data.byteLength === 48) {
+          const row = new Float32Array(data)
+          thresholds.push(row[7]!)
+          inverses.push(row.slice(0, 7))
+        }
       },
       submit: (commands: string[][]) => submissions.push(commands.flat()),
     },
@@ -115,8 +120,10 @@ const run = async (count: number, {
                 : grid?.motion === 'jump' && pair === 3 ? 80
                 : grid?.motion === 'opposed' ? n % 16 ? 6 : -1
                 : second && overlap === 'diverged' ? 8 : retry === true ? 7 : 2
-              word[n * 4] = flow ? dx : 35 + n % 28 * 30
-              word[n * 4 + 1] = flow ? 0 : 35 + Math.floor(n / 28) * 12
+              const x = 35 + n % 28 * 30, y = 35 + Math.floor(n / 28) * 12
+              const zoom = grid?.motion === 'zoom', turn = grid?.motion === 'turn'
+              word[n * 4] = !flow ? x : zoom ? (x - 479.5) / 128 : turn ? (269.5 - y) / 128 : dx
+              word[n * 4 + 1] = !flow ? y : zoom ? (y - 269.5) / 128 : turn ? (x - 479.5) / 128 : 0
               word[n * 4 + 3] = 1
             }
             if (!flow) labels.push('corners copied')
@@ -159,7 +166,7 @@ const run = async (count: number, {
     const from = overlap === 'shifted' ? 26 : overlap ? 24 : 0
     const r = await pass(luma.slice(overlap ? 24 : 0, (overlap ? 24 : 0) + count), from,
       overlap ? [from + 12, from + (overlap === 'tail' ? count - 1 : 47)] : [0, count - 1])
-    return { r, submissions, mapped, gates, thresholds }
+    return { r, submissions, mapped, gates, thresholds, inverses }
   } finally {
     expect(buffers.every(b => !b.mapped)).toBe(true)
     fast.destroy()
@@ -321,5 +328,21 @@ it.for(['resume', 'expired'])('waits for display after a flow, then checks the d
   } else {
     expect(submissions.length).toBeGreaterThan(1)
     expect(r.pairs).toBe(7)
+  }
+})
+
+it.for(['zoom', 'turn'] as const)('keeps the same fixed point in the gate and full-size %s', async motion => {
+  const { r, inverses } = await run(8, { grid: { motion, offset: 0, rate: 60 } })
+  expect(r.stats.simPairs).toBe(7)
+  expect(inverses).toHaveLength(7)
+  // The texture centre is half a pixel above the integer centre of the source grid.
+  for (const m of inverses) {
+    expect(m[0]! * 480 + m[1]! * 270 + m[2]!).toBeCloseTo(480, 4)
+    expect(m[4]! * 480 + m[5]! * 270 + m[6]!).toBeCloseTo(270, 4)
+  }
+  const m = r.track!.matrices!
+  for (let i = 9; i < 8 * 9; i += 9) {
+    expect(m[i]! * 959.5 + m[i + 1]! * 539.5 + m[i + 2]!).toBeCloseTo(959.5, 7)
+    expect(m[i + 3]! * 959.5 + m[i + 4]! * 539.5 + m[i + 5]!).toBeCloseTo(539.5, 7)
   }
 })

@@ -17997,3 +17997,27 @@ Radeon and RTX 5090. On the desktop Radeon the contrast pass alone
 took a median 1.005 ms against 1.734 ms on b39e680a over 24 paired
 timings. The M6 gave 0.098 and 0.137 ms. These numbers exclude the
 rest of the motion search, decoding and presentation.
+
+
+### Live controls and partial tiles, 2 January 2027
+
+The fast worker at 71b85780 kept 399 pictures of a synthetic shot
+when section analysis was switched on after its initial window. Switching
+at 66, 222 or 366 decoded pictures now gives consecutive cores from
+the cut at picture 3. The last possible switch retained at most 363
+pictures including the decode batch. Switching after discard still
+leaves the shot original.
+
+The direct source-pair checks also apply to the even 120 fps positions.
+In the fallback tests, 60 and 30 fps choices agree with a fresh 60 fps
+check, including a flagged jump, a redraw and an opposing foreground.
+An unresolved texture support query can be cancelled before the browser
+answers. Motion and quality submissions give pending display work priority.
+
+On the desktop Radeon and RTX 5090 in Chrome 158 a uniform brightness
+change from code 16 to 208 marked 57300 of 510925 valid pixels changed
+on both sampling paths. A tile in the bottom row covers 896 pixels.
+Counting its actual area in the stationary mean left zero changed pixels
+on all four runs. For similarity fits the gate and full-resolution track
+now use the centre of the four pixels behind each 540p sample. The
+synthetic zoom and turn keep their centre through all seven steps.

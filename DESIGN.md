@@ -1153,6 +1153,12 @@ upper middle value. For an even count, average it with the largest value
 in the lower partition in double precision. Only the active prefix
 counts. Preserve the typed sort order for negative zero and NaN.
 
+The fast worker fits the motion of integer pixel centres on the 540p
+grid. For a measured step Ap + t, use A and translation ft + (I - A)h
+on a grid with coordinates fp + h, where h = (0.5, 0.5). Use f = 2
+for the full-size track. Use f = 1 on the inverse step sent to the
+texture samplers. Both grids must keep the same physical zoom centre.
+
 In each direction of the experimental optical flow, reduce the source
 gradient products and mean once per pyramid level. The 5 by 5 patch
 and its derivatives are fixed for that level. Keep the original tree

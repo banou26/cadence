@@ -1213,6 +1213,14 @@ second search. The first flow has no preceding check. Read the stillness
 counts at the start of that unused space and submit the last check alone.
 No mapped view may survive the read.
 
+Each of the 1020 flow records carries the two displacement floats and
+the source coordinates. Corners lie at least four pixels from an edge.
+Zero x marks an empty slot. For a detected corner, zero y marks a failed
+match. Keep the displacement and source separate until the host adds
+them in the original order. Keep the brightness sums and their sample
+counts on the device. Copy only the flat difference sum and sample count
+of each of the 510 tiles, in tile order.
+
 Keep sections shorter than five drawings original without submitting
 a search. Otherwise sample the same evenly spaced pairs as before,
 up to eight, including both ends. When even the largest count on the
@@ -1249,6 +1257,14 @@ mask word. Pack each count in six bits for the 32 pixels of one word,
 then unpack before summing the eight words. Other adapters retain the
 direct texture reads and parallel reduction. Both paths must return the
 same masks and nine-bit block counts.
+
+Write each block's five counts in two words. The stationary, unsupported
+and jointly unsupported counts start at bits 0, 11 and 22. Adding four
+blocks gives at most 1024 in each field. Preserve bit 32 of the sum
+when extracting the last field. The changed and valid counts occupy
+16 bits each, enough to sum one row of 60 blocks before unpacking.
+A combined mapping takes 36720 bytes for the flow records, 2040 pairs
+of count words and the flat readings.
 
 The optional texture support query belongs to the opening group, even
 on replay or after a short probe. Evicting that group, hiding the page,

@@ -31,11 +31,12 @@ const MAX_CORNERS = TILES_X * TILES_Y * 2 // 1,020 corners (2 per 32x32 tile)
 const WG_X = 60
 const WG_Y = 34
 const STAT_WORDS = WG_X * WG_Y * 8 // 16,320 u32s (65 KiB)
-const TILE_MEANS_BYTES = TILES_X * TILES_Y * 32
-const BLOCKS_BYTES = WG_X * WG_Y * 32 // 8 u32s per 16x16 workgroup
+const OFFSETS_BYTES = TILES_X * TILES_Y * 16
+const FLAT_BYTES = TILES_X * TILES_Y * 8
+const BLOCKS_BYTES = WG_X * WG_Y * 8 // Five counts in two words per 16x16 block
 const CORNER_BYTES = MAX_CORNERS * 16
-const GATE_OFFSET = 2 * CORNER_BYTES
-const PAIR_BYTES = GATE_OFFSET + BLOCKS_BYTES + TILE_MEANS_BYTES
+const GATE_OFFSET = CORNER_BYTES
+const PAIR_BYTES = GATE_OFFSET + BLOCKS_BYTES + FLAT_BYTES
 
 const SIN_015 = 0.1494
 
@@ -792,7 +793,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
   const cornersBuf = storage(device, CORNER_BYTES)
   const flowsBuf = storage(device, CORNER_BYTES)
   const pairRead = device.createBuffer({ size: PAIR_BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-  const tileMeansBuf = storage(device, TILE_MEANS_BYTES)
+  const tileMeansBuf = storage(device, OFFSETS_BYTES + FLAT_BYTES)
   const statA = storage(device, STAT_WORDS * 4)
   const statB = storage(device, STAT_WORDS * 4)
   const unsupA = storage(device, STAT_WORDS * 4)
@@ -884,8 +885,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
     ]))
     pl.dispatchWorkgroups(MAX_CORNERS)
     pl.end()
-    enc.copyBufferToBuffer(cornersBuf, 0, pairRead, 0, CORNER_BYTES)
-    enc.copyBufferToBuffer(flowsBuf, 0, pairRead, CORNER_BYTES, CORNER_BYTES)
+    enc.copyBufferToBuffer(flowsBuf, 0, pairRead, 0, CORNER_BYTES)
   }
 
   const encodeGate = (
@@ -931,12 +931,12 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
     pg.dispatchWorkgroups(WG_X, WG_Y)
     pg.end()
     enc.copyBufferToBuffer(blocksBuf, 0, pairRead, GATE_OFFSET, BLOCKS_BYTES)
-    enc.copyBufferToBuffer(tileMeansBuf, 0, pairRead, GATE_OFFSET + BLOCKS_BYTES, TILE_MEANS_BYTES)
+    enc.copyBufferToBuffer(tileMeansBuf, OFFSETS_BYTES, pairRead, GATE_OFFSET + BLOCKS_BYTES, FLAT_BYTES)
   }
 
   const gateStats = (data: ArrayBuffer) => {
     const blk = new Uint32Array(data, GATE_OFFSET, BLOCKS_BYTES / 4)
-    const tm = new Float32Array(data, GATE_OFFSET + BLOCKS_BYTES, TILE_MEANS_BYTES / 4)
+    const tm = new Float32Array(data, GATE_OFFSET + BLOCKS_BYTES, FLAT_BYTES / 4)
 
     const st3Blocks = new Uint16Array(WG_X * WG_Y)
     let st3Win = 0
@@ -946,38 +946,36 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
     let bothSum = 0
     let changedSum = 0
     let validSum = 0
-    // Adjacent windows share one vertical sum. At the left edge the
-    // single column cannot exceed the first full window of nonnegative counts.
+    // The first word uses 11 bits per count in a four-block sum. A full
+    // window sets bit 32, so unpack its high field before any 32-bit truncation.
     for (let by = 0; by < WG_Y; by++) {
-      let leftSt3 = 0, leftEm = 0, leftBoth = 0
+      let left = 0, pixels = 0
       for (let bx = 0; bx < WG_X; bx++) {
-        const bIdx = by * WG_X + bx
-        const idx = bIdx * 8
-        const st3 = blk[idx]!, em = blk[idx + 1]!, both = blk[idx + 2]!
-        st3Blocks[bIdx] = st3
-        emSum += em
-        bothSum += both
-        changedSum += blk[idx + 3]!
-        validSum += blk[idx + 4]!
+        const b = by * WG_X + bx
+        const marks = blk[2 * b]!
+        st3Blocks[b] = marks & 2047
+        emSum += (marks >>> 11) & 2047
+        bothSum += marks >>> 22
+        pixels += blk[2 * b + 1]!
         if (by === 0) continue
 
-        const above = idx - WG_X * 8
-        const colSt3 = st3 + blk[above]!
-        const colEm = em + blk[above + 1]!
-        const colBoth = both + blk[above + 2]!
-        st3Win = Math.max(st3Win, colSt3 + leftSt3)
-        emWin = Math.max(emWin, colEm + leftEm)
-        bothWin = Math.max(bothWin, colBoth + leftBoth)
-        leftSt3 = colSt3
-        leftEm = colEm
-        leftBoth = colBoth
+        // The first column alone cannot exceed the first complete window.
+        const column = marks + blk[2 * (b - WG_X)]!
+        const window = column + left
+        st3Win = Math.max(st3Win, window & 2047)
+        emWin = Math.max(emWin, (window >>> 11) & 2047)
+        bothWin = Math.max(bothWin, Math.floor(window / 4194304))
+        left = column
       }
+      // Each half holds at most 60 * 256 votes in a row.
+      changedSum += pixels & 65535
+      validSum += pixels >>> 16
     }
     let flatSum = 0
     let flatN = 0
     for (let t = 0; t < TILES_X * TILES_Y; t++) {
-      flatSum += tm[t * 8 + 4]!
-      flatN += tm[t * 8 + 5]!
+      flatSum += tm[t * 2]!
+      flatN += tm[t * 2 + 1]!
     }
     const tauNext = flatN > 500 ? Math.min(7 / 255, Math.max(1.8 / 255, (flatSum / flatN) * 2.5)) : 2.0 / 255
     return {
@@ -993,7 +991,6 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
   }
 
   const collectInto = (
-    ptsArr: Float32Array,
     flwArr: Float32Array,
     d0x: Float32Array,
     d0y: Float32Array,
@@ -1004,13 +1001,13 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
     let ok = 0
     for (let k = 0; k < MAX_CORNERS; k++) {
       const o = k * 4
-      if (ptsArr[o + 3]! > 0.5) {
+      if (flwArr[o + 2]! > 0) {
         init++
-        if (flwArr[o + 3]! > 0.5) {
-          d0x[ok] = ptsArr[o]!
-          d0y[ok] = ptsArr[o + 1]!
-          d1x[ok] = ptsArr[o]! + flwArr[o]!
-          d1y[ok] = ptsArr[o + 1]! + flwArr[o + 1]!
+        if (flwArr[o + 3]! > 0) {
+          d0x[ok] = flwArr[o + 2]!
+          d0y[ok] = flwArr[o + 3]!
+          d1x[ok] = flwArr[o + 2]! + flwArr[o]!
+          d1y[ok] = flwArr[o + 3]! + flwArr[o + 1]!
           ok++
         }
       }
@@ -1115,11 +1112,10 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
           maxStill1080Share = peak / (STILL_1080_W * STILL_1080_H)
         }
         if (mode === 'gate') takeGate(data)
-        const pts = new Float32Array(data, 0, CORNER_BYTES / 4)
-        const flw = new Float32Array(data, CORNER_BYTES, CORNER_BYTES / 4)
+        const flw = new Float32Array(data, 0, CORNER_BYTES / 4)
         return mode === 'retry'
-          ? collectInto(pts, flw, np0x, np0y, np1x, np1y)
-          : collectInto(pts, flw, p0x, p0y, p1x, p1y)
+          ? collectInto(flw, np0x, np0y, np1x, np1y)
+          : collectInto(flw, p0x, p0y, p1x, p1y)
       } finally {
         pairRead.unmap()
       }

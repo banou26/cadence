@@ -8,6 +8,19 @@ import { matrixOf } from '../src/record/track.ts'
 import fastWgsl from '../src/wgsl/fast.wgsl?raw'
 import { lcg } from './frames.ts'
 
+// A flat texture keeps the initial displacement. At x=955 it hits the
+// excluded edge. An empty slot must overwrite the previous match too.
+const flowMarkers = async (device: GPUDevice) => {
+  const view = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING }).createView()
+  const samp = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
+  const corners = storage(device, new Float32Array([4, 4, 1, 1, 954, 535, 1, 1, 955, 535, 1, 1, 50, 50, 0, 0]))
+  const result = storage(device, new Float32Array(16).fill(23))
+  const initial = uniform(device, new Float32Array([4, -0, 0, 0]))
+  const flow = await pipeline(device, 'fast pyrlkFB', fastWgsl, {}, 'pyrlkFB')
+  dispatch(device, flow, bind(device, flow, [...Array.from({ length: 8 }, () => view), samp, corners, result, initial]), [4])
+  return Array.from(new Float32Array(await read(device, result)))
+}
+
 /** A known pan and a featureless shot through the same pyramids, corner buffers and tracker. */
 export const fastPan = async (power: Power) => {
   const g = await open(power)
@@ -37,7 +50,8 @@ export const fastPan = async (power: Power) => {
       pixels.fill(0)
       for (const frame of inputs) g.device.queue.writeBuffer(frame, 0, pixels)
       const blank = await tracker.analyze(inputs, span, 0, () => true)
-      return { path, model: track?.model, blank: blank.verdict, pairs: pan.pairs, errors: [...g.uncaptured] }
+      const markers = await flowMarkers(g.device)
+      return { path, model: track?.model, blank: blank.verdict, pairs: pan.pairs, markers, errors: [...g.uncaptured] }
     } finally { tracker.destroy() }
   } finally {
     for (const frame of inputs) frame.destroy()
@@ -120,7 +134,7 @@ fn testNeighbours(@builtin(global_invocation_id) id: vec3u) {
 `
     const group: GPUBuffer[] = [storage(device, patterns)]
     const results = [6, 7, 9].map(index => {
-      const buffer = storage(device, blocks * 32)
+      const buffer = storage(device, blocks * (index === 7 ? 8 : 32))
       group[index] = buffer
       return buffer
     })
@@ -128,7 +142,7 @@ fn testNeighbours(@builtin(global_invocation_id) id: vec3u) {
     const blank = new Uint32Array(blocks * 8).fill(0xa5a5a5a5)
     for (const tiledVotes of [0, 1]) {
       const pipe = await pipeline(device, 'check gate counts', code, { tiledVotes }, 'testCounts')
-      for (const buffer of results) device.queue.writeBuffer(buffer, 0, blank)
+      for (const buffer of results) device.queue.writeBuffer(buffer, 0, blank.subarray(0, buffer.size / 4))
       dispatch(device, pipe, bind(device, pipe, group), [blocks])
       for (const [kind, buffer] of results.entries()) {
         const actual = new Uint32Array(await read(device, buffer))
@@ -136,8 +150,9 @@ fn testNeighbours(@builtin(global_invocation_id) id: vec3u) {
         for (let i = 0; i < patterns.length; i++) {
           const flags = patterns[i]!
           if (kind === 1) {
-            const base = (i >> 8) * 8
-            for (let k = 0; k < 5; k++) expected[base + k]! += (flags >> k) & 1
+            const base = (i >> 8) * 2
+            expected[base]! += (flags & 1) + ((flags & 2) << 10) + ((flags & 4) << 20)
+            expected[base + 1]! += ((flags >> 3) & 1) + ((flags & 16) << 12)
           } else if (flags & (kind === 0 ? 32 : 2)) expected[i >> 5]! |= 1 << (i & 31)
         }
         for (let i = 0; i < actual.length; i++) if (actual[i] !== expected[i]) differences++
@@ -166,7 +181,7 @@ fn testNeighbours(@builtin(global_invocation_id) id: vec3u) {
     dispatch(device, pipe, bind(device, pipe, words), [60, 34])
     const actual = new Uint32Array(await read(device, result))
     for (let i = 0; i < expected.length; i++) if (actual[i] !== expected[i]) differences++
-    return { words: blocks * 48, neighbours: expected.length, differences, errors: [...uncaptured] }
+    return { words: blocks * 36, neighbours: expected.length, differences, errors: [...uncaptured] }
   } finally { device.destroy() }
 }
 
@@ -189,13 +204,13 @@ export const gateTiles = async (power: Power, fade = false) => {
     const warp = new Float32Array([1, 0, fade ? 0 : -15.75, 1, 0, 1, fade ? -3 : 17.25, 2 / 255, 0, 0, 0, 0])
     new Uint32Array(warp.buffer, 32).set([width, height, 1, 0])
     const shared = [input(16), input(208), device.createSampler({ magFilter: 'linear', minFilter: 'linear' }), uniform(device, warp)]
-    const blockBytes = 60 * 34 * 32
-    const previous = storage(device, Uint32Array.from({ length: blockBytes / 4 }, () => Math.floor(random() * 2 ** 32)))
+    const maskBytes = 60 * 34 * 32
+    const previous = storage(device, Uint32Array.from({ length: maskBytes / 4 }, () => Math.floor(random() * 2 ** 32)))
     const run = async (tiledVotes: number) => {
       const [mean, gate] = await Promise.all(['tileMean540', 'gate540'].map(name =>
         pipeline(device, name, fastWgsl, { tiledVotes }, name)))
-      const means = storage(device, 30 * 17 * 32)
-      const still = storage(device, blockBytes), counts = storage(device, blockBytes), unsupported = storage(device, blockBytes)
+      const means = storage(device, 30 * 17 * 24)
+      const still = storage(device, maskBytes), counts = storage(device, 60 * 34 * 8), unsupported = storage(device, maskBytes)
       dispatch(device, mean!, bind(device, mean!, [...shared, means]), [30, 17])
       dispatch(device, gate!, bind(device, gate!, [...shared, means, previous, still, counts, previous, unsupported]), [60, 34])
       return Promise.all([means, still, counts, unsupported].map(async b => new Uint32Array(await read(device, b))))
@@ -206,9 +221,9 @@ export const gateTiles = async (power: Power, fade = false) => {
       votes: [direct, tiled].map(words => {
         const counts = words[2]!
         let changed = 0, valid = 0
-        for (let i = 0; i < counts.length; i += 8) {
-          changed += counts[i + 3]!
-          valid += counts[i + 4]!
+        for (let i = 1; i < counts.length; i += 2) {
+          changed += counts[i]! & 65535
+          valid += counts[i]! >>> 16
         }
         return { changed, valid }
       }),

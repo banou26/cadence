@@ -374,13 +374,13 @@ onBoth('the experimental camera tracker', (power) => {
 
   it('counts a whole block and checks every valid three by three mask neighbourhood', async () => {
     const r = await call(page, 'gateWords', [power])
-    expect(r).toEqual({ words: 12576, neighbours: 956 * 536, differences: 0, errors: [] })
+    expect(r).toEqual({ words: 9432, neighbours: 956 * 536, differences: 0, errors: [] })
   })
 
   it('keeps the tile means, masks and counts identical across the direct and shared reads', async () => {
     const r = await call(page, 'gateTiles', [power])
     expect(r.errors).toEqual([])
-    expect(r.words).toEqual([4080, 16320, 16320, 16320])
+    expect(r.words).toEqual([3060, 16320, 4080, 16320])
     expect(r.same).toEqual([true, true, true, true])
   })
 
@@ -394,6 +394,7 @@ onBoth('the experimental camera tracker', (power) => {
   it('follows a four-pixel pan and rejects a featureless repeat', async () => {
     const r = await call(page, 'fastPan', [power])
     expect(r.errors).toEqual([])
+    expect(r.markers).toEqual([4, 0, 4, 4, 4, 0, 954, 535, 4, 0, 955, 0, 0, 0, 0, 0])
     expect(r.blank).toBe('repeat')
     expect(r.model).toBe('translation')
     expect(r.pairs).toBe(5)

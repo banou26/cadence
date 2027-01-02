@@ -343,7 +343,7 @@ fn pyrlkFB(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l
   let idx = wid.x;
   let pt = lkPts[idx];
   if (pt.w < 0.5) {
-    if (li == 0u) { lkFlows[idx] = vec4f(0.0, 0.0, 999.0, 0.0); }
+    if (li == 0u) { lkFlows[idx] = vec4f(0.0); }
     return;
   }
   let p0 = pt.xy;
@@ -356,7 +356,9 @@ fn pyrlkFB(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l
     let err = length(p0 - pb);
     let inb = lkFwdP.x >= 1.0 && lkFwdP.x < 959.0 && lkFwdP.y >= 1.0 && lkFwdP.y < 539.0;
     let ok = inb && err < 0.55;
-    lkFlows[idx] = vec4f(lkFwdP - p0, err, select(0.0, 1.0, ok));
+    // Corners are at least four pixels from the boundary. Zero x means
+    // no corner, zero y means the return trip rejected its motion.
+    lkFlows[idx] = vec4f(lkFwdP - p0, p0.x, select(0.0, p0.y, ok));
   }
 }
 
@@ -365,7 +367,11 @@ fn pyrlkFB(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l
 @group(0) @binding(1) var gCurr: texture_2d<f32>;
 @group(0) @binding(2) var gSamp: sampler;
 @group(0) @binding(3) var<uniform> gp: GateParams;
-@group(0) @binding(4) var<storage, read_write> tileMeans: array<vec4f>;
+struct TileMeans {
+  offsets: array<vec4f, 510>,
+  flat: array<vec2f, 510>,
+}
+@group(0) @binding(4) var<storage, read_write> tileMeans: TileMeans;
 
 var<workgroup> tmAcc: array<vec4f, 256>;
 var<workgroup> tmFirst: vec4f;
@@ -452,8 +458,8 @@ fn tileMean540(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) 
     let tIdx = wid.y * 30u + wid.x;
     // The still sum covers every in-frame sample, even where the warp is invalid.
     let size = min(vec2u(32u), gp.dims.xy - wid.xy * 32u);
-    tileMeans[tIdx * 2u] = vec4f(tmFirst.xyz, f32(size.x * size.y));
-    tileMeans[tIdx * 2u + 1u] = tmAcc[0];
+    tileMeans.offsets[tIdx] = vec4f(tmFirst.xyz, f32(size.x * size.y));
+    tileMeans.flat[tIdx] = tmAcc[0].xy;
   }
 }
 
@@ -464,7 +470,7 @@ fn tileMean540(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) 
 @group(0) @binding(1) var gCurr2: texture_2d<f32>;
 @group(0) @binding(2) var gSamp2: sampler;
 @group(0) @binding(3) var<uniform> gp2: GateParams;
-@group(0) @binding(4) var<storage, read> tileMeansIn: array<vec4f>;
+@group(0) @binding(4) var<storage, read> tileMeansIn: TileMeans;
 @group(0) @binding(5) var<storage, read> prevStatBits: array<u32>;
 @group(0) @binding(6) var<storage, read_write> currStatBits: array<u32>;
 @group(0) @binding(7) var<storage, read_write> outBlocks: array<u32>;
@@ -515,7 +521,7 @@ fn smoothedOffset(tx: i32, ty: i32) -> vec2f {
     let yy = clamp(ty + oy, 0, 16);
     for (var ox = -1; ox <= 1; ox++) {
       let xx = clamp(tx + ox, 0, 29);
-      let m = tileMeansIn[u32(yy * 30 + xx) * 2u];
+      let m = tileMeansIn.offsets[u32(yy * 30 + xx)];
       sw += m.x;
       ss += m.y;
       vc += m.z;
@@ -667,6 +673,13 @@ fn gate540(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
   storeGate(wgIdx, li, isSt3, isUnsup, isBothUnsup, isChanged, isValid, esOkFlag);
 }
 
+// Five counts up to 256. The host adds four blocks in the first word
+// and a complete row of 60 blocks in the second before unpacking.
+fn writeCounts(tileIndex: u32, marks: vec3u, pixels: vec2u) {
+  outBlocks[2u * tileIndex] = marks.x | (marks.y << 11u) | (marks.z << 22u);
+  outBlocks[2u * tileIndex + 1u] = pixels.x | (pixels.y << 16u);
+}
+
 fn storeGate(tileIndex: u32, li: u32, still: u32, unsupported: u32, both: u32, changed: u32, valid: u32, stationary: u32) {
   if (!tiledVotes) {
     wgStatOk[li] = stationary;
@@ -695,15 +708,7 @@ fn storeGate(tileIndex: u32, li: u32, still: u32, unsupported: u32, both: u32, c
       workgroupBarrier();
     }
     if (li == 0u) {
-      let o = tileIndex * 8u;
-      outBlocks[o] = red0[0].x;
-      outBlocks[o + 1u] = red0[0].y;
-      outBlocks[o + 2u] = redBoth[0];
-      outBlocks[o + 3u] = red0[0].z;
-      outBlocks[o + 4u] = red0[0].w;
-      outBlocks[o + 5u] = 0u;
-      outBlocks[o + 6u] = 0u;
-      outBlocks[o + 7u] = 0u;
+      writeCounts(tileIndex, vec3u(red0[0].xy, redBoth[0]), red0[0].zw);
     }
     return;
   }
@@ -748,15 +753,7 @@ fn storeGate(tileIndex: u32, li: u32, still: u32, unsupported: u32, both: u32, c
       first += (vec3u(w) >> vec3u(0u, 6u, 12u)) & vec3u(63u);
       last += (vec2u(w) >> vec2u(18u, 24u)) & vec2u(63u);
     }
-    let o = tileIndex * 8u;
-    outBlocks[o] = first.x;
-    outBlocks[o + 1u] = first.y;
-    outBlocks[o + 2u] = first.z;
-    outBlocks[o + 3u] = last.x;
-    outBlocks[o + 4u] = last.y;
-    outBlocks[o + 5u] = 0u;
-    outBlocks[o + 6u] = 0u;
-    outBlocks[o + 7u] = 0u;
+    writeCounts(tileIndex, first, last);
   }
 }
 

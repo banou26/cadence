@@ -13,7 +13,7 @@ vi.mock('../../src/device.ts', async original => ({
   pipeline: vi.fn(async (_: unknown, label: string) => label),
   storage: (_: unknown, size: number) => ({ size, destroy() {} }),
   uniform: () => ({ destroy() {} }),
-  bind: () => ({}),
+  bind: (_: unknown, _pipe: unknown, resources: unknown[]) => resources,
 }))
 
 afterEach(() => vi.unstubAllGlobals())
@@ -48,6 +48,8 @@ type Trial = {
   retry?: boolean | 'contrast' | 'redraw'
   overlap?: Overlap
   sample?: 'plain' | 'graphic' | 'rest' | 'layer'
+  full?: number[]
+  detected?: number
   hits?: number
   hitSlot?: number
   grid?: Grid
@@ -58,7 +60,7 @@ type Trial = {
 }
 const run = async (count: number, {
   stop = Infinity, stopAfterGates = Infinity, fail = Infinity, retry = false, overlap, grid, area, small = false,
-  sample, hits = 2000, hitSlot, priority, live = () => true,
+  sample, full, detected, hits = 2000, hitSlot, priority, live = () => true,
 }: Trial = {}) => {
   vi.stubGlobal('GPUBufferUsage', { UNIFORM: 1, COPY_DST: 2, COPY_SRC: 4, STORAGE: 8, MAP_READ: 16 })
   vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 1, STORAGE_BINDING: 2 })
@@ -86,7 +88,7 @@ const run = async (count: number, {
           if (b.mapped) throw new Error('Mapped twice')
           view = b.bytes.slice(0, length)
           b.mapped = true
-          mapped.push(size)
+          mapped.push(length)
         },
         getMappedRange(offset = 0, length = size) {
           if (!view || offset !== 0 || length !== view.byteLength) throw new Error('Invalid read range')
@@ -114,23 +116,29 @@ const run = async (count: number, {
     },
     createCommandEncoder: () => {
       const labels: string[] = []
+      let motion: Copy | undefined, votes: Copy | undefined, tiles: Copy | undefined
       return {
         beginComputePass: () => ({
           setPipeline(label: string) { labels.push(label) },
-          setBindGroup() {}, dispatchWorkgroups() {}, end() {},
+          setBindGroup(_group: number, resources: Copy[]) {
+            if (labels.at(-1) === 'fast pyrlkFB') motion = resources[10]
+            if (labels.at(-1) === 'fast gate540') {
+              tiles = resources[4]
+              votes = resources[7]
+            }
+          },
+          dispatchWorkgroups() {}, end() {},
         }),
         clearBuffer() {},
-        copyBufferToBuffer(source: Copy, _start: number, dest: Copy, at: number, size: number) {
-          if (dest.mapped || at + size > dest.size || at % 4 || size > source.size) throw new Error('Invalid transfer')
+        copyBufferToBuffer(source: Copy, start: number, dest: Copy, at: number, size: number) {
+          if (dest.mapped || at + size > dest.size || at % 4 || start + size > source.size) throw new Error('Invalid transfer')
           const word = new Float32Array(dest.bytes, at, size / 4)
           word.fill(0)
-          if (size === 1020 * 16 && labels.includes('fast pyrlkFB')) {
-            // There are two equal buffers, one for the points and one for their displacements.
-            const flow = labels.includes('corners copied')
-            if (flow && retry && retry !== 'redraw' && (retry === 'contrast' ? [1, 3, 6] : [2, 3]).includes(++flows)) return
-            if (!flow && !labels.includes('fast contrastNorm')) pair++
+          if (source === motion) {
+            if (at !== 0 || size !== 1020 * 16) throw new Error('Wrong flow range')
+            if (!labels.includes('fast contrastNorm')) pair++
             const flag = pair === 3 ? grid?.motion : undefined
-            if (flow && flag === 'cut') return
+            const lost = flag === 'cut' || retry && retry !== 'redraw' && (retry === 'contrast' ? [1, 3, 6] : [2, 3]).includes(++flows)
             const scattered = retry === 'redraw' && pair === 3
             for (let n = 0; n < (scattered ? 22 : 1020); n++) {
               // One disputed jump in a run of holds, then a real pan of one pixel per frame.
@@ -145,25 +153,35 @@ const run = async (count: number, {
                 : second && overlap === 'diverged' ? 8 : retry === true ? 7 : 2
               const x = 35 + n % 28 * 30, y = 35 + Math.floor(n / 28) * 12
               const zoom = grid?.motion === 'zoom', turn = grid?.motion === 'turn'
-              word[n * 4] = !flow ? x : zoom ? (x - 479.5) / 128 : turn ? (269.5 - y) / 128 : dx
-              word[n * 4 + 1] = !flow ? y : zoom ? (y - 269.5) / 128 : turn ? (x - 479.5) / 128 : 0
-              word[n * 4 + 3] = 1
+              word[n * 4] = zoom ? (x - 479.5) / 128 : turn ? (269.5 - y) / 128 : dx
+              word[n * 4 + 1] = zoom ? (y - 269.5) / 128 : turn ? (x - 479.5) / 128 : 0
+              word[n * 4 + 2] = x
+              word[n * 4 + 3] = lost ? 0 : y
+              if (detected !== undefined && n >= 54) {
+                word[n * 4] = 15
+                if (n >= detected) word[n * 4 + 2] = -0
+                else word[n * 4 + 3] = -0
+              }
             }
-            if (!flow) labels.push('corners copied')
-          } else if (size === 510 * 32 && labels.includes('fast gate540')) {
-            word[4] = 4 + gates
-            word[5] = 1024
-          }
-          if (size === 60 * 34 * 32) {
-            const block = new Uint32Array(dest.bytes, at, size / 4)
+          } else if (source === tiles) {
+            if (start !== 510 * 16 || size !== 510 * 8 || at !== 1020 * 16 + 60 * 34 * 8) throw new Error('Wrong noise fields')
+            word[0] = 4 + gates
+            word[1] = 1024
+          } else if (source === votes) {
+            if (at !== 1020 * 16 || size !== 60 * 34 * 8) throw new Error('Wrong vote range')
+            const block = new Uint32Array(60 * 34 * 5)
             gates++
             block[3] = overlap ? 9 : gates
             block[4] = 100
             if (sample === 'layer') block[2] = 2
-            if ((sample === 'plain' || sample === 'graphic') && gates === 2) {
-              for (let b = 0; b < 60 * 34; b++) block[b * 8 + 4] = 256
-              block.set([256, 256, 7], 3 * 8)
-              for (const b of [1978, 1979, 2038, 2039]) block.set([25, 32, 16], b * 8)
+            if ((full || sample === 'plain' || sample === 'graphic') && gates === 2) {
+              for (let b = 0; b < 60 * 34; b++) block[b * 5 + 4] = 256
+              if (full) {
+                for (const b of full) block.set([256, 256, 256], b * 5)
+              } else {
+                block.set([256, 256, 7], 3 * 5)
+                for (const b of [1978, 1979, 2038, 2039]) block.set([25, 32, 16], b * 5)
+              }
             }
             if (area && gates >= 9) block.set([0, area, area, 150, 200])
             if (gates === 4 && grid) {
@@ -173,7 +191,7 @@ const run = async (count: number, {
               if (motion === 'blob' || motion === 'mixed') {
                 // 200 unsupported pixels among 20000, with a large patch and weak support for the camera.
                 block.set([0, 200, 200, 100])
-                for (let i = 0; i < 100; i++) block[i * 8 + 4] = 200
+                for (let i = 0; i < 100; i++) block[i * 5 + 4] = 200
               }
               if (motion === 'stationary' || motion === 'mixed') {
                 block[0] = 101
@@ -183,6 +201,12 @@ const run = async (count: number, {
             if (retry === 'redraw') {
               block[1] = gates === 4 ? 6 : 0
               block[3] = [1, 4, 7].includes(gates) ? 14 : 0
+            }
+            const packed = new Uint32Array(dest.bytes, at, size / 4)
+            for (let b = 0; b < 60 * 34; b++) {
+              const i = b * 5
+              packed[2 * b] = block[i]! | (block[i + 1]! << 11) | (block[i + 2]! << 22)
+              packed[2 * b + 1] = block[i + 3]! | (block[i + 4]! << 16)
             }
           } else if (sample === 'graphic' && size === 258 * 4) {
             // The expanded zone reaches block 3 only at bit 31 of its second row.
@@ -233,6 +257,26 @@ it.for(['plain', 'graphic'] as const)('keeps the final block window and masks on
   const st3 = kind === 'graphic' ? 100 : 256
   expect(r.shot?.moved?.readings?.outputs[3]).toEqual([[71 / valid, 2 / valid, 64 * 4, 0, 0, st3 * 4, 0]])
   expect(r.stats.heldPairs).toBe(kind === 'graphic' ? 0 : 1)
+})
+
+it('distinguishes missing corners from rejected motion even with stale fields and signed zero', async () => {
+  // Exactly 54 matches out of 120 avoid both thresholds for a contrast retry.
+  for (const detected of [119, 120, 123]) {
+    const { r, submissions } = await run(8, { detected })
+    expect(submissions.filter(s => s.includes('fast contrastNorm'))).toHaveLength(detected === 120 ? 0 : 7)
+    expect(r.track?.matrices?.at(-7)).toBe(28)
+  }
+})
+
+it('keeps all 1024 votes at every corner and never joins the ends of adjacent rows', async () => {
+  const valid = 60 * 34 * 256
+  for (const at of [0, 58, 1920, 1978, 59]) {
+    const full = [at, at + 1, at + 60, at + 61]
+    const { r } = await run(8, { full })
+    const peak = at === 59 ? 512 : 1024
+    expect(r.shot?.moved?.readings?.outputs[3]).toEqual([[1024 / valid, 2 / valid, peak * 4, 0, 0, peak * 4, 0]])
+    expect(r.stats.heldPairs).toBe(1)
+  }
 })
 
 it.for(['same', 'tail', 'changed', 'shifted', 'diverged'] as const)('only reuses a verified overlap (%s)', async kind => {
@@ -305,10 +349,14 @@ it('reads each gate with the following flow and flushes the last one exactly onc
     expect(pass.indexOf('fast gate540')).toBeLessThan(pass.indexOf('fast lumaTo540'))
   }
   expect(mapped.length).toBe(submissions.length)
+  const flow = 1020 * 16
+  const gate = 60 * 34 * 8 + 510 * 8
+  expect(mapped.slice(0, 8)).toEqual([flow + 32, ...Array(7).fill(flow + gate)])
 })
 
 it('retries from zero and then normalizes without reading the preceding gate twice', async () => {
-  const { r, submissions, thresholds } = await run(5, { retry: true })
+  const { r, submissions, thresholds, mapped } = await run(5, { retry: true })
+  expect(mapped.slice(2, 4)).toEqual([1020 * 16, 1020 * 16])
   expect(submissions.filter(s => s.includes('fast pyrlkFB'))).toHaveLength(6)
   expect(submissions.filter(s => s.includes('fast harrisBuckets'))).toHaveLength(5)
   expect(submissions[2]).not.toContain('fast harrisBuckets')

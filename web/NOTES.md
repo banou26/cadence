@@ -18443,3 +18443,28 @@ a horizontal edge moved up 33 pixels. The planned positions went up
 Use the existing window counts over consecutive aligned steps
 to identify these conflicts without an extra image pass. The counts
 are evidence of a local mismatch, not a measurement of edge velocity.
+
+## Checking the disputed turns again, 2 January 2027
+
+On the same 315 buffered clips, run the 3ead5358 fast worker and
+alpha.35 fast in the opposite order per clip to the e3552efd study.
+The first decision came 8.9 ms earlier at the paired median. Analysis
+reached 9.63x vs 9.35x realtime on M6 Chromium 159. The aggregate gain
+was 2.95%, varying from -0.08% to 6.05% by order. Both builds cover
+4111 of the 4183 positively reviewed source positions. Both keep all
+137 positions from two reported reversals original.
+
+Two checks then failed on synthetic input. A retry from zero with
+60 matches but 40 supporting its fit replaced a phase-confirmed pan
+with all 54 matches in agreement. In another case, seven local
+warnings among twelve pairs discarded a result before a mode or
+output rate could be chosen. Check the inlier count on both retries
+and apply the local fallback to the displayed interval.
+
+At efb9314b the recorded positions on the five disputed steps kept
+both motions on their original drawings. The check included the
+neighboring position on a short repeat and the two adjacent source
+copies that would otherwise shift by 17 and 25 pixels. All 105
+backward steps from the first set of selected regions and all 23
+from the second were absent on the same point samples. A check
+against the older positions still detected both cases.

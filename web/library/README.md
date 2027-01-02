@@ -101,6 +101,13 @@ video textures directly on supported devices. Which shots are smoothed and which
 pictures stay original can differ from the default. If analysis fails, the original
 video continues. Cadence never loads the other worker automatically.
 
+During a rapid pan, the fast worker can start from a large shift measured
+while looking for scene cuts. Each corner still needs a measurement in
+both directions. If different parts of the picture move against each
+other, Auto can keep the affected instants on their original drawings
+and resume smoothing when the motion agrees again. A long pause before
+a pan stays still even when the measured positions differ slightly.
+
 With the fast worker, Custom keeps every warning on a pair of drawings
 unless the relevant check allows it. Use `carried` for stationary detail,
 `dragged` for motion against the camera and `blob` for an unsupported patch.

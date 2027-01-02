@@ -1,7 +1,7 @@
 /// <reference types="node" />
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
@@ -35,6 +35,19 @@ describe.skipIf(process.platform !== 'linux')('rig/run.sh', () => {
     const bin = join(root, 'node_modules/.bin')
     mkdirSync(bin, { recursive: true })
     cpSync(resolve(import.meta.dirname, '../rig/run.sh'), join(root, 'rig/run.sh'))
+    const setsid = execFileSync('sh', ['-c', 'command -v setsid'], { encoding: 'utf8' }).trim()
+    writeFileSync(join(bin, 'setsid'), `#!/bin/bash
+if [[ $RIG_SIMULATE == starting && $1 == bash ]]; then
+  : > "$CADENCE_OUT/starting"
+  # The runner is killed before its command has established a process group.
+  for _ in {1..200}; do
+    kill -0 "$(cat "$CADENCE_OUT/browser.pid")" 2>/dev/null || break
+    sleep 0.02
+  done
+fi
+exec "${setsid}" "$@"
+`)
+    chmodSync(join(bin, 'setsid'), 0o755)
     for (const [name, code] of Object.entries(STANDINS)) {
       writeFileSync(join(bin, name), `#!${process.execPath}\n${code}\n`)
       chmodSync(join(bin, name), 0o755)
@@ -48,9 +61,10 @@ describe.skipIf(process.platform !== 'linux')('rig/run.sh', () => {
     { name: 'a helper with a lower PID and space-separated arguments', simulate: 'helper', ended: false, code: 37,
       command: 'test "$CADENCE_RIG_PID" = "$(cat "$CADENCE_OUT/browser.pid")" && exit 37' },
     { name: 'a browser missing its mute flag', command: 'exit 0', ended: false, code: 11, simulate: 'missing mute' },
-    { name: 'a run that is ended from outside', command: 'sleep 60', ended: true, code: 130 },
+    { name: 'a run that is ended from outside', command: 'touch "$CADENCE_OUT/running" && sleep 20', ended: true, code: 130 },
+    { name: 'a run that ends before the group exists', command: 'touch "$CADENCE_OUT/escaped"', simulate: 'starting', ended: true, code: 130 },
   ])('$name: $code', { timeout: 60_000 }, async ({ command, ended, code, simulate }) => {
-    const out = join(root, String(code))
+    const out = join(root, simulate ?? String(code))
     mkdirSync(out)
     const run = spawn('bash', [join(root, 'rig/run.sh'), 'bash', '-c', command], {
       env: { ...process.env, XDG_RUNTIME_DIR: out, CADENCE_OUT: out, CADENCE_WESTON: join(root, 'node_modules/.bin/weston'), CADENCE_HOLD: '',
@@ -59,12 +73,14 @@ describe.skipIf(process.platform !== 'linux')('rig/run.sh', () => {
     let said = ''
     run.stderr.on('data', (d) => { said += String(d) })
     const exit = once(run, 'exit')
+    const mark = join(out, simulate === 'starting' ? 'starting' : 'running')
     if (ended) {
-      const started = () => existsSync(join(out, 'rig')) && readdirSync(join(out, 'rig')).some((d) => existsSync(join(out, 'rig', d, 'command.pgid')))
-      while (run.exitCode === null && !started()) await new Promise((r) => setTimeout(r, 50))
+      for (let k = 0; k < 600 && run.exitCode === null && !existsSync(mark); k++) await new Promise(r => setTimeout(r, 25))
       run.kill('SIGTERM')
     }
     expect((await exit)[0], said).toBe(code)
+    if (ended) expect(existsSync(mark), said).toBe(true)
+    if (simulate === 'starting') expect(existsSync(join(out, 'escaped')), said).toBe(false)
     if (simulate === 'helper') expect(said).toContain('command exit 37:')
     if (simulate === 'missing mute') expect(said).toContain('CHROME IS NOT MUTED')
     expect(said).toContain('left behind: none')

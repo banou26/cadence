@@ -61,7 +61,14 @@ windows() {
 # a tool hung on until it was ended by hand, 2026-11-30)
 endCommand() {
   [ -n "$xpid" ] || return 0
-  kill -TERM -- "-$xpid" 2>/dev/null || return 0
+  # The shell can receive TERM before setsid has created the group. Stop
+  # the child itself in that gap, then check again in case the group raced us.
+  if ! kill -TERM -- "-$xpid" 2>/dev/null; then
+    if [[ $(ps -o ppid= -p "$xpid" 2>/dev/null) -eq $$ ]]; then
+      kill -TERM "$xpid" 2>/dev/null || :
+    fi
+    kill -TERM -- "-$xpid" 2>/dev/null || return 0
+  fi
   for _ in $(seq 50); do pgrep -g "$xpid" >/dev/null || return 0; sleep 0.1; done
   kill -KILL -- "-$xpid" 2>/dev/null
 }

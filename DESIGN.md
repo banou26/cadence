@@ -4096,7 +4096,12 @@ initial three seconds of display preparation and the colour wait. Then average
 one per ten so the whole 90-second window still fits during a pause. Vary the
 intervals so every eight samples cover all eight frame indices modulo eight.
 This allows a match even if the browser reports only every second or fourth
-frame. An unusable sample still counts towards this schedule.
+frame. Both workers start at positions 0 and 2. When both samples
+contain usable colour, the fast worker continues at 3, 5, 6, 9, 12 and 15.
+This gives two chances to match by drawing 3 if the first callback is
+missed. Otherwise keep positions 5, 6, 9, 11, 12 and 15 so a dark opening
+can still yield two colour readings within the display lookahead.
+Keep the chosen cycle. An unusable sample still counts towards this schedule.
 At the start of a pan, allow an outstanding measurement up to 0.8 seconds of active playback or
 0.8 seconds of video, whichever is shorter. The video element keeps showing the original.
 A pan already being drawn keeps the same conversion. The scanner, the checks and the renderer's

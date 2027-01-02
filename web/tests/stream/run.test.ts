@@ -3891,8 +3891,10 @@ it('keeps the earlier handoff when the next cycle would run into trailing holds'
   expect(mock.draw.mock.calls[0]![0]).toBe(40)
 })
 
-const colourWindows = [1 / 24, 1001 / 24000, 1 / 23.976].flatMap(period => [false, true].map(paused => ({ period, paused })))
-it.for(colourWindows)('matches sparse colour reports at $period s per frame, visible pause $paused', async ({ period, paused }) => {
+const colourWindows = [1 / 24, 1001 / 24000, 1 / 23.976].flatMap(period =>
+  [false, true].flatMap(paused => [false, true].map(fast => ({ period, paused, fast }))))
+it.for(colourWindows)('matches sparse colour reports at $period s per frame, visible pause $paused, fast $fast', async ({ period, paused, fast }) => {
+  mock.fast = fast
   const pixels = 1920 * 1080
   const bytes = new Uint8Array(pixels * 3 / 2).fill(130)
   bytes.fill(88, pixels, pixels * 5 / 4)
@@ -3910,7 +3912,8 @@ it.for(colourWindows)('matches sparse colour reports at $period s per frame, vis
   await nextTurn()
   const swatches = sent.filter(m => m.type === 'swatch')
   const times = swatches.map(m => m.time)
-  expect(times.slice(0, 2)).toEqual((paused ? [1, 3] : [3, 5]).map(time))
+  const start = paused ? 1 : 3
+  expect(times.slice(0, 8)).toEqual((fast ? [0, 2, 3, 5, 6, 9, 12, 15] : [0, 2, 5, 6, 9, 11, 12, 15]).map(n => time(start + n)))
   expect(times.length).toBeLessThanOrEqual(256)
   expect(times.at(-1)).toBeGreaterThan(89.5)
   // A resume near the end of the preparation window still needs two
@@ -3922,6 +3925,17 @@ it.for(colourWindows)('matches sparse colour reports at $period s per frame, vis
   vi.stubGlobal('OffscreenCanvas', function () {
     return { getContext: () => ({ drawImage() {}, getImageData: () => ({ data }) }) }
   })
+  if (fast) {
+    // Playback may start on the drawing after the first sample.
+    const report = vi.fn()
+    const match = matchVideo({} as HTMLVideoElement, report)
+    for (const item of swatches) match.add(item)
+    match.present(time(start + 1))
+    match.present(time(start + 2))
+    expect(report).not.toHaveBeenCalled()
+    match.present(time(start + 3))
+    expect(report).toHaveBeenCalledExactlyOnceWith('bt709-srgb')
+  }
   for (const first of [0, 1440]) for (let phase = 0; phase < 4; phase++) {
     const report = vi.fn()
     const match = matchVideo({} as HTMLVideoElement, report)
@@ -5245,7 +5259,7 @@ it('matches colour from the first display read when a texture scan supplied no s
   handle(fragment(0, 73))
   await nextTurn()
   const swatches = sent.filter(m => m.type === 'swatch')
-  expect(swatches.map(m => Math.round(m.time * 24))).toEqual([1, 3, 6, 7, 10, 12])
+  expect(swatches.map(m => Math.round(m.time * 24))).toEqual([1, 3, 4, 6, 7, 10])
   expect(Array.from(swatches[0]!.codes.subarray(1, 4))).toEqual([130, 88, 168])
   handle({ ...clock(1, 0), sampleColour: true })
   await nextTurn()
@@ -5254,6 +5268,33 @@ it('matches colour from the first display read when a texture scan supplied no s
   await nextTurn()
   expect(frames().length).toBeGreaterThan(0)
   expect(mock.draw.mock.calls.every(([, colour]) => colour === 'bt709-srgb')).toBe(true)
+})
+
+const darkOpenings = [0, 2].flatMap(offset => ['black', 'grey', 'first only', 'second only'].map(lead => ({ lead, offset })))
+it.for(darkOpenings)('keeps two late colour samples after a $lead opening, offset $offset', async ({ lead, offset }) => {
+  mock.fast = true
+  const pixels = 1920 * 1080
+  const opening = new Uint8Array(pixels * 3 / 2).fill(128)
+  opening.fill(lead === 'grey' ? 70 : 16, 0, pixels)
+  if (lead === 'grey') opening.fill(140, pixels / 2, pixels)
+  const colour = new Uint8Array(opening.length).fill(130)
+  colour.fill(88, pixels, pixels * 5 / 4)
+  colour.fill(168, pixels * 5 / 4)
+  mock.prime.mockImplementationOnce(async (_k: number, take: DisplaySample) => {
+    const ready = Array.from({ length: 13 }, (_, n) => {
+      const first = offset ? 0 : 1
+      const early = lead === 'first only' && n === first || lead === 'second only' && n === first + 2
+      return take(n, n >= 10 || early ? colour : opening)
+    })
+    for (const publish of ready) publish?.()
+  })
+  const { handle, sent } = setup(start.pts + offset / 24)
+  handle({ ...pausedAt(1, 0), sampleColour: true })
+  handle(fragment(0, 73))
+  await nextTurn()
+  const items = sent.filter(m => m.type === 'swatch')
+  if (lead === 'grey') expect(items[0]?.neutral).toBe(true)
+  expect(items.slice(-2).map(m => Math.round(m.time * 24) - offset)).toEqual(offset ? [11, 12] : [10, 12])
 })
 
 it.for(['refused', 'disabled', 'ordinary', 'measured'])('does not publish colour from a %s display read', async reason => {

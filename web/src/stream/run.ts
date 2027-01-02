@@ -198,9 +198,10 @@ const CHECKING = 'checking buffered pictures'
 const UNVERIFIED = 'unverified pictures'
 const SKIPPED = 'skipped to keep up'
 
-// The cumulative positions 0, 2, 5, 6, 9, 11, 12, 15 hit every residue
-// modulo eight. A fixed even stride can miss every reported drawing.
+// Cover every residue modulo eight even after the stride increases.
+// The fast worker can miss the first callback after a pause.
 const SWATCH_STEPS = [2, 3, 1, 3, 2, 1, 3, 1]
+const FAST_SWATCH_STEPS = [2, 1, 2, 1, 3, 3, 3, 1]
 
 // Leading pictures of an open group need the previous key, which may have been evicted.
 const firstReadable = (s: Window) => s.groups[0]?.samples[0]!.n ?? s.next
@@ -243,12 +244,17 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let scanning: Gpu | undefined
   let display: Gpu | undefined
   let sampleAt = 0, samples = 0
+  let earlyColour = true
   // A visible pause can use the next drawing. During playback leave time
   // for the sample to reach the page before presentation.
   const wantsColour = (time: number) => !closed && !clock.colour && clock.sampleColour !== false &&
     time >= sampleAt && time >= clock.time + (clock.paused ? 0.5 / 24 : 0.1)
   const offerColour = (s: Window, time: number, sample?: Swatch) => {
-    const frames = SWATCH_STEPS[samples % SWATCH_STEPS.length]! + (samples < 48 ? 0 : 8)
+    // Both schedules start at 0 and 2. Keep the late samples in the
+    // first display read when the opening lacks colour.
+    if (fastScan && samples < 2 && (!sample || sample.neutral)) earlyColour = false
+    const frames = (fastScan && earlyColour ? FAST_SWATCH_STEPS[samples % FAST_SWATCH_STEPS.length]!
+      : SWATCH_STEPS[samples % SWATCH_STEPS.length]!) + (samples < 48 ? 0 : 8)
     samples++
     sampleAt = time + (frames - 0.5) / 24
     if (sample) post({ ...sample, matrix: matrixOf(s) }, [sample.codes.buffer])

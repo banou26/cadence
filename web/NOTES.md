@@ -18237,3 +18237,40 @@ took 46.813 s (9.56x), and the same build plus fixed reductions took
 pairs and by 4.34% overall. Resampling whole clips gave a 95% range
 of 2.54% to 6.39%. All shot events, decisions and plans matched.
 These timings exclude presentation and colour matching.
+
+## First colour readings on the fast worker, 2 January 2027
+
+On a pause before playback, the first video callback can already be
+one drawing past the first reference. With the alpha.35 schedule this
+often leaves relative drawings 2 and 5 to confirm the colour. Try 2
+and 3 when the opening has usable chroma. A display read can contain
+only 13 drawings. Moving the sample at 11 earlier unconditionally lost
+the second usable reading in ten synthetic dark or grey openings.
+Keeping the original cycle when either initial sample lacks colour
+restored those readings. Adding another sample instead can exhaust the
+eight comparisons before a fade has cleared.
+
+Compare the fast worker at cb1ba4c8 with only this schedule change on
+M6 Chromium 159, same alpha.35 host, decoder and default worker. Run
+three buffered 1080p AVC clips in each order at 60 fps, in Auto with
+sections enabled. Exclude two separate adapter probes. Measure from
+play to the first visible Cadence canvas frame. With a one-second
+pause, all six pairs started with source draws 0 and 2 and the first
+visible frame came 82.5 to 97.8 ms earlier (paired median 87.05 ms).
+Visible coverage rose from 97.08% to 98.14%. Immediate starts gave
+92.91% and 93.64%, with four earlier arrivals out of six. Their first
+decisions shifted by up to 218 ms before the colour check, so those
+starts do not isolate the schedule. The recorded colour choices,
+approved ranges and holds matched, with no source drops in 4800 frames.
+
+## External texture submissions, 2 January 2027
+
+On an experimental fast worker based on cb1ba4c8 with an earlier colour
+schedule, group the cut reads for imported textures and try checking
+the preceding texture in the next scan pass. On 12 buffered AVC clips,
+grouping reduced the cut mappings from 1789 to 303 and sharing a pass
+reduced total submissions from 6756 to 4967. All 44429 compute dispatches
+remained. Without instrumentation, eight rounds in balanced orders on
+M6 Chromium 159 gave 9.08x realtime for the control, 9.02x for grouped
+reads, 8.98x for shared passes and 8.88x for both. All 50 plans matched.
+Keep the existing submissions.

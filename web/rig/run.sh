@@ -161,6 +161,8 @@ export CADENCE_RIG_CDP="http://127.0.0.1:$cdp" CADENCE_RIG_URL="http://127.0.0.1
 ( sleep 2.6; windows at-3s; while sleep 60; do windows later; done ) &
 wloop=$!
 # the command in a process group of its own, so that a hold ends all of it (vitest's workers, a tool's children)
+# The hold may have come and gone during the early window check.
+if [ -e "$res/held" ] || held >/dev/null; then status=13; exit; fi
 setsid "$@" &
 xpid=$!
 echo "$xpid" > "$res/command.pgid"

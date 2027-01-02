@@ -23,7 +23,20 @@ if (process.env.RIG_SIMULATE === 'helper' && !process.env.BROWSER_CHILD) {
   require('node:fs').writeFileSync(p + '/DevToolsActivePort', '9\\n/devtools')
 }
 setInterval(() => {}, 1000)`,
-  niri: `console.log('[]')`,
+  niri: `if (process.env.RIG_SIMULATE === 'early') {
+  const fs = require('node:fs'), out = process.env.CADENCE_OUT
+  if (!fs.existsSync(out + '/seen')) {
+    const held = out + '/rig/' + fs.readdirSync(out + '/rig')[0] + '/held'
+    fs.writeFileSync(process.env.CADENCE_HOLD, '')
+    const clock = new Int32Array(new SharedArrayBuffer(4))
+    for (let i = 0; i < 600 && !fs.existsSync(held); i++) Atomics.wait(clock, 0, 0, 25)
+    if (fs.existsSync(held)) {
+      fs.unlinkSync(process.env.CADENCE_HOLD)
+      fs.writeFileSync(out + '/seen', '')
+    }
+  }
+}
+console.log('[]')`,
   jq: `console.log(0)`,
   'nvidia-smi': '',
 }
@@ -68,12 +81,13 @@ exec "${setsid}" "$@"
     { name: 'a run that is ended from outside', command: 'touch "$CADENCE_OUT/running" && sleep 20', ended: true, code: 130 },
     { name: 'a run that ends before the group exists', command: 'touch "$CADENCE_OUT/escaped"', simulate: 'starting', ended: true, code: 130 },
     { name: 'a hold before the group exists', command: 'touch "$CADENCE_OUT/escaped"', simulate: 'hold', ended: true, code: 13 },
+    { name: 'a hold during the window check', command: 'touch "$CADENCE_OUT/escaped"', simulate: 'early', ended: false, code: 13 },
   ])('$name: $code', { timeout: 60_000 }, async ({ command, ended, code, simulate }) => {
     const out = join(root, simulate ?? String(code))
     mkdirSync(out)
     const hold = join(out, 'hold')
     const run = spawn('bash', [join(root, 'rig/run.sh'), 'bash', '-c', command], {
-      env: { ...process.env, XDG_RUNTIME_DIR: out, CADENCE_OUT: out, CADENCE_WESTON: join(root, 'node_modules/.bin/weston'), CADENCE_HOLD: simulate === 'hold' ? hold : '',
+      env: { ...process.env, XDG_RUNTIME_DIR: out, CADENCE_OUT: out, CADENCE_WESTON: join(root, 'node_modules/.bin/weston'), CADENCE_HOLD: simulate === 'hold' || simulate === 'early' ? hold : '',
         RIG_SIMULATE: simulate },
     })
     let said = ''
@@ -87,7 +101,8 @@ exec "${setsid}" "$@"
     }
     expect((await exit)[0], said).toBe(code)
     if (ended) expect(existsSync(mark), said).toBe(true)
-    if (simulate === 'starting' || simulate === 'hold') expect(existsSync(join(out, 'escaped')), said).toBe(false)
+    if (simulate === 'early') expect(existsSync(join(out, 'seen')), said).toBe(true)
+    if (ended || simulate === 'early') expect(existsSync(join(out, 'escaped')), said).toBe(false)
     if (simulate === 'helper') expect(said).toContain('command exit 37:')
     if (simulate === 'missing mute') expect(said).toContain('CHROME IS NOT MUTED')
     expect(said).toContain('left behind: none')

@@ -79,6 +79,35 @@ it('rejects translations that miss the final point before summing all residuals'
   expect(roots.mock.calls.length).toBeLessThan(n * 8)
 })
 
+it('scores only the strongest sampled translations when the median has many misses', () => {
+  const n = 320, zero = new Float32Array(n)
+  const x = Float32Array.from(zero, (_, i) => i < 128 ? -5 : i % 4 === 0 ? 3.25 : i === n - 1 ? 2.375 : 3)
+  using roots = vi.spyOn(Math, 'sqrt')
+  const fit = fitTranslation(zero, zero, x, zero, n)
+  expect(fit.inliers).toBe(192)
+  expect(fit.m[2]).toBeCloseTo(3.0609947631320065, 12)
+  expect(roots.mock.calls.length).toBeLessThan(n * 8)
+})
+
+it('includes the last sampled translation without admitting an unsampled neighbour', () => {
+  // Step two makes index 160 the only candidate in the final group.
+  const n = 162, zero = new Float32Array(n)
+  const x = Float32Array.from(zero, (_, i) => i % 2 ? 8 : i < 80 ? 0 : 4)
+  const fit = () => fitTranslation(zero, zero, x, zero, n)
+  expect(fit()).toMatchObject({ inliers: 41, m: [1, 0, 4, 0, 1, 0] })
+  x[159] = 4
+  x[160] = 8
+  expect(fit()).toMatchObject({ inliers: 81, m: [1, 0, 8, 0, 1, 0] })
+})
+
+it('counts an exact cutoff match before breaking a support tie on clipped distance', () => {
+  const x = new Float32Array([-4, -4, -3.25, 0, 3.5, 4, 4.5])
+  const zero = new Float32Array(x.length)
+  const fit = fitTranslation(zero, zero, x, zero, x.length)
+  expect(fit.mask).toEqual(new Uint8Array([1, 1, 1, 0, 0, 0, 0]))
+  expect(fit.m[2]).toBeCloseTo(-3.826709480819069, 12)
+})
+
 it('bounds the clipped cost of a tied translation away from the median', () => {
   const n = 320, zero = new Float32Array(n)
   const x = Float32Array.from(zero, (_, i) => [0.25, 0, -0.25, 0][i % 4]!)

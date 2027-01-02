@@ -1145,7 +1145,15 @@ setting can select. Changing settings uses those readings directly.
 An interrupted attempt can still run again with the same tracker.
 
 The experimental tracker fits each translation from the median and then
-the sampled displacements in order. Check up to a quarter of the points
+the sampled displacements in order. On bounded data, when the median
+misses over a tenth of the points and fewer than half the points are
+already known exact repeats of the median, count support first. Test
+four sampled offsets per pass, with the same inclusive squared cutoff.
+Repeat the first offset of a partial group for its empty lanes. Score
+only candidates tied for the most support, including the median in
+that comparison. Keep the original order when breaking ties.
+
+Check up to a quarter of the points
 whose squared distance from the median exceeds half the squared cutoff.
 Reject a translation when the probes miss more points than the
 leader. When they tie, every remaining point must be an inlier to win.

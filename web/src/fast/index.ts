@@ -214,7 +214,44 @@ export const fitTranslation = (
       }
     }
   }
+  // With many misses and few exact repeats, the probes rarely settle
+  // a vote. Count support four candidates at a time before scoring ties.
+  let most = n - bestMisses
+  const countFirst = bounded && bestMisses * 10 > n && zeros * 2 < n
+  // Reuse this space for final inlier errors after ranking the candidates.
+  const errs = new Float32Array(n)
+  if (countFirst) {
+    // A partial group repeats its first candidate. Never count an
+    // unsampled last point as a possible winner.
+    for (let i = 0; i < n; i += 4 * step) {
+      const j = i + step < n ? i + step : i
+      const k = i + 2 * step < n ? i + 2 * step : i
+      const m = i + 3 * step < n ? i + 3 * step : i
+      const x0 = dx[i]!, y0 = dy[i]!
+      const x1 = dx[j]!, y1 = dy[j]!
+      const x2 = dx[k]!, y2 = dy[k]!
+      const x3 = dx[m]!, y3 = dy[m]!
+      let v0 = 0, v1 = 0, v2 = 0, v3 = 0
+      for (let p = 0; p < n; p++) {
+        const x = dx[p]!, y = dy[p]!
+        const a0 = x - x0, b0 = y - y0
+        v0 += Number(a0 * a0 + b0 * b0 <= thresh2)
+        const a1 = x - x1, b1 = y - y1
+        v1 += Number(a1 * a1 + b1 * b1 <= thresh2)
+        const a2 = x - x2, b2 = y - y2
+        v2 += Number(a2 * a2 + b2 * b2 <= thresh2)
+        const a3 = x - x3, b3 = y - y3
+        v3 += Number(a3 * a3 + b3 * b3 <= thresh2)
+      }
+      errs[i] = v0
+      errs[j] = v1
+      errs[k] = v2
+      errs[m] = v3
+      most = Math.max(most, v0, v1, v2, v3)
+    }
+  }
   candidates: for (let c = tight ? n : 0; c < n; c += step) {
+    if (countFirst && errs[c]! < most) continue
     const cx = dx[c]!, cy = dy[c]!
     if (cx === tx && cy === ty) continue
     if (bestMisses <= count) {
@@ -268,8 +305,7 @@ export const fitTranslation = (
       const ey = dy[i]! - ty
       const d2 = ex * ex + ey * ey
       if (d2 <= thresh2) {
-        const r = Math.sqrt(d2)
-        const w = r <= 0.35 ? 1 : 0.35 / r
+        const w = d2 <= 0.35 * 0.35 ? 1 : 0.35 / Math.sqrt(d2)
         sx += dx[i]! * w
         sy += dy[i]! * w
         sw += w
@@ -281,7 +317,6 @@ export const fitTranslation = (
     }
   }
   const mask = new Uint8Array(n)
-  const errs = new Float32Array(n)
   let inlCnt = 0
   let sumSq = 0
   for (let i = 0; i < n; i++) {

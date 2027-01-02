@@ -18084,3 +18084,44 @@ worker at 435048 bytes versus 717947 for that candidate (154458 versus
 253192 bytes with gzip -n). The regular worker and shared host matched
 the installed candidate byte for byte. The startup timings above apply
 to the preceding builds.
+
+## Compact motion records and stepped drawings, 2 January 2027
+
+On the M6 in Chromium 159, e323a18c and the earlier alpha.35 candidate
+2dc31644 agreed on all 424 playback plans and 781 held positions in 315
+buffered clips (70756 source drawings). The smaller worker took 321.881 s
+versus 346.935 s, 9.168 versus 8.506 times realtime. These are single
+passes in a three-worker rotation. The smaller one ran before the larger
+in 210 comparisons. Early refusals may omit an independent motion
+percentage and report too little measured motion instead of a still camera.
+
+Against e323a18c, 69fb35b6 reads 36720 bytes instead of 114240 for a
+combined flow and gate. In 11 synthetic sequences, copies to read buffers
+totalled 5791480 vs 17652040 bytes. Both desktop GPUs (integrated Radeon
+and RTX 5090) in Chrome 158 and the M6 in Chromium 159 agreed on masks,
+counts, motion and decisions. A negative control searched the source
+against itself and failed to recover the known pan. These counts measure
+transfers, without timing the copies. In a0dc0af6 a short opening section
+can also finish before the tracker allocates any textures or buffers.
+
+A pair of holds did not always leave the drawing between them still.
+When two camera matrices repeat, fitting a curve through the centre of
+that hold can move the drawing even at a whole instant. In a 12 px pan
+with a repeated step the excursion was 3.808 px. In M6 Chromium 159,
+2dc31644 moved one output between two copies in a recorded pan. Mean
+absolute RGB difference against the following copy was 24.27 codes at
+1080p. With 0cf29b54 all three outputs were identical. A second case at
+the opening of a section stayed on the source until the next usable pose.
+A control with continuous movement retained its original poses.
+
+## Counting translation support before scoring ties, 2 January 2027
+
+The first pass in f192bd21 counts four offsets at once, reusing the
+inlier error array. On Ryzen 7 9800X3D with Node 26.14.0, 2021 recorded
+fits from twelve clips took 112.26 ms vs 132.16 ms of median thread CPU
+time for the 2dc31644 fitter across 18 rotated rounds. This covers
+translation fitting only. All 2021 results and 13693 additional cases
+matched the old fitter, including the ordered residual sums and masks.
+The extra pass can cost more when many candidates tie. Skip it on
+well-supported medians and when the existing probes already found half
+the displacements exactly equal to the median.

@@ -416,7 +416,8 @@ const solve4 = (M: number[][]): number[] | undefined => {
 }
 
 /** Fit a similarity with two-point RANSAC and two Huber refits. If supplied, minDeviation
- * requires the scale change or absolute sine of the rotation to exceed it. */
+ * requires the scale change or absolute sine of the rotation to exceed it.
+ * A known translation can save point checks without changing which candidate wins. */
 export const fitSimilarity = (
   p0x: Float32Array,
   p0y: Float32Array,
@@ -425,6 +426,7 @@ export const fitSimilarity = (
   n: number,
   thresh = 0.75,
   minDeviation?: number,
+  translation?: { m: Affine2x3, inliers: number },
 ) => {
   if (n < 12) return undefined
   const thresh2 = thresh * thresh
@@ -434,8 +436,35 @@ export const fitSimilarity = (
   // Test recent misses first. Keep hypothesis selection and both weighted
   // refits in source order, including ties and floating point summation.
   const order = new Uint32Array(n)
-  for (let k = 0; k < n; k++) order[k] = k
+  const cx = W540 * 0.5
+  const cy = H540 * 0.5
+  const ox = translation?.m[2] ?? 0, oy = translation?.m[5] ?? 0
+  let near = n
+  if (translation && thresh === 0.75 && translation.inliers >= 0.75 * n && Math.abs(ox) <= W540 && Math.abs(oy) <= H540) {
+    let outer = 0
+    for (let k = 0; k < n; k++) {
+      const x = p0x[k]!, y = p0y[k]!
+      const ex = x + ox - p1x[k]!, ey = y + oy - p1y[k]!
+      if (ex * ex + ey * ey <= 0.3 * 0.3 && x >= 0 && x <= W540 && y >= 0 && y <= H540) order[--near] = k
+      else order[outer++] = k
+    }
+  } else for (let k = 0; k < n; k++) order[k] = k
   const trials = Math.min(160, Math.floor((n * (n - 1)) / 2))
+  let pending = false, pa = 0, pb = 0, px = 0, py = 0
+  const finish = (a: number, b: number, tx: number, ty: number, at: number, misses: number) => {
+    while (at < n && misses < bestMisses) {
+      const end = Math.min(n, at + bestMisses - misses)
+      for (; at < end; at++) {
+        const ex = a * p0x[at]! - b * p0y[at]! + tx - p1x[at]!
+        const ey = b * p0x[at]! + a * p0y[at]! + ty - p1y[at]!
+        misses += Number(!(ex * ex + ey * ey <= thresh2))
+      }
+    }
+    if (misses < bestMisses) {
+      bestMisses = misses
+      bestM = [a, -b, tx, b, a, ty]
+    }
+  }
   const strideA = Math.max(1, Math.floor(n / 17))
   const strideB = Math.max(1, Math.floor(n / 2))
   candidates: for (let t = 0; t < trials && bestMisses > 0; t++) {
@@ -455,18 +484,32 @@ export const fitSimilarity = (
     const tx = p1x[i]! - (a * p0x[i]! - b * p0y[i]!)
     const ty = p1y[i]! - (b * p0x[i]! + a * p0y[i]!)
     let misses = 0
-    // When many points miss, avoid swapping most of the array. No
-    // candidate can tie the current miss count before the batch ends.
+    // Share the first batch of point reads when many points miss.
+    // Score the older candidate first so the first tie always wins.
     if (t >= 4 && bestMisses * 3 >= n) {
-      for (let at = 0; at < n && misses < bestMisses;) {
-        const end = Math.min(n, at + bestMisses - misses)
-        for (; at < end; at++) {
-          const ex = a * p0x[at]! - b * p0y[at]! + tx - p1x[at]!
-          const ey = b * p0x[at]! + a * p0y[at]! + ty - p1y[at]!
-          misses += Number(!(ex * ex + ey * ey <= thresh2))
-        }
+      if (!pending) {
+        pending = true
+        pa = a
+        pb = b
+        px = tx
+        py = ty
+        continue
       }
-      if (misses >= bestMisses) continue
+      let other = 0
+      const end = bestMisses
+      for (let k = 0; k < end; k++) {
+        const x = p0x[k]!, y = p0y[k]!, u = p1x[k]!, v = p1y[k]!
+        const ex = pa * x - pb * y + px - u
+        const ey = pb * x + pa * y + py - v
+        other += Number(!(ex * ex + ey * ey <= thresh2))
+        const fx = a * x - b * y + tx - u
+        const fy = b * x + a * y + ty - v
+        misses += Number(!(fx * fx + fy * fy <= thresh2))
+      }
+      finish(pa, pb, px, py, end, other)
+      finish(a, b, tx, ty, end, misses)
+      pending = false
+      continue
     } else {
       while (misses < bestMisses) {
         const k = order[misses]!
@@ -476,14 +519,25 @@ export const fitSimilarity = (
         misses++
       }
       if (misses >= bestMisses) continue
-      // The first match has already been scored. Swap only with visited
-      // points, keeping a permutation even after an early rejection.
-      for (let at = misses + 1; at < n; at++) {
+      // The difference from translation grows by at most the distance
+      // from the centre times the scale of the linear difference. Keep
+      // 0.001 px of slack at the 0.75 cutoff for the full 540p grid.
+      let end = n
+      if (near < n) {
+        const da = a - 1
+        const x = tx - ox + cx * da - cy * b, y = ty - oy + cy * da + cx * b
+        const far = Math.sqrt(x * x + y * y) + Math.sqrt((cx * cx + cy * cy) * (da * da + b * b))
+        if (far <= 0.449) end = near
+      }
+      // Keep the near points together, even when checking a distant
+      // candidate. The first match has already been scored.
+      for (let at = misses + 1; at < end; at++) {
         const k = order[at]!
         const ex = a * p0x[k]! - b * p0y[k]! + tx - p1x[k]!
         const ey = b * p0x[k]! + a * p0y[k]! + ty - p1y[k]!
         if (ex * ex + ey * ey <= thresh2) continue
         if (++misses >= bestMisses) continue candidates
+        if (at >= near) continue
         order[at] = order[misses - 1]!
         order[misses - 1] = k
       }
@@ -491,10 +545,9 @@ export const fitSimilarity = (
     bestMisses = misses
     bestM = [a, -b, tx, b, a, ty]
   }
+  if (pending) finish(pa, pb, px, py, 0, 0)
   if (!bestM) return undefined
   let m = bestM
-  const cx = W540 * 0.5
-  const cy = H540 * 0.5
   for (let it = 0; it < 2; it++) {
     let a00 = 0
     let a02 = 0
@@ -1356,7 +1409,7 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
         const tr = preTr ?? fitTranslation(p0x, p0y, p1x, p1y, ok, 0.75)
         m = tr.m
         inlRatio = tr.inliers / Math.max(1, ok)
-        const sim = fitSimilarity(p0x, p0y, p1x, p1y, ok, 0.75, 0.00025)
+        const sim = fitSimilarity(p0x, p0y, p1x, p1y, ok, 0.75, 0.00025, tr)
         if (
           sim &&
           sim.inliers >= Math.max(20, Math.floor(0.75 * tr.inliers)) &&

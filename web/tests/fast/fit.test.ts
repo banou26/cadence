@@ -174,7 +174,7 @@ it('bounds point reads on two contiguous layers when the best fit misses a third
   const fit = fitSimilarity(observed, y, u, y, n)
   expect(fit?.inliers).toBe(96)
   expect(fit?.m[2]).toBeCloseTo(-4, 10)
-  expect(reads).toBeLessThan(23500)
+  expect(reads).toBeLessThan(13000)
 })
 
 it.for([
@@ -240,4 +240,52 @@ it('bounds partition work on mirrored errors and keeps the original median ranks
   expect(fit.inliers).toBe(n)
   expect(fit.m).toEqual([1, 0, 0, 0, 1, 1])
   expect(fit.medErr).toBe(255.5 / 2048)
+})
+
+it.for([
+  [19, 3, 0, 13, 4.467064741232817],
+  [21, 9, 1, 13, 4.405845586670512],
+  [24, 6, 1, 12, -3.930553315049771],
+] as const)('scores paired similarities and the last single hypothesis in order (%i points)', ([n, period, shift, inliers, tx]) => {
+  const x = Float32Array.from({ length: n }, (_, i) => 28 * (i % 6) + 26)
+  const y = Float32Array.from(x, (_, i) => 30 * Math.floor(i / 6) + 19)
+  const u = x.map((v, i) => v + ((i + shift) % period < period / 2 ? 4 : -4) + (i % 5 === 2 ? 0.75 : 0))
+  if (n !== 24) u[0] = u[0]! + 1
+  const fit = fitSimilarity(x, y, u, y, n)
+  expect(fit?.inliers).toBe(inliers)
+  expect(fit?.m[2]).toBeCloseTo(tx, 10)
+})
+
+it('sets aside close translation points when the entire grid stays inside the similarity cutoff', () => {
+  const n = 64
+  const x = Float32Array.from({ length: n }, (_, i) => 32 * (i % 16) + 40)
+  const y = Float32Array.from(x, (_, i) => 12 * Math.floor(i / 16) + 5)
+  const u = x.map((v, i) => v + 4 + (i % 13 === 1 ? 0.875 : (i % 4) * 0.0625))
+  const tr = fitTranslation(x, y, u, y, n)
+  const full = fitSimilarity(x, y, u, y, n)
+  let reads = 0
+  const observed = new Proxy(x, { get(target, key) { reads++; return Reflect.get(target, key) } })
+  expect(fitSimilarity(observed, y, u, y, n, 0.75, undefined, tr)).toEqual(full)
+  expect(full?.inliers).toBe(61)
+  expect(reads).toBeLessThan(600)
+})
+
+it.for([
+  [13, 5, 0.75, 1, false, 0.75],
+  [14, 4, 0.75, 0, false, 0.75],
+  [13, 4, -0.75, 2, true, 0.75],
+  [80, 5, 0.75, 0, true, 0.45],
+] as const)('keeps distant votes separate from nearby points (%i points, period %i)', ([n, period, offset, phase, wide, threshold]) => {
+  const x = Float32Array.from({ length: n }, (_, i) => 31 * (i % 14) + 40)
+  const y = Float32Array.from(x, (_, i) => 25 * Math.floor(i / 14) + 18)
+  if (wide) {
+    x[n - 1] = 16384
+    y[n - 1] = 32768
+  }
+  const u = x.map((v, i) => v + 4 + (i % period === phase ? offset : i % 5 === 3 ? 0.25 : i % 5 === 1 ? -0.125 : 0))
+  const v = y.map((w, i) => w + (i % 3 === 1 ? 0.125 : i % 7 === 0 ? -0.125 : 0))
+  const tr = fitTranslation(x, y, u, v, n, threshold)
+  const full = fitSimilarity(x, y, u, v, n, threshold)
+  expect(full).toBeDefined()
+  expect(fitSimilarity(x, y, u, v, n, threshold, undefined, tr)).toEqual(full)
 })

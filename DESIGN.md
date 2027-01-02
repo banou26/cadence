@@ -1191,11 +1191,26 @@ For similarity fits the first tie wins and at least 12 inliers are needed.
 The first four trials test previous misses first. Keep that order
 while fewer than a third of the points miss the best fit. Otherwise
 check consecutive points in source order without rearranging them.
-In each batch, check at most as many points as would be needed to
-tie the current miss count. Stop as soon as a tie rules out a win.
+For consecutive checks, score two valid candidates on the same
+prefix of points. Its length is the number of misses still needed
+to tie the leader when the batch starts. Finish the earlier candidate
+first. Check the later candidate against the updated leader. Stop
+each time enough misses rule out a win and finish any unpaired
+candidate even if later samples fail the geometry tests.
 The indexed pass may leave the order partially rearranged after a
 rejection. Keep the samples, refit sums, masks and final errors in
 their original order.
+
+At the 0.75 pixel cutoff, a translation with at least 75% support
+and offsets within the grid dimensions can help the indexed search.
+Group points on the 540p grid with translation error at most 0.3
+pixels at the end of the index. Keep them there across all swaps.
+For a similarity with coefficients a and b, the difference from
+translation at a point is at most the difference at the grid centre
+plus the distance from the centre times sqrt((a - 1)^2 + b^2).
+Use the centre to corner distance for the entire grid. If this bound
+is at most 0.449 pixels, every point in that group remains an inlier
+with 0.001 pixels to spare. Skip those remaining checks.
 
 During the two similarity refits, equal entries in the normal matrix
 can use the same sum. After both refits, a similarity can replace the

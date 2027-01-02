@@ -18351,3 +18351,33 @@ a correction of more than half a pixel along the previous step before
 the change and none after. These are point measurements on a single
 transition. The source has several motions and one camera transform
 cannot reproduce every path.
+
+## Sharing point reads and bounding similarity votes, 2 January 2027
+
+On 2021 sets of recorded corner matches, compare the fast similarity
+fitter at e3552efd with two changes. For a close translation, skip
+points whose distance from any tested transform is provably within
+threshold. Where many points disagree, share a prefix of reads across
+two candidate transforms. Score them in the original order.
+
+| Calculation | Residual tests | Point visits including grouping |
+| --- | ---: | ---: |
+| e3552efd | 21387950 | 21387950 |
+| Translation bound | 17079448 | 18211452 |
+| Shared prefix | 21394928 | 17141260 |
+| Both | 17086390 | 13964726 |
+
+In two series of 12 rotations on M6 Node 26.13.1, the median paired
+thread CPU saving against the mean of two copies of e3552efd was
+10.32% and 9.23% for similarity alone, using the same precomputed
+translation. Counting translation and secondary fits gave 3.03% and
+2.64%. Dropping the heaviest of the 12 clips left 1.66% and 1.63%
+in the mixed calculation. In a wider replay including model selection,
+the candidate median fell between the controls. These tests exclude
+the GPU, decoding and presentation.
+
+The 5276 recorded and synthetic cases agreed on the winning candidate,
+final transform, inlier mask and errors. A separate exhaustive scorer
+checked the first winner on 4747 cases. Replaying the recorded matches
+in either direction of clip order kept all 189 selected similarities
+and all 241 positive secondary detections out of 1012 checked.

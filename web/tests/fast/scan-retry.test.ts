@@ -26,7 +26,8 @@ vi.mock('../../src/source/index.ts', () => ({
 }))
 
 const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028', codedWidth: 1920, codedHeight: 1080 }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
-const rig = async (fault: string, prefix = false, enableAt?: number, signal?: AbortSignal) => {
+type Scenario = { prefix?: boolean, enableAt?: number, signal?: AbortSignal, cuts?: number[] }
+const rig = async (fault: string, { prefix = false, enableAt, signal, cuts = [3] }: Scenario = {}) => {
   const stream = windowOf(track, 0)
   append(stream, Array.from({ length: enableAt === undefined ? 12 : 402 }, (_, i) => ({ time: i / 24, key: i === 0 || (fault === 'boundary' && i === 6), data: Uint8Array.of(i) })), true)
   const group = stream.groups[0]!
@@ -48,14 +49,14 @@ const rig = async (fault: string, prefix = false, enableAt?: number, signal?: Ab
         if (fault === 'throw') stop()
         return Promise.reject(bad)
       }
-      const finished = n === 3 ? finish(n - 1) : undefined
+      const finished = cuts.includes(n) ? finish(n - 1) : undefined
       if (finished) start = n
       return Promise.resolve({ n, finished })
     },
   }))
-  mock.analyze.mockImplementation(async () => {
+  mock.analyze.mockImplementation(async (luma: GPUBuffer[]) => {
     if (fault === 'judgment') stop()
-    return { why: 'still camera' }
+    return { why: luma.length < 5 ? 'short' : 'still camera' }
   })
   mock.source.mockImplementation(async (ext: boolean, o: ExtScanOptions) => {
     opened.push(ext)
@@ -128,8 +129,38 @@ const rig = async (fault: string, prefix = false, enableAt?: number, signal?: Ab
     block, dispose: () => reader.pause('dispose'), display }
 }
 
+it('releases short opening shots without allocating the motion tracker', async () => {
+  const r = await rig('none', { cuts: [1, 3, 6, 10] })
+  await r.scan()
+  expect(r.reports.map(d => [d.first, d.last, d.reason])).toEqual([
+    [0, 0, 'one frame'], [1, 2, 'short'], [3, 5, 'short'], [6, 9, 'short'], [10, 11, 'short'],
+  ])
+  expect(r.reports.every(d => d.independentShare === undefined && !d.checked && !d.late)).toBe(true)
+  expect(mock.prepare).toHaveBeenCalledOnce()
+  expect(mock.tracker).not.toHaveBeenCalled()
+  expect(r.live()).toBe(0)
+})
+
+it('opens on five drawings and lets the tracker clear overlap on later short shots', async () => {
+  const r = await rig('none', { cuts: [5, 8] })
+  await r.scan()
+  expect(r.reports.map(d => d.reason)).toEqual(['still camera', 'short', 'short'])
+  expect(mock.tracker).toHaveBeenCalledOnce()
+  expect(mock.analyze.mock.calls.map(([, span]) => span.frames)).toEqual([[0, 4], [5, 7], [8, 11]])
+  expect(r.live()).toBe(0)
+})
+
+it('releases a short opening without reporting it after disposal', async () => {
+  const r = await rig('none')
+  mock.prepare.mockImplementationOnce(async () => r.dispose())
+  await expect(r.scan()).rejects.toMatchObject({ name: 'AbortError' })
+  expect(r.decisions).toEqual([])
+  expect(mock.tracker).not.toHaveBeenCalled()
+  expect(r.live()).toBe(0)
+})
+
 it.for(['open', 'startup'] as const)('recovers a clean %s failure without discarding the verified prefix', async fault => {
-  const r = await rig(fault, true)
+  const r = await rig(fault, { prefix: true })
   await r.scan()
   expect(r.decisions).toEqual([2, 11])
   expect(r.frames).toEqual(Array.from({ length: 12 }, (_, i) => i))
@@ -145,7 +176,7 @@ it.for(['throw', 'cut', 'refused cut', 'partial', 'later', 'judgment', 'report',
   await expect(r.scan()).rejects.toBe(r.bad)
   expect(r.opened).toEqual([true])
   expect(r.closed).toEqual([true])
-  expect(r.decisions).toEqual(['later', 'report'].includes(fault) ? [2] : [])
+  expect(r.decisions).toEqual(['later', 'report', 'judgment'].includes(fault) ? [2] : [])
   expect(r.live()).toBe(0)
 })
 
@@ -222,7 +253,7 @@ it('uses verified planes when analysis is on a separate adapter', async () => {
 })
 
 it.for([66, 222, 366])('catches up from the start of the shot when sections are enabled at drawing %i', async at => {
-  const r = await rig('none', false, at)
+  const r = await rig('none', { enableAt: at })
   await r.scan()
   // The cut at 3 leaves up to one extra decode batch live during the switch.
   expect(r.peak()).toBeLessThanOrEqual(Math.max(66, at - 3))
@@ -240,7 +271,7 @@ it.for([66, 222, 366])('catches up from the start of the shot when sections are 
 })
 
 it('keeps an already discarded shot original when sections are enabled', async () => {
-  const r = await rig('none', false, 372)
+  const r = await rig('none', { enableAt: 372 })
   await r.scan()
   expect(r.peak()).toBeLessThanOrEqual(366)
   expect(r.live()).toBe(0)
@@ -253,7 +284,7 @@ it('cancels a pending texture probe before allocating the cut scanner', async ()
   mock.support.mockReturnValueOnce(support.promise)
   mock.cuts.mockClear()
   const controller = new AbortController()
-  const result = rig('none', false, undefined, controller.signal).then(
+  const result = rig('none', { signal: controller.signal }).then(
     async r => { await r.scan(); return 'opened' },
     (error: unknown) => error,
   )
@@ -269,7 +300,7 @@ it('cancels a pending texture probe before allocating the cut scanner', async ()
 
 it('uses planes if the optional texture probe rejects without cancellation', async () => {
   mock.support.mockRejectedValueOnce(new Error('unsupported'))
-  const r = await rig('none', false, undefined, new AbortController().signal)
+  const r = await rig('none', { signal: new AbortController().signal })
   await r.scan()
   expect(r.opened).toEqual([false])
   expect(r.decisions).toEqual([2, 11])
@@ -288,7 +319,7 @@ it('releases a motion wait on disposal even if display never finishes', async ()
   try {
     expect(await Promise.race([result, nextTurn()])).toMatchObject({ name: 'AbortError' })
     expect(r.live()).toBe(0)
-    expect(r.decisions).toEqual([])
+    expect(r.decisions).toEqual([2])
   } finally {
     r.display.resolve()
     await result
@@ -298,7 +329,7 @@ it('releases a motion wait on disposal even if display never finishes', async ()
 it('keeps a fast refusal selectable without a deferred reference check', async () => {
   const r = await rig('none')
   const reason = 'layers are switched off: motion outside the camera track'
-  mock.analyze.mockResolvedValueOnce({ why: 'short' }).mockImplementationOnce(async (_frames, span: GateAsk['span']) => {
+  mock.analyze.mockImplementationOnce(async (_frames, span: GateAsk['span']) => {
     const times = instantsOf(span.frames[0], span.first, span.outputs, span.step)
     const outputs = times.map(t => [Number.isInteger(t) ? 0 : [0, 0.3, 0, 0, 0, 0, 0]])
     const moved = { tracks: [], lead: 0, tau: 0.02, readings: { tau: 5, outputs, changes: [], directPairs: true } }

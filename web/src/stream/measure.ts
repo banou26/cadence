@@ -324,6 +324,12 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
         free(source.base)
         return original('one frame')
       }
+      // An open tracker still needs to forget its previous section's overlap.
+      if (!fast && count < 5) {
+        free(source.base)
+        shutdown.signal.throwIfAborted()
+        return wanted() ? { ...original('short'), independentShare: undefined } : late('already playing')
+      }
       fast ??= await fastOn(g, () => {
         shutdown.signal.throwIfAborted()
         const wait = hooks.yield()

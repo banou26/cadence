@@ -1222,7 +1222,9 @@ counts on the device. Copy only the flat difference sum and sample count
 of each of the 510 tiles, in tile order.
 
 Keep sections shorter than five drawings original without submitting
-a search. Otherwise sample the same evenly spaced pairs as before,
+a search. Wait for the first longer section before allocating the
+tracker's buffers and textures. Shader compilation can start earlier.
+For a search, sample the same evenly spaced pairs as before,
 up to eight, including both ends. When even the largest count on the
 958 by 538 grid is below 0.02%, the shot cannot be selected in any
 mode. Compare before rounding. A count of 103 stops here, 104 continues.

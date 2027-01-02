@@ -3,10 +3,11 @@ import type { Fault, Held, Shot, Tried } from '../record/index.ts'
 import type { CadenceMode, Picture } from './messages.ts'
 
 import { limitText, pyPercent } from '../gate/moved.ts'
-import { allOf, AUTO, decideShot } from '../gate/policy.ts'
+import { allOf, AUTO, decideShot, fallbackSays } from '../gate/policy.ts'
 import { inputsOf } from '../record/index.ts'
 import { pairsVerified } from '../record/readings.ts'
-import { instantsOf, STEP, takesFiner, type Fraction } from '../record/timeline.ts'
+import { instantsOf, onDrawing, STEP, takesFiner, type Fraction } from '../record/timeline.ts'
+import { fastScan } from './engine.ts'
 
 /** Complete frame readings plus the independent motion test that Auto applied before the frame checks. */
 export type Checked = Shot & { independentShare?: number, autoRefusal?: string }
@@ -112,6 +113,17 @@ const decisionOf = (entry: Checked, offset: number, mode: CadenceMode): { reason
  * measured on the finer grid. Preserve their holds and those of the join, without inventing new reversal readings. */
 export const displayChoice = (shot: Shot, checked: Checked | undefined, offset: number, mode: CadenceMode, step: Fraction, joined = false): { shot?: Shot, reason?: string } => {
   const few = thinned(shot, step)
+  if (fastScan && few === shot && !joined && checked?.moved?.readings?.directPairs && few.moved?.held?.length) {
+    // A core can contain more flagged positions than the window used to
+    // fit it. Only fractional positions count towards the fallback.
+    const policy = mode === 'auto' || mode === 'original' ? AUTO : checks(mode)
+    if (policy !== 'whole') {
+      const { first, outputs } = few, q = (few.step ?? STEP)[1]
+      const between = outputs - (Math.ceil((first + outputs) / q) - Math.ceil(first / q))
+      const skipped = few.moved.held.filter(h => !onDrawing(first + h.k, few.step)).length
+      if (between && skipped / between > policy.heldShare) return { reason: fallbackSays(skipped, between, policy.heldShare) }
+    }
+  }
   if (!checked || (few === shot && !joined)) return { shot: few }
   const m = few.moved, readings = (checked.moved ?? checked.tried)?.readings
   const [p, q] = few.step ?? STEP, [a, b] = checked.step ?? STEP

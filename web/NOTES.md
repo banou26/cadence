@@ -18097,9 +18097,9 @@ percentage and report too little measured motion instead of a still camera.
 
 Against e323a18c, 69fb35b6 reads 36720 bytes instead of 114240 for a
 combined flow and gate. In 11 synthetic sequences, copies to read buffers
-totalled 5791480 vs 17652040 bytes. Both desktop GPUs (integrated Radeon
-and RTX 5090) in Chrome 158 and the M6 in Chromium 159 agreed on masks,
-counts, motion and decisions. A negative control searched the source
+totalled 5791480 vs 17652040 bytes. On each desktop GPU (integrated
+Radeon and RTX 5090) in Chrome 158 and on the M6 in Chromium 159, the
+two workers agreed on masks, counts, motion and decisions. A negative control searched the source
 against itself and failed to recover the known pan. These counts measure
 transfers, without timing the copies. In a0dc0af6 a short opening section
 can also finish before the tracker allocates any textures or buffers.
@@ -18113,6 +18113,14 @@ absolute RGB difference against the following copy was 24.27 codes at
 1080p. With 0cf29b54 all three outputs were identical. A second case at
 the opening of a section stayed on the source until the next usable pose.
 A control with continuous movement retained its original poses.
+
+In a variant with a warning only on the step into the repeated drawing,
+copying the whole pose alone could still leave the next poses behind
+the copy. The 17-drawing synthetic example needed one more hold at
+60 fps and two at 120. Follow every newly held pose in both directions.
+Check the displayed core's own fractional holds against its limit
+even if its full analysis window passed. The 36 fps test measures
+on the 72 fps grid first and keeps only the displayed instants.
 
 ## Counting translation support before scoring ties, 2 January 2027
 

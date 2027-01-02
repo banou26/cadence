@@ -1132,12 +1132,14 @@ a weak match over an unsupported patch. An explicit frame limit replaces
 only that patch test. Keep alone may release a large camera step or
 a second rigid motion. Always hold an unverified cut or redraw.
 
-At a whole instant on the fast grid, check for a step back beside
-either neighbouring output held by a direct pair warning. A short
-repeat puts its knot between drawings, so a whole instant can move.
-Use the same half-pixel corner test as the display policy. Hold only
-the affected output. When a setting releases the neighbouring warning,
-judge the step again with the selected holds.
+In the fast worker, check both neighbours of each direct hold for
+a step back. A short repeat puts its knot between drawings, so a
+whole instant can move. Use the same half-pixel corner test as the
+display policy. Check each newly held neighbour in turn until motion
+can resume. When a setting releases a warning, judge the steps again
+with the selected holds. Even when the display uses the check grid,
+apply the held share limit to the fractional outputs of the displayed
+core. Leave the whole instants out of both counts.
 
 Only the reference worker can defer a linked shot for later checks.
 The fast worker returns complete readings for any attempt another

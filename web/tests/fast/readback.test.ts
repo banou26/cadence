@@ -5,8 +5,10 @@ import { afterEach, expect, it, vi } from 'vite-plus/test'
 import { pipeline } from '../../src/device.ts'
 import { fastOn, fastPipes } from '../../src/fast/index.ts'
 import { outputsIn } from '../../src/record/index.ts'
-import { stepAt } from '../../src/record/timeline.ts'
+import { checkedAt, stepAt, timeOf } from '../../src/record/timeline.ts'
 import { displayChoice, selectShot } from '../../src/stream/selection.ts'
+
+vi.mock('../../src/stream/engine.ts', () => ({ fastScan: true }))
 
 vi.mock('../../src/device.ts', async original => ({
   ...await original<typeof import('../../src/device.ts')>(),
@@ -38,11 +40,11 @@ it.for([
 // Distinct gate readings exercise offsets at the first join and final flush.
 type Overlap = 'same' | 'changed' | 'shifted' | 'tail' | 'diverged'
 type Grid = {
-  rate: 36 | 48 | 60 | 120, offset: number,
+  rate: 30 | 36 | 40 | 48 | 60 | 120, offset: number,
   motion: 'pan' | 'redraw' | 'jump' | 'opposed' | 'zoom' | 'turn' | 'cut' | 'secondary' | 'stationary' | 'drag' | 'blob' | 'mixed',
 }
 type Trial = {
-  twoHolds?: 'stepped' | 'continuous'
+  pause?: 'stepped' | 'continuous' | 'before' | 'after'
   stop?: number
   stopAfterGates?: number
   fail?: number
@@ -61,7 +63,7 @@ type Trial = {
 }
 const run = async (count: number, {
   stop = Infinity, stopAfterGates = Infinity, fail = Infinity, retry = false, overlap, grid, area, small = false,
-  sample, full, detected, hits = 2000, hitSlot, priority, live = () => true, twoHolds,
+  sample, full, detected, hits = 2000, hitSlot, priority, live = () => true, pause,
 }: Trial = {}) => {
   vi.stubGlobal('GPUBufferUsage', { UNIFORM: 1, COPY_DST: 2, COPY_SRC: 4, STORAGE: 8, MAP_READ: 16 })
   vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 1, STORAGE_BINDING: 2 })
@@ -77,6 +79,7 @@ const run = async (count: number, {
   let second = false
   let gates = 0
   let pair = -1
+  const marked = (i: number) => (i === 5 && pause !== 'after') || (i === 6 && pause !== 'before')
   const device = {
     createTexture: () => ({ createView() { return {} }, destroy() {} }),
     createSampler: () => ({}),
@@ -138,12 +141,12 @@ const run = async (count: number, {
           if (source === motion) {
             if (at !== 0 || size !== 1020 * 16) throw new Error('Wrong flow range')
             if (!labels.includes('fast contrastNorm')) pair++
-            const flag = twoHolds && (pair === 5 || pair === 6) ? 'blob' : pair === 3 ? grid?.motion : undefined
+            const flag = pause && marked(pair) ? 'blob' : pair === 3 ? grid?.motion : undefined
             const lost = flag === 'cut' || retry && retry !== 'redraw' && (retry === 'contrast' ? [1, 3, 6] : [2, 3]).includes(++flows)
             const scattered = retry === 'redraw' && pair === 3
             for (let n = 0; n < (scattered ? 22 : 1020); n++) {
               // One disputed jump in a run of holds, then a real pan of one pixel per frame.
-              const dx = twoHolds ? flag === 'blob' && n % 20 < 9 ? 3 : twoHolds === 'stepped' && pair === 6 ? 0 : 6
+              const dx = pause ? flag === 'blob' && n % 20 < 9 ? 3 : pause !== 'continuous' && pair === 6 ? 0 : 6
                 : retry === 'redraw' ? scattered ? 7 * (n + 1) : pair >= 7 ? 0.5 : 0
                 : flag === 'jump' ? 80
                 : flag === 'secondary' && n % 16 === 0 ? 1
@@ -186,8 +189,8 @@ const run = async (count: number, {
               }
             }
             if (area && gates >= 9) block.set([0, area, area, 150, 200])
-            if (grid && (twoHolds ? gates === 6 || gates === 7 : gates === 4)) {
-              const motion = twoHolds ? 'blob' : grid.motion
+            if (grid && (pause ? marked(gates - 1) : gates === 4)) {
+              const motion = pause ? 'blob' : grid.motion
               if (motion === 'cut') block[3] = 40
               if (motion === 'secondary' || motion === 'drag') block.set([0, 125, motion === 'secondary' ? 4 : 0, 100, 200])
               if (motion === 'blob' || motion === 'mixed') {
@@ -228,7 +231,7 @@ const run = async (count: number, {
   const fast = await fastOn({ device } as unknown as Gpu, () => priority?.(submissions, buffers.some(b => b.mapped)))
   const luma = Array.from({ length: overlap ? 84 : count }, () => ({} as GPUBuffer))
   const pass = (samples: GPUBuffer[], a: number, core: [number, number]) => {
-    const b = a + samples.length - 1, offset = grid?.offset ?? 0, step = stepAt(grid?.rate ?? 60)
+    const b = a + samples.length - 1, offset = grid?.offset ?? 0, step = checkedAt(stepAt(grid?.rate ?? 60))
     const span = outputsIn(a + offset, b + offset, Infinity, step)
     return fast.analyze(samples, {
       frames: [a, b], first: span.first, step,
@@ -253,26 +256,51 @@ const run = async (count: number, {
   }
 }
 
-it.for([36, 48, 60, 120] as const)('checks a whole pose between two source copies at %i fps', async rate => {
+it.for([30, 36, 40, 48, 60, 120] as const)('checks a whole pose between two source copies at %i fps', async rate => {
   for (const offset of [0, 1, 2]) {
     const grid = { rate, offset, motion: 'pan' as const }
-    for (const twoHolds of ['stepped', 'continuous'] as const) {
-      const { r } = await run(17, { grid, twoHolds })
+    for (const pause of ['stepped', 'continuous'] as const) {
+      const { r } = await run(17, { grid, pause })
       expect(r.verdict).toBe('moved')
       const checked = r.shot!
       const auto = selectShot(checked, offset, 'auto')!
-      const held = displayChoice(auto, checked, offset, 'auto', stepAt(rate)).shot!.moved!.held!
+      const shown = displayChoice(auto, checked, offset, 'auto', stepAt(rate)).shot!
       const centre = (6 + offset) * rate / 24
-      const near = held.map(h => auto.first + h.k)
+      const near = shown.moved!.held!.map(h => shown.first + h.k)
       expect(near).toContain(Math.ceil(centre) - 1)
       expect(near).toContain(Math.floor(centre) + 1)
-      // At 36 the previous slot still shows drawing five. At the higher
-      // rates it already shows six, so stepping back from it would be visible.
-      expect(near.includes(centre)).toBe(twoHolds === 'stepped' && rate > 36 && Number.isInteger(centre))
+      expect(near.includes(centre)).toBe(pause === 'stepped' && Number.isInteger(centre))
       expect(near).toEqual([...new Set(near)].sort((a, b) => a - b))
       expect(selectShot(checked, offset, 'keep')?.moved?.held).toEqual([])
     }
   }
+})
+
+it.for([60, 120] as const)('follows a step back beyond the first held neighbour at %i fps', async rate => {
+  for (const pause of ['before', 'after'] as const) {
+    const { r } = await run(17, { grid: { rate, motion: 'pan', offset: 0 }, pause })
+    const auto = selectShot(r.shot!, 0, 'auto')!
+    const custom = selectShot(r.shot!, 0, {})!
+    const held = auto.moved!.held!.map(h => h.k)
+    expect(held).toEqual(custom.moved!.held!.map(h => h.k))
+    if (pause === 'before') {
+      expect(held).toEqual(rate === 60 ? [13, 14, 15, 16] : [26, 27, 28, 29, 30, 31, 32])
+    }
+    expect(selectShot(r.shot!, 0, 'keep')!.moved!.held).toEqual([])
+  }
+})
+
+it('counts fractional holds on the selected core even when the check and display rates agree', async () => {
+  const { r } = await run(17)
+  const checked = r.shot!
+  const plan = selectShot(checked, 0, 'auto')!
+  const core = (ks: number[]) => ({ ...plan, first: 5, outputs: 10, moved: { ...plan.moved!,
+    held: ks.map(k => ({ k, t: timeOf(k + 5), why: 'pair' })) } })
+  const half = core([0, 1, 2, 5, 6, 7])
+  const over = core([0, 1, 2, 5, 6, 7, 8])
+  expect(displayChoice(half, checked, 0, 'auto', stepAt(60)).shot).toBe(half)
+  expect(displayChoice(over, checked, 0, 'auto', stepAt(60)).reason).toContain('5 of its 8')
+  expect(displayChoice(over, checked, 0, { fallback: false }, stepAt(60)).shot).toBe(over)
 })
 
 it.for(['plain', 'graphic'] as const)('keeps the final block window and masks only stationary counts (%s)', async kind => {

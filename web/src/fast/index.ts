@@ -1637,7 +1637,7 @@ export const fastOn = async (g: Gpu) => {
       }
     }
     const tauCodes = tauNorm * 255
-    const readings: Readings = { tau: tauCodes, outputs: readingsOut, changes: [] }
+    const readings: Readings = { tau: tauCodes, outputs: readingsOut, changes: [], directPairs: true }
     const stats = {
       msTotal: performance.now() - t0,
       fadeFallbacks,

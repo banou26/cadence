@@ -3869,6 +3869,11 @@ own grids and recheck the outgoing selection before releasing its last
 drawing. Check the mean unsupported area, held share, gain
 and steps next to a hold on that grid. A fit for 120 falling back to
 60 or 30 must also pass the 60-grid decision.
+The fast worker checks reversals on source pairs. Reuse those checks at
+even movie positions and keep the flags on the retained pairs for Auto
+and Strict. Keep can release ordinary flags. An unverified redraw stays
+held. The reference worker still needs separate reversal measurements
+on each grid.
 
 When the lead at whole drawings shrinks twice in succession below half
 the queue, switch 120 to 60 or 40 to 30 for one minute. Time those

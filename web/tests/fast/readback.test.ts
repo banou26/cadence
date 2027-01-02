@@ -2,8 +2,12 @@ import type { Gpu } from '../../src/device.ts'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import { pipeline } from '../../src/device.ts'
 import { fastOn, fastPipes } from '../../src/fast/index.ts'
+import { outputsIn } from '../../src/record/index.ts'
+import { stepAt } from '../../src/record/timeline.ts'
+import { displayChoice, selectShot } from '../../src/stream/selection.ts'
 
-vi.mock('../../src/device.ts', () => ({
+vi.mock('../../src/device.ts', async original => ({
+  ...await original<typeof import('../../src/device.ts')>(),
   pipeline: vi.fn(async (_: unknown, label: string) => label),
   storage: (_: unknown, size: number) => ({ size, destroy() {} }),
   uniform: () => ({ destroy() {} }),
@@ -31,7 +35,9 @@ it.for([
 // A command trace can check both dependencies without requiring an adapter.
 // Distinct gate readings exercise offsets at the first join and final flush.
 type Overlap = 'same' | 'changed' | 'shifted' | 'tail' | 'diverged'
-const run = async (count: number, stop = Infinity, fail = Infinity, retry: boolean | 'contrast' | 'redraw' = false, overlap?: Overlap) => {
+type Grid = { rate: 60 | 120, offset: number, motion: 'pan' | 'redraw' | 'jump' | 'opposed' }
+const run = async (count: number, stop = Infinity, fail = Infinity, retry: boolean | 'contrast' | 'redraw' = false,
+  overlap?: Overlap, grid?: Grid) => {
   vi.stubGlobal('GPUBufferUsage', { UNIFORM: 1, COPY_DST: 2, COPY_SRC: 4, STORAGE: 8, MAP_READ: 16 })
   vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 1, STORAGE_BINDING: 2 })
   vi.stubGlobal('GPUMapMode', { READ: 1 })
@@ -86,7 +92,7 @@ const run = async (count: number, stop = Infinity, fail = Infinity, retry: boole
           const word = new Float32Array(dest.bytes, at, size / 4)
           word.fill(0)
           if (size === 1020 * 16 && labels.includes('fast pyrlkFB')) {
-            // There are two equal buffers. Shift all verified points right.
+            // There are two equal buffers, one for the points and one for their displacements.
             const flow = labels.includes('corners copied')
             if (flow && retry && retry !== 'redraw' && (retry === 'contrast' ? [1, 3, 6] : [2, 3]).includes(++flows)) return
             if (!flow && !labels.includes('fast contrastNorm')) pair++
@@ -94,6 +100,8 @@ const run = async (count: number, stop = Infinity, fail = Infinity, retry: boole
             for (let n = 0; n < (scattered ? 22 : 1020); n++) {
               // One disputed jump in a run of holds, then a real pan of one pixel per frame.
               const dx = retry === 'redraw' ? scattered ? 7 * (n + 1) : pair >= 7 ? 0.5 : 0
+                : grid?.motion === 'jump' && pair === 3 ? 80
+                : grid?.motion === 'opposed' ? n % 16 ? 6 : -1
                 : second && overlap === 'diverged' ? 8 : retry === true ? 7 : 2
               word[n * 4] = flow ? dx : 35 + n % 28 * 30
               word[n * 4 + 1] = flow ? 0 : 35 + Math.floor(n / 28) * 12
@@ -113,7 +121,7 @@ const run = async (count: number, stop = Infinity, fail = Infinity, retry: boole
               block[1] = gates === 4 ? 6 : 0
               block[3] = [1, 4, 7].includes(gates) ? 14 : 0
             }
-          } else if (retry === 'redraw' && size === 32 && labels.includes('fast still1080')) {
+          } else if ((grid || retry === 'redraw') && size === 32 && labels.includes('fast still1080')) {
             new Uint32Array(dest.bytes, at, 8)[0] = 2000
           }
         },
@@ -124,9 +132,11 @@ const run = async (count: number, stop = Infinity, fail = Infinity, retry: boole
   const fast = await fastOn({ device } as unknown as Gpu)
   let calls = 0
   const luma = Array.from({ length: overlap ? 84 : count }, () => ({} as GPUBuffer))
-  const pass = (samples: GPUBuffer[], a: number, core: [number, number]) =>
-    fast.analyze(samples, { frames: [a, a + samples.length - 1], first: a * 2.5,
-      outputs: Math.ceil(samples.length * 2.5), step: [2, 5] }, 0, () => ++calls <= stop, false, core)
+  const pass = (samples: GPUBuffer[], a: number, core: [number, number]) => {
+    const b = a + samples.length - 1, offset = grid?.offset ?? 0, step = stepAt(grid?.rate ?? 60)
+    const span = outputsIn(a + offset, b + offset, Infinity, step)
+    return fast.analyze(samples, { frames: [a, b], ...span, step }, offset, () => ++calls <= stop, false, core)
+  }
   try {
     if (overlap) {
       await pass(luma.slice(0, 48), 0, [0, 35])
@@ -225,4 +235,47 @@ it.for([258 * 4, 64])('unmaps a failed %i-byte quality read on the redraw retry'
   expect(mapped.slice(-2)).toEqual([258 * 4, 64])
   const last = mapped.lastIndexOf(size)
   await expect(run(13, Infinity, last + 1, 'redraw')).rejects.toThrow('Read failed')
+})
+
+const measured = async (motion: Grid['motion'], offset: number, rate: Grid['rate']) => {
+  const { r } = await run(13, Infinity, Infinity, motion === 'redraw' ? 'redraw' : false, undefined, { motion, offset, rate })
+  expect(r.verdict).toBe(motion === 'opposed' ? 'repeat' : 'moved')
+  return { ...r.shot!, independentShare: r.independentShare, autoRefusal: r.autoRefusal }
+}
+
+it.for(['pan', 'redraw', 'jump'] as const)('matches a direct 60 check on the even movie poses of a fast %s', async motion => {
+  for (const offset of [1, 3]) {
+    const fine = await measured(motion, offset, 120), direct = await measured(motion, offset, 60)
+    expect(fine.first % 2).toBe(1)
+    expect(fine.moved!.held).toHaveLength(motion === 'pan' ? 0 : 4)
+    expect(fine.moved!.held!.filter(h => h.required)).toHaveLength(motion === 'redraw' ? 4 : 0)
+    expect(!!selectShot(fine, offset, 'strict')).toBe(motion === 'pan')
+    for (const mode of ['auto', 'keep'] as const) {
+      const plan = selectShot(fine, offset, mode)!
+      for (const [requested, rate] of [[120, 60], [40, 30]] as const) {
+        expect(displayChoice(plan, fine, offset, mode, stepAt(requested)).shot?.step).toEqual(stepAt(requested))
+        const step = stepAt(rate)
+        const shown = displayChoice(plan, fine, offset, mode, step).shot!
+        const native = displayChoice(selectShot(direct, offset, mode)!, direct, offset, mode, step).shot!
+        const hold = motion === 'redraw' || motion === 'jump' && mode === 'auto'
+        expect(shown?.step).toEqual(step)
+        expect([shown.first, shown.outputs]).toEqual([native.first, native.outputs])
+        expect(shown.moved!.held).toHaveLength(hold ? rate === 60 ? 2 : 1 : 0)
+        expect(shown.moved!.held).toEqual(native.moved!.held!.map(({ k, t, why }) => ({ k, t, why })))
+      }
+    }
+  }
+})
+
+it('refuses a fast fallback with opposed motion or a faulty pair outside the retained grid', async () => {
+  const opposed = await measured('opposed', 1, 120)
+  expect(opposed.autoRefusal).toBe('foreground moves against the camera')
+  expect(selectShot(opposed, 1, 'auto')).toBeUndefined()
+  const pan = await measured('pan', 1, 120)
+  const plan = selectShot(pan, 1, 'keep')!
+  pan.moved!.readings!.faults = [[0, 'bad pair', 'pair']]
+  for (const rate of [60, 30] as const) {
+    expect(displayChoice(selectShot(opposed, 1, 'keep')!, opposed, 1, 'auto', stepAt(rate)).reason).toBe(opposed.autoRefusal)
+    expect(displayChoice(plan, pan, 1, 'keep', stepAt(rate)).reason).toBe('incomplete motion check')
+  }
 })

@@ -59,17 +59,22 @@ const requiredHolds = (held?: readonly Held[]) => {
   return required?.length ? new Map(required.map(h => [h.k, h.why])) : undefined
 }
 
-/** Rejudge the movie's even poses with the reversals measured at those same instants. */
+/** Rejudge the movie's even poses using the source pairs or the reversals measured on that grid. */
 const halved = (entry: Checked, offset: number): Checked | undefined => {
   const m = entry.moved ?? entry.tried
-  if (!takesFiner(entry.step) || m?.readings?.outputs.length !== entry.outputs || !m.readings.changes60 || !pairsVerified(m.readings)) return
-  const { outputs, changes60, faults } = m.readings
+  if (!takesFiner(entry.step) || m?.readings?.outputs.length !== entry.outputs || !pairsVerified(m.readings)) return
+  const { outputs, directPairs, faults } = m.readings
+  const changes = directPairs ? m.readings.changes : m.readings.changes60
+  if (!changes) return
   const half = thinned(entry, STEP)
   const even = (k: number) => (entry.first + k) % 2 === 0
-  const attempt = { ...m, readings: { ...m.readings, changes: changes60, outputs: outputs.filter((_, k) => even(k)),
+  const attempt = { ...m, readings: { ...m.readings, changes, outputs: outputs.filter((_, k) => even(k)),
     faults: faults?.filter(([k]) => even(k)).map(([k, why]) => [(entry.first + k) / 2 - half.first, why] as const) } }
   const required = requiredHolds(half.moved?.held)
-  const { verdict, why, held } = judged(half, offset, attempt, AUTO, required)
+  // A direct pair flag has no reversal row to recreate it. Strict must still see
+  // every flag, but only a required redraw survives a switch to Keep.
+  const retained = directPairs ? new Map(half.moved?.held?.map(h => [h.k, h.why])) : required
+  const { verdict, why, held } = judged(half, offset, attempt, AUTO, retained)
   if (required) for (const h of held) if (required.has(h.k)) h.required = true
   return { ...half, verdict, why, moved: { ...attempt, held }, tried: attempt }
 }

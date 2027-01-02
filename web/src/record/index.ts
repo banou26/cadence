@@ -33,8 +33,10 @@ export type Fault = readonly [k: number, why: string, kind?: 'pair']
  * in order, and each change of source frame [m, judged, taken back] (decide reads it at the output its call closes on). */
 export type Readings = {
   tau: number | null, outputs: readonly Reading[], changes: readonly (readonly [number, number, number])[]
-  /** The 60 fps changes measured on even movie poses when checking 120.
-   * Absence means no fallback was measured. A verified list can be empty. */
+  /** The fast tracker checked source pairs directly. Their holds apply on every output grid. */
+  directPairs?: true
+  /** The reference checks 60 fps changes on even movie poses when checking 120.
+   * Absence means no reference fallback was measured. A verified list can be empty. */
   changes60?: readonly (readonly [number, number, number])[]
   /** Only the tab can have a faulty pair or have measured just the mismatch. */
   faults?: readonly Fault[]

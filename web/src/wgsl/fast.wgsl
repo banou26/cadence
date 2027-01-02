@@ -450,7 +450,9 @@ fn tileMean540(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) 
   }
   if (li == 0u) {
     let tIdx = wid.y * 30u + wid.x;
-    tileMeans[tIdx * 2u] = tmFirst;
+    // The still sum covers every in-frame sample, even where the warp is invalid.
+    let size = min(vec2u(32u), gp.dims.xy - wid.xy * 32u);
+    tileMeans[tIdx * 2u] = vec4f(tmFirst.xyz, f32(size.x * size.y));
     tileMeans[tIdx * 2u + 1u] = tmAcc[0];
   }
 }
@@ -517,7 +519,7 @@ fn smoothedOffset(tx: i32, ty: i32) -> vec2f {
       sw += m.x;
       ss += m.y;
       vc += m.z;
-      sc += 1024.0;
+      sc += m.w;
     }
   }
   return vec2f(select(0.0, sw / vc, vc > 16.0), ss / sc);

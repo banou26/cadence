@@ -1184,6 +1184,10 @@ block. Two rows share a word with the first pixel in its low bit. Test
 the three neighbouring rows with bit masks, reading the adjacent word
 only when the horizontal span crosses a block edge. The warp validity
 test leaves at least two pixels at every edge.
+For the stationary brightness offset, divide each neighbourhood's
+sum by the number of pixels in its tiles. At 540p the last tile row
+has 28 rows of samples. A clamped neighbour contributes its actual
+pixel count each time it appears.
 
 On measured RDNA 2 and 3 adapters, share current luma samples in each
 workgroup, including the right and bottom neighbours for the means and

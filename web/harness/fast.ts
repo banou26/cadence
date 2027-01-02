@@ -171,23 +171,24 @@ fn testNeighbours(@builtin(global_invocation_id) id: vec3u) {
 }
 
 /** Compare both sampling paths across every tile boundary and the short bottom row. */
-export const gateTiles = async (power: Power) => {
+export const gateTiles = async (power: Power, fade = false) => {
   const { device, uncaptured } = await open(power)
   try {
     const width = 960, height = 540
     const random = lcg(613)
-    const input = () => {
+    const input = (code: number) => {
       const pixels = new Uint8Array(4 * width * height)
-      for (let i = 0; i < pixels.length; i += 4) pixels[i] = Math.floor(random() * 256)
+      for (let i = 0; i < pixels.length; i += 4) pixels[i] = fade ? code : Math.floor(random() * 256)
       const texture = device.createTexture({
         size: [width, height], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       })
       device.queue.writeTexture({ texture }, pixels, { bytesPerRow: width * 4 }, [width, height])
       return texture.createView()
     }
-    const warp = new Float32Array([1, 0, -15.75, 1, 0, 1, 17.25, 2 / 255, 0, 0, 0, 0])
+    // Shift the fade's inverse up three pixels so even the last row is valid.
+    const warp = new Float32Array([1, 0, fade ? 0 : -15.75, 1, 0, 1, fade ? -3 : 17.25, 2 / 255, 0, 0, 0, 0])
     new Uint32Array(warp.buffer, 32).set([width, height, 1, 0])
-    const shared = [input(), input(), device.createSampler({ magFilter: 'linear', minFilter: 'linear' }), uniform(device, warp)]
+    const shared = [input(16), input(208), device.createSampler({ magFilter: 'linear', minFilter: 'linear' }), uniform(device, warp)]
     const blockBytes = 60 * 34 * 32
     const previous = storage(device, Uint32Array.from({ length: blockBytes / 4 }, () => Math.floor(random() * 2 ** 32)))
     const run = async (tiledVotes: number) => {
@@ -202,6 +203,15 @@ export const gateTiles = async (power: Power) => {
     const direct = await run(0)
     const tiled = await run(1)
     return {
+      votes: [direct, tiled].map(words => {
+        const counts = words[2]!
+        let changed = 0, valid = 0
+        for (let i = 0; i < counts.length; i += 8) {
+          changed += counts[i + 3]!
+          valid += counts[i + 4]!
+        }
+        return { changed, valid }
+      }),
       words: direct.map(v => v.length),
       same: direct.map((v, i) => v.some(x => x !== 0) && v.every((x, k) => x === tiled[i]![k])),
       errors: [...uncaptured],

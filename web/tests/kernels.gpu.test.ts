@@ -384,6 +384,13 @@ onBoth('the experimental camera tracker', (power) => {
     expect(r.same).toEqual([true, true, true, true])
   })
 
+  it('cancels a uniform fade through the partial bottom tiles on both sampling paths', async () => {
+    const r = await call(page, 'gateTiles', [power, true])
+    expect(r.errors).toEqual([])
+    const expected = { changed: 0, valid: 955 * 535 }
+    expect(r.votes).toEqual([expected, expected])
+  })
+
   it('follows a four-pixel pan and rejects a featureless repeat', async () => {
     const r = await call(page, 'fastPan', [power])
     expect(r.errors).toEqual([])

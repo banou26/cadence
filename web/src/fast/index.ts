@@ -5,16 +5,17 @@
 import type { Gpu } from '../device.ts'
 import type { GateAsk } from '../analyse/shadow.ts'
 import type { Held, PairFlag, Reading, Readings, Shot } from '../record/index.ts'
-import type { Track } from '../record/track.ts'
+import type { Curve, Track } from '../record/track.ts'
 
 import { mapForRead } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { around } from '../gate/evidence.ts'
 import { limitText } from '../gate/moved.ts'
 import { AUTO_SHARE, isGraphic, lastingOf, longOf, looksOf, medianOf, OFF, SLOW, speedOf, stepBetween } from '../gate/order.ts'
+import { stepsBack } from '../gate/policy.ts'
 import { H, IDENTITY, SUPPORT, W } from '../host.ts'
 import { timeOf } from '../record/timeline.ts'
-import { matrixOf, mul } from '../record/track.ts'
+import { curveOf, matrixOf, mul } from '../record/track.ts'
 import fastWgsl from '../wgsl/fast.wgsl?raw'
 
 const W540 = 960
@@ -1659,15 +1660,30 @@ export const fastOn = async (g: Gpu, priority?: () => Promise<void> | undefined)
     if (decided.refuse && !selectable) return answer()
 
     const start = span.frames[0] + offset
+    const at = (k: number) => timeOf(span.first + k, span.step) - start
+    const pairAt = (t: number) => Math.min(nPairs - 1, Math.max(0, Math.floor(t)))
+    let curve: Curve | undefined
+    const backBeside = (t: number, k: number) => {
+      if (k < 0 || k >= span.outputs) return false
+      const h = at(k)
+      if (!decided.heldPairs.has(pairAt(h))) return false
+      curve ??= curveOf(track)
+      return stepsBack(track, curve, Math.min(t, h), Math.max(t, h), h)
+    }
     const held: Held[] = []
     const readingsOut: Reading[] = []
     for (let k = 0; k < span.outputs; k++) {
-      const t = timeOf(span.first + k, span.step) - start
+      const t = at(k)
       const whole = t === Math.floor(t)
       if (whole) {
         readingsOut.push([0])
+        // Short repeats place the knot between drawings. Even a whole
+        // instant can move away from a source copy and back in one frame.
+        if (decided.heldPairs.size && (backBeside(t, k - 1) || backBeside(t, k + 1))) {
+          held.push({ k, t, why: 'the picture would step back beside a held drawing' })
+        }
       } else {
-        const pi = Math.min(nPairs - 1, Math.max(0, Math.floor(t)))
+        const pi = pairAt(t)
         const gr = gateRes[pi]!
         readingsOut.push([[
           gr.bothUnsupShare,

@@ -106,7 +106,10 @@ unless the relevant check allows it. Use `carried` for stationary detail,
 `dragged` for motion against the camera and `blob` for an unsupported patch.
 A frame error limit replaces the local patch check. Corner votes detect
 direction directly and do not measure the percentage of pixels reversing
-between output pictures. Only the Keep preset can release warnings for a
+between output pictures. A foreground moving against a pan can also
+prevent smoothing for the whole section. An explicit `independentPercent`
+overrides that section decision. The `dragged` setting still applies to
+individual pairs. Only the Keep preset can release warnings for a
 camera step over 150 pixels at 1080p or a second motion track. A cut or
 redraw without a verified camera step stays original in every mode.
 

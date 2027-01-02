@@ -38,10 +38,11 @@ it.for([
 // Distinct gate readings exercise offsets at the first join and final flush.
 type Overlap = 'same' | 'changed' | 'shifted' | 'tail' | 'diverged'
 type Grid = {
-  rate: 60 | 120, offset: number,
+  rate: 36 | 48 | 60 | 120, offset: number,
   motion: 'pan' | 'redraw' | 'jump' | 'opposed' | 'zoom' | 'turn' | 'cut' | 'secondary' | 'stationary' | 'drag' | 'blob' | 'mixed',
 }
 type Trial = {
+  twoHolds?: 'stepped' | 'continuous'
   stop?: number
   stopAfterGates?: number
   fail?: number
@@ -60,7 +61,7 @@ type Trial = {
 }
 const run = async (count: number, {
   stop = Infinity, stopAfterGates = Infinity, fail = Infinity, retry = false, overlap, grid, area, small = false,
-  sample, full, detected, hits = 2000, hitSlot, priority, live = () => true,
+  sample, full, detected, hits = 2000, hitSlot, priority, live = () => true, twoHolds,
 }: Trial = {}) => {
   vi.stubGlobal('GPUBufferUsage', { UNIFORM: 1, COPY_DST: 2, COPY_SRC: 4, STORAGE: 8, MAP_READ: 16 })
   vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 1, STORAGE_BINDING: 2 })
@@ -137,12 +138,13 @@ const run = async (count: number, {
           if (source === motion) {
             if (at !== 0 || size !== 1020 * 16) throw new Error('Wrong flow range')
             if (!labels.includes('fast contrastNorm')) pair++
-            const flag = pair === 3 ? grid?.motion : undefined
+            const flag = twoHolds && (pair === 5 || pair === 6) ? 'blob' : pair === 3 ? grid?.motion : undefined
             const lost = flag === 'cut' || retry && retry !== 'redraw' && (retry === 'contrast' ? [1, 3, 6] : [2, 3]).includes(++flows)
             const scattered = retry === 'redraw' && pair === 3
             for (let n = 0; n < (scattered ? 22 : 1020); n++) {
               // One disputed jump in a run of holds, then a real pan of one pixel per frame.
-              const dx = retry === 'redraw' ? scattered ? 7 * (n + 1) : pair >= 7 ? 0.5 : 0
+              const dx = twoHolds ? flag === 'blob' && n % 20 < 9 ? 3 : twoHolds === 'stepped' && pair === 6 ? 0 : 6
+                : retry === 'redraw' ? scattered ? 7 * (n + 1) : pair >= 7 ? 0.5 : 0
                 : flag === 'jump' ? 80
                 : flag === 'secondary' && n % 16 === 0 ? 1
                 : flag === 'drag' && n % 5 < 2 ? 0
@@ -184,8 +186,8 @@ const run = async (count: number, {
               }
             }
             if (area && gates >= 9) block.set([0, area, area, 150, 200])
-            if (gates === 4 && grid) {
-              const { motion } = grid
+            if (grid && (twoHolds ? gates === 6 || gates === 7 : gates === 4)) {
+              const motion = twoHolds ? 'blob' : grid.motion
               if (motion === 'cut') block[3] = 40
               if (motion === 'secondary' || motion === 'drag') block.set([0, 125, motion === 'secondary' ? 4 : 0, 100, 200])
               if (motion === 'blob' || motion === 'mixed') {
@@ -250,6 +252,28 @@ const run = async (count: number, {
     fast.destroy()
   }
 }
+
+it.for([36, 48, 60, 120] as const)('checks a whole pose between two source copies at %i fps', async rate => {
+  for (const offset of [0, 1, 2]) {
+    const grid = { rate, offset, motion: 'pan' as const }
+    for (const twoHolds of ['stepped', 'continuous'] as const) {
+      const { r } = await run(17, { grid, twoHolds })
+      expect(r.verdict).toBe('moved')
+      const checked = r.shot!
+      const auto = selectShot(checked, offset, 'auto')!
+      const held = displayChoice(auto, checked, offset, 'auto', stepAt(rate)).shot!.moved!.held!
+      const centre = (6 + offset) * rate / 24
+      const near = held.map(h => auto.first + h.k)
+      expect(near).toContain(Math.ceil(centre) - 1)
+      expect(near).toContain(Math.floor(centre) + 1)
+      // At 36 the previous slot still shows drawing five. At the higher
+      // rates it already shows six, so stepping back from it would be visible.
+      expect(near.includes(centre)).toBe(twoHolds === 'stepped' && rate > 36 && Number.isInteger(centre))
+      expect(near).toEqual([...new Set(near)].sort((a, b) => a - b))
+      expect(selectShot(checked, offset, 'keep')?.moved?.held).toEqual([])
+    }
+  }
+})
 
 it.for(['plain', 'graphic'] as const)('keeps the final block window and masks only stationary counts (%s)', async kind => {
   const { r } = await run(8, { sample: kind })

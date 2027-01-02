@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { canZeroCopy, chooseCalMode, defaultCalMode, lumaCodeToUnit } from '../../src/source/ext-scan.ts'
 
@@ -22,6 +22,46 @@ const makeGrid = (encode: (y: number) => number) => {
 }
 
 describe('ext-scan calibration', () => {
+  it('stops a curve once its partial error cannot win and skips later curves at zero', () => {
+    const rgba = new Float32Array(4 * 64).fill(0.5)
+    const y = new Float32Array(64).fill(0.5)
+    using powers = vi.spyOn(Math, 'pow')
+    expect(chooseCalMode(rgba, y)).toEqual({ mode: 0, mae: 0 })
+    expect(powers).not.toHaveBeenCalled()
+    y.fill(0.49999)
+    expect(chooseCalMode(rgba, y)).toEqual({ mode: 0, mae: (0.5 - y[0]!) * 255 })
+    expect(powers.mock.calls.length).toBeLessThanOrEqual(18)
+  })
+
+  it('keeps the earlier curve when distinct accumulated errors round to the same mean', () => {
+    const rgba = new Float32Array(12)
+    rgba[8] = 2 ** -119
+    const y = new Float32Array([3 / 255, 2 ** -57, 3 / 255])
+    expect(chooseCalMode(rgba, y)).toEqual({ mode: 0, mae: 2.0000000391155486 })
+  })
+
+  it('ignores incomplete samples and alpha, and rejects a nonfinite calibration error', () => {
+    const rgba = new Float32Array([0.5, 0.5, 0.5, NaN, NaN, NaN, NaN])
+    const y = new Float32Array([0.5, NaN])
+    expect(chooseCalMode(rgba, y)).toEqual({ mode: 0, mae: 0 })
+    expect(chooseCalMode(rgba.subarray(0, 3), y)).toEqual({ mode: 0, mae: 999 })
+    expect(chooseCalMode(rgba, new Float32Array())).toEqual({ mode: 0, mae: 999 })
+    for (const invalid of [NaN, Infinity, -Infinity]) {
+      expect(chooseCalMode(rgba, new Float32Array([invalid]))).toEqual({ mode: 0, mae: Infinity })
+    }
+    rgba[2] = NaN
+    expect(chooseCalMode(rgba, y)).toEqual({ mode: 0, mae: Infinity })
+  })
+
+  it('lets a curve win after the first sample favours identity', () => {
+    const rgba = new Float32Array(16 * 4).fill(0.25)
+    const y = new Float32Array(16).fill(0.1886927135141264)
+    y[0] = 0.25
+    const score = chooseCalMode(rgba, y)
+    expect(score.mode).toBe(2)
+    expect(score.mae).toBeCloseTo(0.9770861287017247, 11)
+  })
+
   it('selects mode 0 for raw sRGB/identity frames', () => {
     const { rgba, yRef } = makeGrid((y) => y)
     const picked = chooseCalMode(rgba, yRef)

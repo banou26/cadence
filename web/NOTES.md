@@ -18152,3 +18152,21 @@ These are median thread CPU times across 20 rotations with the live
 candidate point comparisons. The result depends on the mix of motion.
 The new and old solvers agreed on 4380 recorded and synthetic cases
 with and without the deviation check.
+
+## Opening colour calibration, 2 January 2027
+
+For a new external scan reader with a readable NV12 or I420 picture,
+the CPU compares transfer curves on 2040 samples. Stop evaluating a
+curve once its mean using the full sample count cannot improve on the
+current winner. Compare the rounded means since distinct sums can
+give the same quotient. Reuse equal colour channels within a sample.
+
+Against 69dc5959 on M6 Node 26.13.1, a set of four synthetic grids,
+one per winning curve, took median thread CPU time of 0.744 vs 1.975 ms
+after warm-up. The reverse run gave 0.857 vs 2.398 ms. With newly
+compiled functions the two comparisons gave 6.36 vs 12.09 ms and
+7.26 vs 16.51 ms for the same four grid types. No extra array was
+needed. A 48960-byte cache helped the warm measurement with little
+benefit on first use. All 12503 synthetic results matched. Calibration
+only runs on the first eligible picture. These measurements exclude
+the GPU, the copy of the native plane and the rest of worker startup.

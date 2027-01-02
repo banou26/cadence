@@ -16,23 +16,21 @@ const CAL_W = 60
 const CAL_H = 34
 const CAL_N = CAL_W * CAL_H
 
-const srgbToLin = (v: number) => {
-  const c = Math.max(0, Math.min(1, v))
+const srgbToLin = (c: number) => {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
 }
 
-const linToBt709 = (l: number) => {
-  const v = Math.max(0, l)
+const linToBt709 = (v: number) => {
   return v < 0.018 ? 4.5 * v : 1.099 * Math.pow(v, 0.45) - 0.099
 }
 
 const calChannel = (v: number, mode: number) => {
   const c = Math.max(0, Math.min(1, v))
-  if (mode === 0) return c
+  if (mode === 0 || c === 0 || c === 1) return c
   const l = srgbToLin(c)
-  if (mode === 1) return Math.pow(Math.max(0, l), 1 / 1.961)
+  if (mode === 1) return Math.pow(l, 1 / 1.961)
   if (mode === 2) return linToBt709(l)
-  return Math.pow(Math.max(0, l), 1 / 2.2)
+  return Math.pow(l, 1 / 2.2)
 }
 
 /** Convert an 8-bit Y plane sample to normalized [0, 1] BT.709 video luma. */
@@ -45,16 +43,20 @@ export const chooseCalMode = (rgba: Float32Array, yRef: Float32Array): { mode: n
   if (n <= 0) return { mode: 0, mae: 999 }
   let bestMode = 0
   let bestMae = Infinity
-  for (let mode = 0; mode < 4; mode++) {
+  for (let mode = 0; mode < 4 && bestMae !== 0; mode++) {
     let sum = 0
     for (let i = 0; i < n; i++) {
       const o = i * 4
       const r = calChannel(rgba[o]!, mode)
-      const g = calChannel(rgba[o + 1]!, mode)
-      const b = calChannel(rgba[o + 2]!, mode)
+      const g = rgba[o + 1] === rgba[o] ? r : calChannel(rgba[o + 1]!, mode)
+      const b = rgba[o + 2] === rgba[o + 1] ? g : calChannel(rgba[o + 2]!, mode)
       const y = Math.max(0, Math.min(1, 0.2126 * r + 0.7152 * g + 0.0722 * b))
       sum += Math.abs(y - yRef[i]!) * 255
+      // The earlier curve wins ties. Dividing by the full count makes
+      // every partial score a lower bound on the final mean error.
+      if (sum / n >= bestMae) break
     }
+    if (mode === 0 && !Number.isFinite(sum)) return { mode: 0, mae: Infinity }
     const mae = sum / n
     if (mae < bestMae) {
       bestMae = mae

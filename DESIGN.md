@@ -1302,7 +1302,10 @@ picture, display wait, cut or decision cannot switch readers.
 
 Submit each HEVC key once. The warm-up copy belongs only to AVC.
 For calibration, read the native plane relative to the visible rectangle
-returned by the copy. Check the size, format and colour metadata on
+returned by the copy. Compare errors in sample order against the full
+sample count. Once the partial mean reaches the earlier curve's score,
+the remaining nonnegative errors cannot win the tie. At zero stop
+testing other curves. Check the size, format and colour metadata on
 subsequent pictures. Wait for the next decoded picture or a completed
 drain before the last verification in each batch. A flush-only AVC
 picture cannot be used. A failed verification invalidates every cut

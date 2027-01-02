@@ -75,7 +75,7 @@ describe.skipIf(!file)('the code of decoder/ gives the same as the C code', () =
       expect(kernels().paired).toBeTypeOf('function')
       check((m, seed) => m.paired(bits, seed), 2048)
     })
-    it('transforms coefficients and adds them', { timeout: 60_000 }, () => check((m, seed) => m.transforms(bits, seed), 6080))
+    it('transforms coefficients and adds them through the last sample', { timeout: 60_000 }, () => check((m, seed) => m.transforms(bits, seed), 6082))
     it('filters edges and adds offsets', { timeout: 60_000 }, () => check((m, seed) => m.loops(bits, seed), 42_304))
   })
   it('preserves the filter caches and saved border after consecutive H.264 skips', () => {

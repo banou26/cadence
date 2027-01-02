@@ -1806,6 +1806,12 @@ adjacent fields occupy three vectors. Use the original assignments
 when a row does not divide into groups of four. Fill the intra mode,
 skip, depth and quantizer grids only within each requested row.
 
+In a four by four HEVC residual block, add two rows together.
+Read and write only the four samples of each row, even when
+the stride is larger. Each group of eight consecutive signed
+coefficients covers exactly those two rows. Saturate the sum
+before clipping to the eight-bit or ten-bit sample range.
+
 In HEVC decoding an edge with zero beta or both clipping limits
 zero needs no filtering. The coefficient reader can keep a repeated
 context in a local variable. Store its final state before reading the

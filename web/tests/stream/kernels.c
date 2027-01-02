@@ -177,6 +177,26 @@ int transforms(int bits, int seed) {
     ff_hevc_dsp_init(&plain, bits);
     ff_hevc_dsp_init(&vector, bits);
     vector_init(&vector, bits);
+    /* End each input at the last byte of Wasm memory in turn so
+     * reading more than four samples on the last row traps. */
+    const uintptr_t page = __builtin_wasm_memory_grow(0, 1);
+    if (page == UINTPTR_MAX) return failed(4, 0, 0, 0, 0, 0, 3, 0);
+    const uintptr_t end = (page + 1) * 65536;
+    const int stride = 5 * SIZE(bits), bytes = 19 * SIZE(bits);
+    for (int last = 0; last < 2; last++) {
+        uint8_t *dst = last ? (uint8_t *)(end - bytes) : b;
+        int16_t *r = last ? in : (int16_t *)(end - 16 * sizeof(int16_t));
+        memset(a, 0x5a, bytes);
+        for (int i = 0; i < 16; i++) {
+            sample(a, i + i / 4, (1 << (bits - 1)) + 3 * i, bits);
+            r[i] = i == 0 ? INT16_MIN : i == 15 ? INT16_MAX : i - 10;
+        }
+        memcpy(dst, a, bytes);
+        plain.add_residual[0](a, r, stride);
+        vector.add_residual[0](dst, r, stride);
+        if (!same(a, dst, bytes)) return failed(4, 0, 0, 0, 0, 0, 3, last);
+        count++;
+    }
     for (int size = 0; size < 4; size++) for (int scan = 0; scan < (size < 2 ? 3 : 1); scan++) {
         const int n = 4 << size, all = order(n, scan, at);
         for (int last = 0; last < all; last++) for (int style = 0; style < 4; style++) {

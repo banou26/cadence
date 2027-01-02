@@ -18170,3 +18170,22 @@ needed. A 48960-byte cache helped the warm measurement with little
 benefit on first use. All 12503 synthetic results matched. Calibration
 only runs on the first eligible picture. These measurements exclude
 the GPU, the copy of the native plane and the rest of worker startup.
+
+## Two HEVC residual rows per vector, 2 January 2027
+
+In the optional decoder at 1c97429c each row of a 4 by 4 block
+loaded eight samples and eight coefficients but stored four results.
+FFmpeg normally supplies padded memory. With the last coefficient or
+destination sample at the end of WebAssembly memory, all 20 boundary
+tests stopped there. Each paired load now reads two complete rows
+of coefficients and exactly four samples from each destination row.
+Both depths keep signed saturation and clip after addition.
+
+On M6 Node 26.13.1 the new kernels matched FFmpeg 9.1 in 6082
+transform cases per bit depth and seed. They also matched an
+independent scalar check in 30 boundary and padded layouts. Each depth
+matched all 65536 signed coefficients at 16 representative sample
+values. Replacing saturated addition with wrapping addition failed
+at both depths. All 2612 decoded frames of 11 1080p Main10 clips
+matched the native frame hashes. The memory test places a block
+at the boundary deliberately. No playback failure was observed.

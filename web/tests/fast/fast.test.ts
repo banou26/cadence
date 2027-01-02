@@ -263,10 +263,32 @@ describe('decideFastSummary', () => {
     expect(choice.secHits).toBe(0)
     expect([...choice.heldPairs.keys()]).toEqual([3, 5, 7, 9])
     expect(choice.heldPairs.get(3)?.flags).toEqual(['secondary'])
-    for (const over of [{ secRigid: false }, { inl: 0.5 }, { cornerStep1080: 9.99 }]) {
+    for (const over of [{ secRigid: false }, { inl: 0.6 }, { cornerStep1080: 9.99 }]) {
       pairs[3] = { ...pairs[5]!, ...over }
       expect(decideFastSummary(15, pairs, gates, 48, 3).heldPairs.has(3)).toBe(false)
     }
+  })
+
+  it('protects a slower detail during a pan even when a narrow majority follows the camera', () => {
+    const pairs = Array.from({ length: 14 }, () => mkMeta({ dx1080: 11, step1080: 11, cornerStep1080: 11 }))
+    const gates = pairs.map(() => mkGate())
+    pairs[6] = { ...pairs[6]!, inl: 175 / 308, secRigid: true, dragJudged: 44, dragRatio: 1 / 44 }
+    gates[6] = mkGate({ emShare: 0.0374, emWin: 1024, bothWin: 30 })
+    const assess = () => decideFastSummary(15, pairs, gates, 11, 0)
+    const choice = assess()
+    expect(choice.refuse).toBeUndefined()
+    expect(choice.secHits).toBe(0)
+    expect([...choice.heldPairs.keys()]).toEqual([6])
+    expect(choice.heldPairs.get(6)?.flags).toEqual(['secondary'])
+    gates[6]!.emShare = 0.0299
+    expect(assess().heldPairs.size).toBe(0)
+    gates[6]!.emShare = 0.03
+    gates[6]!.emWin = 512
+    expect(assess().heldPairs.size).toBe(0)
+    gates[6]!.emWin = 513
+    expect(assess().heldPairs.has(6)).toBe(true)
+    pairs[6]!.secRigid = false
+    expect(assess().heldPairs.size).toBe(0)
   })
 
   it('checks the neighbors of a persistent unsupported region only where a second motion is present', () => {

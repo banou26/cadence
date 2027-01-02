@@ -1162,7 +1162,7 @@ Check fast motions for local conflicts in the existing 32 by 32
 windows on the 540p grid. For a step of at least ten full-size
 pixels at a corner, a mismatch covering at least 3% of valid pixels
 and over half a window warrants a hold when the fit has less than
-15% support, or less than half with a second rigid motion. The
+15% support, or less than 60% with a second rigid motion. The
 first is a patch warning and the second a secondary-motion warning.
 A repeat between two moving steps can interrupt all evidence across
 three frames. Keep the single-step check even after a clean repeat.

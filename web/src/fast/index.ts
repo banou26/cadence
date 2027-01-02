@@ -828,14 +828,15 @@ export const decideFastSummary = (
       (pairMeta[i + 1]?.secRigid && gateRes[i + 1]!.bothWin > 512)
     )
     const sliding = pm.step1080 >= 75 && (slidingPatch(pairMeta, gateRes, i - 1) || slidingPatch(pairMeta, gateRes, i))
-    const blob = pm.inl < 0.60 && gr.bothWin > 180
+    const weakFit = pm.inl < 0.60
+    const blob = weakFit && gr.bothWin > 180
     const dragged = pm.dragRatio > 0.35 && pm.dragJudged >= 10 && gr.emWin > 120
     // Local conflicts depend on the viewer's checks and displayed core.
     // Only the underlying pair failures can discard the measured attempt.
     if (pm.redraw || isRealCut || pm.cornerStep1080 > 150 || sec || st3Flag || blob || dragged) failedPairs++
     const flags: PairFlag[] = []
     if (pm.cornerStep1080 > 150) flags.push('jump')
-    if (sec || persistent || (wide && pm.secRigid && pm.inl < 0.5)) flags.push('secondary')
+    if (sec || persistent || (wide && pm.secRigid && weakFit)) flags.push('secondary')
     if (st3Flag) flags.push('carried')
     if (blob || (wide && pm.inl < 0.15) || sliding) flags.push('blob')
     if (dragged) flags.push('dragged')

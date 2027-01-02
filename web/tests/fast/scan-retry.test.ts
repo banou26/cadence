@@ -1,20 +1,21 @@
 import type { Gpu } from '../../src/device.ts'
 import type { ExtScanOptions } from '../../src/source/ext-scan.ts'
 import type { VideoTrack } from '../../src/stream/mp4.ts'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { expect, it, vi } from 'vite-plus/test'
 import { askTap, tapStop } from '../../src/stages.ts'
 import { measureOn, type Decision } from '../../src/stream/measure.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
 
 vi.mock('../../src/stream/engine.ts', () => ({ fastScan: true }))
-const mock = vi.hoisted(() => ({ source: vi.fn(), cuts: vi.fn(), analyze: vi.fn(), prepare: vi.fn() }))
+const mock = vi.hoisted(() => ({ support: vi.fn(async () => ({})), source: vi.fn(), cuts: vi.fn(), analyze: vi.fn(), prepare: vi.fn() }))
 vi.mock('../../src/analyse/compile.ts', () => ({ compileScan: async () => {} }))
 vi.mock('../../src/analyse/cuts-gpu.ts', () => ({ AHEAD: 6, cutScan: mock.cuts }))
 vi.mock('../../src/fast/index.ts', () => ({
   fastPipes: mock.prepare, fastOn: async () => ({ analyze: mock.analyze, destroy() {} }),
 }))
 vi.mock('../../src/source/ext-scan.ts', () => ({
-  canZeroCopy: async () => ({}),
+  canZeroCopy: mock.support,
   extScanSource: (_g: Gpu, _feed: unknown, _config: unknown, options: ExtScanOptions) => mock.source(true, options),
 }))
 vi.mock('../../src/source/index.ts', () => ({
@@ -22,7 +23,7 @@ vi.mock('../../src/source/index.ts', () => ({
 }))
 
 const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028', codedWidth: 1920, codedHeight: 1080 }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
-const rig = async (fault: string, prefix = false, enableAt?: number) => {
+const rig = async (fault: string, prefix = false, enableAt?: number, signal?: AbortSignal) => {
   const stream = windowOf(track, 0)
   append(stream, Array.from({ length: enableAt === undefined ? 12 : 402 }, (_, i) => ({ time: i / 24, key: i === 0 || (fault === 'boundary' && i === 6), data: Uint8Array.of(i) })), true)
   const group = stream.groups[0]!
@@ -85,7 +86,7 @@ const rig = async (fault: string, prefix = false, enableAt?: number) => {
   })
   const releaseProbe = vi.fn()
   const reader = await measureOn({} as Gpu, stream, {
-    releaseProbe,
+    signal, releaseProbe,
     active: () => true,
     head: () => {
       if (fault === 'clock') stop()
@@ -233,4 +234,32 @@ it('keeps an already discarded shot original when sections are enabled', async (
   expect(r.live()).toBe(0)
   expect(r.reports[1]).toMatchObject({ first: 3, last: 401, reason: 'long shot' })
   expect(r.decisions).toEqual([2, 401])
+})
+
+it('cancels a pending texture probe before allocating the cut scanner', async () => {
+  const support = Promise.withResolvers<object>()
+  mock.support.mockReturnValueOnce(support.promise)
+  mock.cuts.mockClear()
+  const controller = new AbortController()
+  const result = rig('none', false, undefined, controller.signal).then(
+    async r => { await r.scan(); return 'opened' },
+    (error: unknown) => error,
+  )
+  try {
+    controller.abort()
+    expect(await Promise.race([result, nextTurn()])).toBe(controller.signal.reason)
+    expect(mock.cuts).not.toHaveBeenCalled()
+  } finally {
+    support.reject(new Error('late failure'))
+    await result
+  }
+})
+
+it('uses planes if the optional texture probe rejects without cancellation', async () => {
+  mock.support.mockRejectedValueOnce(new Error('unsupported'))
+  const r = await rig('none', false, undefined, new AbortController().signal)
+  await r.scan()
+  expect(r.opened).toEqual([false])
+  expect(r.decisions).toEqual([2, 11])
+  expect(r.live()).toBe(0)
 })

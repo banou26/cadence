@@ -1197,6 +1197,11 @@ then unpack before summing the eight words. Other adapters retain the
 direct texture reads and parallel reduction. Both paths must return the
 same masks and nine-bit block counts.
 
+The optional texture support query belongs to the opening group, even
+on replay or after a short probe. Evicting that group, hiding the page,
+ending playback or disposing the worker cancels the wait. A late answer
+cannot allocate a cut scanner or override a newer decision.
+
 The experimental external-texture reader can fall back to the ordinary
 reader during startup. Preserve the verified prefix, queued group and
 any open shot. Once it supplies a cut input, release any unused probe

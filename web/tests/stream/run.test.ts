@@ -12,6 +12,7 @@ import { outputsIn } from '../../src/record/index.ts'
 import { checkedAt, instantsOf, stepAt, timeOf, type PictureRate } from '../../src/record/timeline.ts'
 import { curveOf, matrixOf, sample, type Track } from '../../src/record/track.ts'
 import { NoAdapter } from '../../src/device.ts'
+import { untilAbort } from '../../src/source/decode.ts'
 import { attachCadence } from '../../src/stream/index.ts'
 import { matchVideo } from '../../src/stream/colour.ts'
 import { askTap, tapStop } from '../../src/stages.ts'
@@ -1491,6 +1492,50 @@ it.for(['hide', 'retry', 'end', 'close', 'evict'])('releases the verified probe 
   expect(reader.close).toHaveBeenCalledOnce()
   expect(sent.some(m => m.type === 'original')).toBe(false)
   handle({ type: 'give-end', from: 0, to: 0 })
+})
+
+it.for(['end', 'evict', 'hide', 'close', 'discovery'])('retires the fast scanner during a pending texture probe (%s)', async action => {
+  mock.fast = true
+  if (action === 'evict') mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 96))
+  if (action === 'discovery') {
+    await startupGpu()
+    mock.native.mockImplementationOnce(async (_feed, _first, _signal, options) => {
+      options.configured()
+      return true
+    })
+  }
+  const probe = Promise.withResolvers<void>()
+  const open = mock.open.getMockImplementation()!
+  mock.open.mockImplementationOnce(async (...args) => {
+    const signal = args[2].signal as AbortSignal | undefined
+    await (signal ? untilAbort(signal)(probe.promise) : probe.promise)
+    return open(...args)
+  })
+  const { handle, sent } = setup()
+  try {
+    handle(fragment(0, 73))
+    await nextTurn()
+    expect(mock.open).toHaveBeenCalledOnce()
+    if (action === 'evict') handle(fragment(73, 48))
+    else if (action === 'close') handle({ type: 'give-end', from: 0, to: 0 })
+    else handle({ ...clock(2, 0, false), background: action === 'hide', ended: action !== 'hide' })
+    await nextTurn()
+    expect(mock.open.mock.calls[0]![2].signal?.aborted).toBe(true)
+    if (action !== 'discovery') expect(mock.destroyed).toHaveBeenCalledWith(1)
+    if (action !== 'close' && action !== 'evict') handle(clock(3, 0, false))
+    await nextTurn()
+    const replay = Number(action !== 'close')
+    expect(mock.open).toHaveBeenCalledTimes(1 + replay)
+    expect(sent.filter(m => m.type === 'ready')).toHaveLength(replay)
+    if (replay) expect(mock.scan.mock.calls[0]?.[0]).toBe(action === 'evict' ? 48 : 0)
+    probe.reject(new Error('late failure'))
+    await nextTurn()
+    expect(sent.filter(m => m.type === 'ready')).toHaveLength(replay)
+    expect(sent.some(m => m.type === 'original')).toBe(false)
+  } finally {
+    probe.resolve()
+    handle({ type: 'give-end', from: 0, to: 0 })
+  }
 })
 
 it.for(['evict', 'hide', 'reject'])('keeps fallback but binds each new adapter lookup to a closed group (%s)', async phase => {

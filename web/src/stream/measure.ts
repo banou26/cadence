@@ -23,7 +23,7 @@ import { checkedAt, instantsOf, STEP, stepAt, takesFiner } from '../record/timel
 import { scout } from '../scout/index.ts'
 import { seedPipes } from '../seeds/index.ts'
 import { canZeroCopy, extScanSource } from '../source/ext-scan.ts'
-import { frameReader } from '../source/decode.ts'
+import { frameReader, untilAbort } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
 import { i420Layout, sourceSize } from '../source/size.ts'
 import { tapForget, tapHashes, tapOn, tapPower, tapSha, tapStage } from '../stages.ts'
@@ -98,6 +98,7 @@ export const recheck = async (
   }
 }
 type Hooks = {
+  signal?: AbortSignal,
   simd?: boolean,
   /** Replay must recover the cut history but need not judge an earlier decision again. */
   reported?: number,
@@ -115,13 +116,15 @@ type Hooks = {
  * the true end of the input can close it. Long shots can read the compressed window again. */
 export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const size = sourceSize(stream.track.config)
+  const probe = fastScan && !tapOn() && tapPower() === tapPower('display')
+    ? canZeroCopy(stream.track.config, size, g.adapter?.info.vendor, !stream.planes)
+    : undefined
   const [checked, programs, external] = await Promise.allSettled([
     fastScan ? undefined : exactOf(g, false, hooks.simd || !!stream.planes),
     compileScan(g.device, size, stream.track.depth, fastScan),
-    fastScan && !tapOn() && tapPower() === tapPower('display')
-      ? canZeroCopy(stream.track.config, size, g.adapter?.info.vendor, !stream.planes)
-      : undefined,
+    probe && hooks.signal ? untilAbort(hooks.signal)(probe) : probe,
   ])
+  hooks.signal?.throwIfAborted()
   if (checked.status === 'rejected') throw checked.reason
   if (checked.value && !checked.value.exact) throw new Error(checked.value.why ?? 'The motion arithmetic check failed.')
   if (programs.status === 'rejected') throw programs.reason

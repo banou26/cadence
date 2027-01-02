@@ -1073,7 +1073,14 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           discovery = discover(controller.signal)
         }
       }
-      const signal = discovery?.signal
+      // The texture probe can outlive its group even when a short native
+      // probe or a replay skipped early adapter discovery.
+      if (fastScan && !discovery) {
+        const group = probed?.group ?? s.groups.find(g => g.last >= next) ?? s.groups[0]
+        if (!group) return
+        opening = { group, controller: new AbortController(), prefix: false }
+      }
+      const signal = discovery?.signal ?? opening?.controller.signal
       if (signal?.aborted) return
       const d = decoder
       if (!fastScan && d && spawn && !scanned) {
@@ -1100,6 +1107,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (closed) return
       if (clock.ended || signal?.aborted) return finishScan()
       analyst = await measureOn(scanning, s, {
+        signal: fastScan ? signal : undefined,
         // Hosts that supply no WASM decoder can keep a JavaScript-only worker policy.
         simd: !s.planes && !!decoderUrl,
         probe: takeProbe,
@@ -1166,9 +1174,12 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
             : undefined
           render()
         },
+      }).catch((error: unknown) => {
+        if (!signal?.aborted || signal.reason !== error) throw error
+        return undefined
       })
       opening = undefined
-      if (!closed && signal?.aborted) return finishScan()
+      if (!analyst || !closed && signal?.aborted) return finishScan()
       startingPortable = false
       if (!closed && !clock.ended && !scanned) post({ type: 'ready', decoder: s.planes ? 'wasm' : 'webcodecs' })
     }

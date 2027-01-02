@@ -1178,10 +1178,14 @@ and D no larger than twice the cutoff. Leave a rounding margin of
 ties in source order. If the whole displacement box fits within both the inlier
 and unit-weight radii, every candidate gives the same first weighted mean.
 For similarity fits the first tie wins and at least 12 inliers are needed.
-When counting misses, test the previous misses first. As soon as the
-count ties the current minimum the fit cannot win. A rejected candidate
-can leave the scoring order partially rearranged. Keep all samples,
-refinement sums, masks and final errors in the original order.
+The first four trials test previous misses first. Keep that order
+while fewer than a third of the points miss the best fit. Otherwise
+check consecutive points in source order without rearranging them.
+In each batch, check at most as many points as would be needed to
+tie the current miss count. Stop as soon as a tie rules out a win.
+The indexed pass may leave the order partially rearranged after a
+rejection. Keep the samples, refit sums, masks and final errors in
+their original order.
 
 During the two similarity refits, equal entries in the normal matrix
 can use the same sum. After both refits, a similarity can replace the

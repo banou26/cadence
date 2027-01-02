@@ -18133,3 +18133,22 @@ matched the old fitter, including the ordered residual sums and masks.
 The extra pass can cost more when many candidates tie. Skip it on
 well-supported medians and when the existing probes already found half
 the displacements exactly equal to the median.
+
+## Checking successive points in a similarity fit, 2 January 2027
+
+On 2021 point sets from 12 clips, the similarity search in 1c97429c
+made 7809998 swaps to check likely misses first. After four trial
+offsets, when at least a third of the input points would have to miss
+to rule out a win, check consecutive points instead. This cut the
+swaps to 1243451 while increasing the total number of candidate
+point comparisons by 5.8%. The support and residual arithmetic stayed
+in the same order for each point. Skip the square root for unit Huber
+weights, as in the translation fit.
+
+With this change the same 2021 fits took 76.33 vs 92.59 ms on M6 Node
+26.13.1 and 102.25 vs 124.41 ms on Ryzen 7 9800X3D Node 26.14.0.
+These are median thread CPU times across 20 rotations with the live
+0.00025 deviation check. One shot accounted for nearly half of all
+candidate point comparisons. The result depends on the mix of motion.
+The new and old solvers agreed on 4380 recorded and synthetic cases
+with and without the deviation check.

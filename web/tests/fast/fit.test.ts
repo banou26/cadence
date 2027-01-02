@@ -163,3 +163,32 @@ it('requires strictly greater deviation in either scale or rotation after both r
     expect(fitSimilarity(x, y, u, v, x.length, 0.75, limit * 0.99)).toEqual(fit)
   }
 })
+
+it('bounds point reads on two contiguous layers when the best fit misses a third', () => {
+  const n = 144
+  const x = Float32Array.from({ length: n }, (_, i) => 28 * (i % 6) + 26)
+  const y = Float32Array.from(x, (_, i) => 20 * Math.floor(i / 6) + 19)
+  const u = x.map((v, i) => v + (i < 48 ? 4 : -4))
+  let reads = 0
+  const observed = new Proxy(x, { get(target, key) { reads++; return Reflect.get(target, key) } })
+  const fit = fitSimilarity(observed, y, u, y, n)
+  expect(fit?.inliers).toBe(96)
+  expect(fit?.m[2]).toBeCloseTo(-4, 10)
+  expect(reads).toBeLessThan(23500)
+})
+
+it.for([
+  [17, 0, 4.586160810800333],
+  [18, 0, 4.4935143971520795],
+  [18, 1, 4.549451363972007],
+  [19, 1, 4.115932839144936],
+] as const)('keeps the first qualifying fit at the inclusive cutoff (%i points, offset %i)', ([n, shift, tx]) => {
+  const x = Float32Array.from({ length: n }, (_, i) => 28 * (i % 6) + 26)
+  const y = Float32Array.from(x, (_, i) => 30 * Math.floor(i / 6) + 19)
+  const u = x.map((v, i) => v + ((i + shift) % 3 < 2 ? 4 : -4) + (i % 5 === 2 ? 0.75 : 0))
+  if (n === 19) u[n - 1] = NaN
+  else u[0] = u[0]! + 1
+  const fit = fitSimilarity(x, y, u, y, n)
+  expect(fit?.inliers).toBe(12)
+  expect(fit?.m[2]).toBeCloseTo(tx, 10)
+})

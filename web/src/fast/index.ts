@@ -405,24 +405,38 @@ export const fitSimilarity = (
     const tx = p1x[i]! - (a * p0x[i]! - b * p0y[i]!)
     const ty = p1y[i]! - (b * p0x[i]! + a * p0y[i]!)
     let misses = 0
-    while (misses < bestMisses) {
-      const k = order[misses]!
-      const ex = a * p0x[k]! - b * p0y[k]! + tx - p1x[k]!
-      const ey = b * p0x[k]! + a * p0y[k]! + ty - p1y[k]!
-      if (ex * ex + ey * ey <= thresh2) break
-      misses++
-    }
-    if (misses >= bestMisses) continue
-    // The first match has already been scored. Swap only with visited
-    // points, keeping a permutation even after an early rejection.
-    for (let at = misses + 1; at < n; at++) {
-      const k = order[at]!
-      const ex = a * p0x[k]! - b * p0y[k]! + tx - p1x[k]!
-      const ey = b * p0x[k]! + a * p0y[k]! + ty - p1y[k]!
-      if (ex * ex + ey * ey <= thresh2) continue
-      if (++misses >= bestMisses) continue candidates
-      order[at] = order[misses - 1]!
-      order[misses - 1] = k
+    // When many points miss, avoid swapping most of the array. No
+    // candidate can tie the current miss count before the batch ends.
+    if (t >= 4 && bestMisses * 3 >= n) {
+      for (let at = 0; at < n && misses < bestMisses;) {
+        const end = Math.min(n, at + bestMisses - misses)
+        for (; at < end; at++) {
+          const ex = a * p0x[at]! - b * p0y[at]! + tx - p1x[at]!
+          const ey = b * p0x[at]! + a * p0y[at]! + ty - p1y[at]!
+          misses += Number(!(ex * ex + ey * ey <= thresh2))
+        }
+      }
+      if (misses >= bestMisses) continue
+    } else {
+      while (misses < bestMisses) {
+        const k = order[misses]!
+        const ex = a * p0x[k]! - b * p0y[k]! + tx - p1x[k]!
+        const ey = b * p0x[k]! + a * p0y[k]! + ty - p1y[k]!
+        if (ex * ex + ey * ey <= thresh2) break
+        misses++
+      }
+      if (misses >= bestMisses) continue
+      // The first match has already been scored. Swap only with visited
+      // points, keeping a permutation even after an early rejection.
+      for (let at = misses + 1; at < n; at++) {
+        const k = order[at]!
+        const ex = a * p0x[k]! - b * p0y[k]! + tx - p1x[k]!
+        const ey = b * p0x[k]! + a * p0y[k]! + ty - p1y[k]!
+        if (ex * ex + ey * ey <= thresh2) continue
+        if (++misses >= bestMisses) continue candidates
+        order[at] = order[misses - 1]!
+        order[misses - 1] = k
+      }
     }
     bestMisses = misses
     bestM = [a, -b, tx, b, a, ty]
@@ -450,8 +464,7 @@ export const fitSimilarity = (
       const d2 = ex * ex + ey * ey
       if (d2 <= thresh2) {
         inl++
-        const r = Math.sqrt(d2)
-        const w = r <= 0.35 ? 1 : 0.35 / r
+        const w = d2 <= 0.35 * 0.35 ? 1 : 0.35 / Math.sqrt(d2)
         const xc = x - cx
         const yc = y - cy
         const xpc = p1x[k]! - cx

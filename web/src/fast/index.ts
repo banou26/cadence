@@ -685,8 +685,13 @@ const settleRests = (matrices: Float64Array, pairs: Fit[], gates: GateRes[]) => 
       drift = Math.max(drift, dx * dx + dy * dy)
       continue
     }
-    if (i - first >= REST && drift <= (1 / 32) ** 2 &&
-        ((pairs[first - 1]?.cornerStep1080 ?? 0) >= 2 || (p?.cornerStep1080 ?? 0) >= 2)) {
+    const entering = (pairs[first - 1]?.cornerStep1080 ?? 0) >= 2
+    const leaving = (p?.cornerStep1080 ?? 0) >= 2
+    // The length of a repeated neighbouring pose sets the duration of
+    // that step. Preserve its existing knots on either side of the rest.
+    if (i - first >= REST && drift <= (1 / 32) ** 2 && (entering || leaving) &&
+        (!entering || first < 2 || pairs[first - 2]!.cornerStep1080 > 1 / 64) &&
+        (!leaving || i + 1 === pairs.length || pairs[i + 1]!.cornerStep1080 > 1 / 64)) {
       for (let j = first + 1; j <= i; j++) {
         matrices[9 * j + 2] = matrices[9 * first + 2]!
         matrices[9 * j + 5] = matrices[9 * first + 5]!

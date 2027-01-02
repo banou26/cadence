@@ -1146,7 +1146,9 @@ a step of at least two full-size pixels can share one position. Each
 step in the rest must move at most 1/64 pixel, with at least 40
 matches, at least 90% support, enough corners and less than 0.02%
 change on the 540p grid. Every position must lie within 1/32 pixel
-of the first. Use the first position for the whole rest before
+of the first. Preserve the existing timing if the drawing across
+either large step is repeated within 1/64 pixel on its other side.
+Use the first position for the whole rest before
 constructing the curve. Keep the measured pairs, quality counts and
 overlap unchanged. This prevents a noisy final repeat from pulling
 the next movement into the still drawing.

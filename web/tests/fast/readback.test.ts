@@ -291,6 +291,19 @@ it('keeps a long rest on the last drawing before a fast turn despite subpixel tr
   }
 })
 
+it('keeps the timing of a step to or from another repeated drawing', async () => {
+  for (const reverse of [false, true]) {
+    const steps = [1 / 128, -1 / 128, 1 / 128, 0, 12, 0, 0, -10, 4, 8]
+    if (reverse) steps.reverse()
+    const { r } = await run(steps.length + 1, { steps })
+    const track = r.track!
+    expect(runs(track)).toContainEqual(reverse ? [6, 7] : [3, 4])
+    expect(runs(track)).toContainEqual(reverse ? [3, 5] : [5, 7])
+    const t = reverse ? 6 : 4
+    expect(Math.abs(sample(track, t)[2]! - matrixOf(track, t)[2]!)).toBeLessThan(1.3)
+  }
+})
+
 it('preserves short holds, accumulated drift, redrawn detail and gradual departures', async () => {
   for (const [rest, departure, changedAt] of [
     [[0.004, -0.004, 0], 12, undefined],

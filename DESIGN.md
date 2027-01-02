@@ -1158,6 +1158,25 @@ The fast worker returns complete readings for any attempt another
 setting can select. Changing settings uses those readings directly.
 An interrupted attempt can still run again with the same tracker.
 
+Check fast motions for local conflicts in the existing 32 by 32
+windows on the 540p grid. For a step of at least ten full-size
+pixels at a corner, a mismatch covering at least 3% of valid pixels
+and over half a window warrants a hold when the fit has less than
+15% support, or less than half with a second rigid motion. The
+first is a patch warning and the second a secondary-motion warning.
+A repeat between two moving steps can interrupt all evidence across
+three frames. Keep the single-step check even after a clean repeat.
+
+At the same speed, flag secondary motion if over half a window is
+unsupported across both pairs and a second rigid motion occurs here
+or on an adjacent pair with that same level of persistent mismatch.
+Check two consecutive translation steps of at least 75 pixels whose
+direction cosine is at least 0.9. When each has a mismatch in over
+a third of a window and the second has a persistent mismatch in
+over an eighth, give both steps a patch warning. These are local
+holds. They count towards held duration without increasing the
+number of sustained secondary motions used to refuse a section.
+
 The experimental tracker fits each translation from the median and then
 the sampled displacements in order. On bounded data, when the median
 misses over a tenth of the points and fewer than half the points are

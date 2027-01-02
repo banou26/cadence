@@ -251,6 +251,72 @@ describe('opposing foreground motion', () => {
 })
 
 describe('decideFastSummary', () => {
+  it('holds a disputed fast drawing even with a clean repeat on both sides', () => {
+    const pairs = Array.from({ length: 14 }, () => mkMeta())
+    const gates = pairs.map(() => mkGate())
+    for (const i of [3, 5, 7, 9]) {
+      pairs[i] = mkMeta({ cornerStep1080: 60, inl: 0.41, secRigid: true, isSim: i !== 9 })
+      gates[i] = mkGate({ emShare: 0.09, emWin: 960 })
+    }
+    const choice = decideFastSummary(15, pairs, gates, 48, 3)
+    expect(choice.refuse).toBeUndefined()
+    expect(choice.secHits).toBe(0)
+    expect([...choice.heldPairs.keys()]).toEqual([3, 5, 7, 9])
+    expect(choice.heldPairs.get(3)?.flags).toEqual(['secondary'])
+    for (const over of [{ secRigid: false }, { inl: 0.5 }, { cornerStep1080: 9.99 }]) {
+      pairs[3] = { ...pairs[5]!, ...over }
+      expect(decideFastSummary(15, pairs, gates, 48, 3).heldPairs.has(3)).toBe(false)
+    }
+  })
+
+  it('checks the neighbors of a persistent unsupported region only where a second motion is present', () => {
+    const pairs = Array.from({ length: 14 }, () => mkMeta({ cornerStep1080: 30, inl: 0.78 }))
+    const gates = pairs.map(() => mkGate({ bothWin: 598, emWin: 640, bothUnsupShare: 0.005, emShare: 0.009 }))
+    pairs[4]!.secRigid = pairs[5]!.secRigid = true
+    const marked = () => [...decideFastSummary(15, pairs, gates, 30, 0).heldPairs.keys()]
+    expect(marked()).toEqual([3, 4, 5, 6])
+    gates[3]!.bothWin = 512
+    expect(marked()).toEqual([4, 5, 6])
+    gates[4]!.bothWin = 512
+    gates[5]!.bothWin = 512
+    expect(marked()).toEqual([])
+  })
+
+  it('holds adjacent rapid translations with persistent local mismatches, preserving turns and flashes', () => {
+    const pairs = Array.from({ length: 12 }, () => mkMeta())
+    const gates = pairs.map(() => mkGate())
+    for (const i of [5, 6]) {
+      pairs[i] = mkMeta({ dx1080: 33, dy1080: -79, step1080: 85.6, cornerStep1080: 85.6 })
+      gates[i] = mkGate({ emShare: 0.008, bothUnsupShare: 0.002, emWin: 400, bothWin: i === 6 ? 161 : 0 })
+    }
+    const marked = () => [...decideFastSummary(13, pairs, gates, 84, 0).heldPairs.keys()]
+    expect(marked()).toEqual([5, 6])
+    for (const over of [{ dy1080: 79 }, { isSim: true }, { step1080: 74.99 }, { dx1080: -33 }]) {
+      pairs[5] = { ...pairs[6]!, ...over }
+      expect(marked()).toEqual([])
+    }
+    pairs[5] = { ...pairs[6]! }
+    gates[6]!.bothWin = 128
+    expect(marked()).toEqual([])
+    gates[6]!.bothWin = 161
+    gates[5]!.emWin = 341
+    expect(marked()).toEqual([])
+  })
+
+  it('holds a fast fit with very few votes on a widely changed drawing', () => {
+    const pairs = Array.from({ length: 12 }, () => mkMeta())
+    const gates = pairs.map(() => mkGate())
+    pairs[4] = mkMeta({ cornerStep1080: 15, inl: 0.05 })
+    gates[4] = mkGate({ emShare: 0.105, emWin: 950 })
+    const result = () => decideFastSummary(13, pairs, gates, 6, 0)
+    expect(result().heldPairs.get(4)?.flags).toEqual(['blob'])
+    gates[4]!.emWin = 512
+    expect(result().heldPairs.size).toBe(0)
+    gates[4]!.emWin = 950
+    gates[4]!.emShare = 0.025
+    expect(result().heldPairs.size).toBe(0)
+  })
+
   it('approves clean redraws with high single-pair em75 when bidirectional bothUnsup stays low', () => {
     const meta = Array.from({ length: 12 }, () => mkMeta({ cornerStep1080: 6 }))
     const gates = Array.from({ length: 12 }, (_, i) =>

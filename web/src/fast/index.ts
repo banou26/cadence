@@ -741,6 +741,15 @@ const independentRefusal = (share: number, limit: number) => Math.fround(share) 
   ? `layers are switched off: independent motion over ${limitText(limit)}`
   : 'layers are switched off: motion outside the camera track'
 
+// At high speed a thin edge can reverse even with strong support for
+// the pan. Require two aligned steps and evidence across both pairs.
+const slidingPatch = (pairs: readonly PairMeta[], gates: readonly GateRes[], i: number) => {
+  const a = pairs[i], b = pairs[i + 1]
+  return a && b && a.step1080 >= 75 && b.step1080 >= 75 && !a.isSim && !b.isSim &&
+    gates[i]!.emWin * 3 > 1024 && gates[i + 1]!.emWin * 3 > 1024 && gates[i + 1]!.bothWin > 128 &&
+    a.dx1080 * b.dx1080 + a.dy1080 * b.dy1080 >= 0.9 * a.step1080 * b.step1080
+}
+
 /** Decide shot-level verdict, holds, and diagnostics from per-pair motion and gate summaries. */
 export const decideFastSummary = (
   count: number,
@@ -803,11 +812,19 @@ export const decideFastSummary = (
     if (sec) secHits++
     const st3Flag = pm.cornerStep1080 >= 0.8 && gr.st3Win > 100
     if (st3Flag) st3Bad++
+    // Motion on twos can interrupt the three-frame check at every
+    // repeat. Look for conflicting fits on the moving pair itself.
+    const wide = pm.cornerStep1080 >= 10 && gr.emWin > 512 && gr.emShare >= AUTO_SHARE
+    const persistent = pm.cornerStep1080 >= 10 && gr.bothWin > 512 && (
+      pm.secRigid || (pairMeta[i - 1]?.secRigid && gateRes[i - 1]!.bothWin > 512) ||
+      (pairMeta[i + 1]?.secRigid && gateRes[i + 1]!.bothWin > 512)
+    )
+    const sliding = pm.step1080 >= 75 && (slidingPatch(pairMeta, gateRes, i - 1) || slidingPatch(pairMeta, gateRes, i))
     const flags: PairFlag[] = []
     if (pm.cornerStep1080 > 150) flags.push('jump')
-    if (sec) flags.push('secondary')
+    if (sec || persistent || (wide && pm.secRigid && pm.inl < 0.5)) flags.push('secondary')
     if (st3Flag) flags.push('carried')
-    if (pm.inl < 0.60 && gr.bothWin > 180) flags.push('blob')
+    if ((pm.inl < 0.60 && gr.bothWin > 180) || (wide && pm.inl < 0.15) || sliding) flags.push('blob')
     if (pm.dragRatio > 0.35 && pm.dragJudged >= 10 && gr.emWin > 120) flags.push('dragged')
     if (pm.redraw || isRealCut) {
       const why = pm.redraw ? 'unverified camera step on a redraw' : 'unverified camera step at a cut'

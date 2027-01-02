@@ -18406,3 +18406,40 @@ returned to the accepted range. The following 24 remained accepted.
 A high-support primary fit confirmed by the independent phase peak
 can also avoid the contrast pass. A synthetic test verifies all
 four such passes are skipped while a weak or distant fit still retries.
+
+## Motion conflicts on fast steps, 2 January 2027
+
+Over 315 buffered clips (70756 drawings, Auto at 60 fps), M6
+Chromium 159 measured 8.70x realtime on alpha.35 fast and 8.92x on
+e3552efd. The measured gain was 2.55%, with a title-resampled 95%
+range from -0.82% to 4.91%. The first arm varied by clip. The gain
+changed sign with run order. All 424 control plans repeated exactly.
+The trial accepted 453 plans, adding 899 source positions and removing
+65. It left both reported reversals original.
+
+Trace both arms on the 148 inputs with a selected section or a
+reported reversal. Verify the settled decisions and holds against
+the uninstrumented trials. Check changed positions with independent
+phase measurements and centered luma residuals in both directions.
+Of the 1215 source transitions examined, 36 crossed cuts, 91 lacked
+matches and 1088 had at least one measured point. The projections
+describe planned positions. They cannot establish what was visible
+on a display.
+
+In one shot, opposing steps on twos produced a strong mismatch
+on each redraw and zero persistent mismatch. At three changes the
+trial followed motion to the upper right and moved the lower detail
+backwards by 21 to 23 pixels. The control followed the slower detail,
+reversing the other region by 1 to 6 pixels. Another drawing had
+two separated details moving (-1.75,-1) on a pan of (-11,75).
+All 23 measured points in those details stepped back. The control
+held the step. The affected patch covered over half a 32 by 32
+window across both pairs but only 0.5% of the image.
+
+On a rapid translation, a vertical edge moved right 12 pixels
+in a drawing with a camera step of (33,-80). At another transition
+a horizontal edge moved up 33 pixels. The planned positions went up
+34.04 pixels then down 17.31. Neither step had low global support.
+Use the existing window counts over consecutive aligned steps
+to identify these conflicts without an extra image pass. The counts
+are evidence of a local mismatch, not a measurement of edge velocity.

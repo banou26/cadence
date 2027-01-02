@@ -130,11 +130,9 @@ cpid=$!
     if h=$(held); then
       echo "$h" > "$res/held"
       kill -TERM -- "-$cpid" 2>/dev/null
-      x=$(cat "$res/command.pgid" 2>/dev/null)
-      if [ -n "$x" ]; then
-        kill -TERM -- "-$x" 2>/dev/null
-        for _ in $(seq 50); do pgrep -g "$x" >/dev/null || break; sleep 0.1; done
-        kill -KILL -- "-$x" 2>/dev/null
+      xpid=$(cat "$res/command.pgid" 2>/dev/null)
+      if [ -n "$xpid" ]; then
+        endCommand
         break
       fi
     fi

@@ -37,12 +37,16 @@ describe.skipIf(process.platform !== 'linux')('rig/run.sh', () => {
     cpSync(resolve(import.meta.dirname, '../rig/run.sh'), join(root, 'rig/run.sh'))
     const setsid = execFileSync('sh', ['-c', 'command -v setsid'], { encoding: 'utf8' }).trim()
     writeFileSync(join(bin, 'setsid'), `#!/bin/bash
-if [[ $RIG_SIMULATE == starting && $1 == bash ]]; then
+if [[ ( $RIG_SIMULATE == starting || $RIG_SIMULATE == hold ) && $1 == bash ]]; then
   : > "$CADENCE_OUT/starting"
   # The runner is killed before its command has established a process group.
-  for _ in {1..200}; do
+  for _ in {1..240}; do
+    if [[ -e "$CADENCE_RIG_RESULTS/held" ]]; then
+      sleep 0.4
+      break
+    fi
     kill -0 "$(cat "$CADENCE_OUT/browser.pid")" 2>/dev/null || break
-    sleep 0.02
+    sleep 0.03
   done
 fi
 exec "${setsid}" "$@"
@@ -63,24 +67,27 @@ exec "${setsid}" "$@"
     { name: 'a browser missing its mute flag', command: 'exit 0', ended: false, code: 11, simulate: 'missing mute' },
     { name: 'a run that is ended from outside', command: 'touch "$CADENCE_OUT/running" && sleep 20', ended: true, code: 130 },
     { name: 'a run that ends before the group exists', command: 'touch "$CADENCE_OUT/escaped"', simulate: 'starting', ended: true, code: 130 },
+    { name: 'a hold before the group exists', command: 'touch "$CADENCE_OUT/escaped"', simulate: 'hold', ended: true, code: 13 },
   ])('$name: $code', { timeout: 60_000 }, async ({ command, ended, code, simulate }) => {
     const out = join(root, simulate ?? String(code))
     mkdirSync(out)
+    const hold = join(out, 'hold')
     const run = spawn('bash', [join(root, 'rig/run.sh'), 'bash', '-c', command], {
-      env: { ...process.env, XDG_RUNTIME_DIR: out, CADENCE_OUT: out, CADENCE_WESTON: join(root, 'node_modules/.bin/weston'), CADENCE_HOLD: '',
+      env: { ...process.env, XDG_RUNTIME_DIR: out, CADENCE_OUT: out, CADENCE_WESTON: join(root, 'node_modules/.bin/weston'), CADENCE_HOLD: simulate === 'hold' ? hold : '',
         RIG_SIMULATE: simulate },
     })
     let said = ''
     run.stderr.on('data', (d) => { said += String(d) })
     const exit = once(run, 'exit')
-    const mark = join(out, simulate === 'starting' ? 'starting' : 'running')
+    const mark = join(out, simulate === 'starting' || simulate === 'hold' ? 'starting' : 'running')
     if (ended) {
       for (let k = 0; k < 600 && run.exitCode === null && !existsSync(mark); k++) await new Promise(r => setTimeout(r, 25))
-      run.kill('SIGTERM')
+      if (simulate === 'hold') writeFileSync(hold, '')
+      else run.kill('SIGTERM')
     }
     expect((await exit)[0], said).toBe(code)
     if (ended) expect(existsSync(mark), said).toBe(true)
-    if (simulate === 'starting') expect(existsSync(join(out, 'escaped')), said).toBe(false)
+    if (simulate === 'starting' || simulate === 'hold') expect(existsSync(join(out, 'escaped')), said).toBe(false)
     if (simulate === 'helper') expect(said).toContain('command exit 37:')
     if (simulate === 'missing mute') expect(said).toContain('CHROME IS NOT MUTED')
     expect(said).toContain('left behind: none')

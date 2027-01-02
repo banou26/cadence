@@ -22,16 +22,17 @@ vi.mock('../../src/source/index.ts', () => ({
 }))
 
 const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028', codedWidth: 1920, codedHeight: 1080 }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
-const rig = async (fault: string, prefix = false) => {
+const rig = async (fault: string, prefix = false, enableAt?: number) => {
   const stream = windowOf(track, 0)
-  append(stream, Array.from({ length: 12 }, (_, i) => ({ time: i / 24, key: i === 0 || (fault === 'boundary' && i === 6), data: Uint8Array.of(i) })), true)
+  append(stream, Array.from({ length: enableAt === undefined ? 12 : 402 }, (_, i) => ({ time: i / 24, key: i === 0 || (fault === 'boundary' && i === 6), data: Uint8Array.of(i) })), true)
   const group = stream.groups[0]!
   const opened: boolean[] = [], closed: boolean[] = [], frames: number[] = [], decisions: number[] = []
+  const reports: Decision[] = []
   const bad = new Error(fault)
   mock.prepare.mockReset().mockResolvedValue(undefined)
   mock.analyze.mockClear()
   const stop = () => { throw bad }
-  let pos = 0, start = 0, live = 0
+  let pos = 0, start = 0, live = 0, peak = 0
   const restart = vi.fn((at: number) => { pos = start = at })
   const finish = (last: number) => ({ frames: [start, last], whole: true })
   mock.cuts.mockImplementation(async () => ({
@@ -75,7 +76,7 @@ const rig = async (fault: string, prefix = false) => {
           if (ext && n === a && ['refused', 'refused cut', 'flush'].includes(fault)) {
             return { verdict: 'refused', luma: [], failed: [b], flushed: fault === 'flush' ? [b] : [] }
           }
-          live++
+          peak = Math.max(peak, ++live)
           luma.push({ size: 32, destroy: () => live-- })
         }
         return { verdict: 'frames', luma }
@@ -88,7 +89,7 @@ const rig = async (fault: string, prefix = false) => {
     active: () => true,
     head: () => {
       if (fault === 'clock') stop()
-      return { epoch: 1, time: 0, playing: false, paused: true, mode: 'auto', rate: 1 }
+      return { epoch: 1, time: 0, playing: false, paused: true, mode: 'auto', rate: 1, pieces: enableAt !== undefined && pos >= enableAt }
     },
     yield: () => {
       if (fault === 'yield') stop()
@@ -96,6 +97,7 @@ const rig = async (fault: string, prefix = false) => {
       if (fault === 'startup') return Promise.resolve()
     },
     decision: (d: Decision) => {
+      reports.push(d)
       decisions.push(d.last)
       if (fault === 'report') stop()
     },
@@ -110,7 +112,7 @@ const rig = async (fault: string, prefix = false) => {
       }
     } finally { await reader.destroy() }
   }
-  return { scan, opened, closed, frames, decisions, restart, releaseProbe, bad, live: () => live }
+  return { scan, opened, closed, frames, decisions, restart, releaseProbe, bad, reports, peak: () => peak, live: () => live }
 }
 
 it.for(['open', 'startup'] as const)('recovers a clean %s failure without discarding the verified prefix', async fault => {
@@ -204,4 +206,31 @@ it('uses verified planes when analysis is on a separate adapter', async () => {
     expect(r.closed).toEqual([false])
     expect(r.live()).toBe(0)
   } finally { tapStop() }
+})
+
+it.for([66, 222, 366])('catches up from the start of the shot when sections are enabled at drawing %i', async at => {
+  const r = await rig('none', false, at)
+  await r.scan()
+  // The cut at 3 leaves up to one extra decode batch live during the switch.
+  expect(r.peak()).toBeLessThanOrEqual(Math.max(66, at - 3))
+  expect(r.live()).toBe(0)
+  const sections = r.reports.slice(1)
+  expect(sections[0]?.piece).toMatchObject({ frames: [3, 50], core: [3, 38] })
+  let next = 3
+  for (const [index, d] of sections.entries()) {
+    expect(d.piece).toMatchObject({ index, shot: 3, core: [next, d.last], final: d.last === 401 })
+    expect(d.first).toBe(next)
+    expect(d.reason).toBe('still camera')
+    next = d.last + 1
+  }
+  expect(next).toBe(402)
+})
+
+it('keeps an already discarded shot original when sections are enabled', async () => {
+  const r = await rig('none', false, 372)
+  await r.scan()
+  expect(r.peak()).toBeLessThanOrEqual(366)
+  expect(r.live()).toBe(0)
+  expect(r.reports[1]).toMatchObject({ first: 3, last: 401, reason: 'long shot' })
+  expect(r.decisions).toEqual([2, 401])
 })

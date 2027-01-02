@@ -1092,6 +1092,9 @@ the sparse tracker, its direct pair checks and 36-frame sections with
 drawing proves that a shot has continued beyond the first 48 pictures.
 Each section owns only its core. A cut or the true end resolves the tail.
 The worker keeps the same engine and section geometry for its lifetime.
+If section analysis is enabled partway through a shot, use all its
+retained drawings from the true start and catch up on complete cores.
+Once the scan has discarded an overlong shot, wait for the next cut.
 
 In the experimental fast tracker, use the verified corner matches to
 check for a foreground object moving against a pan. Only consider a

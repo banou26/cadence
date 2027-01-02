@@ -692,9 +692,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
             if (v.finished) await finish(v.finished)
             if (!hooks.active()) return
             const frame = got.luma[taken++]!
-            const microTrigger = fastScan && hooks.head().pieces ? PIECE + MARGIN : LONGEST
-            if (frames.length === microTrigger && !long) {
-              const shot = v.n - microTrigger
+            // A live change can enable sections after the first full window.
+            if (!long && (frames.length === LONGEST || fastScan && frames.length >= PIECE + MARGIN && hooks.head().pieces)) {
+              const shot = v.n - frames.length
               const shotStart = hooks.head().pieces ? timeAt(stream, shot) : undefined
               if (shotStart !== undefined) {
                 const pictureRate = hooks.unfinished?.shot === shot ? hooks.unfinished.pictureRate : stream.pictureRate
